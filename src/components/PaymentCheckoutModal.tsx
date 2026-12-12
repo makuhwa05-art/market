@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, CreditCard, Globe, Lock, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, CreditCard, Globe, Lock, Smartphone, Wallet, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { PaymentCapabilities } from '../types';
 
@@ -32,13 +32,18 @@ export function PaymentCheckoutModal({
   onClose,
   onSuccess,
 }: PaymentCheckoutModalProps) {
-  const { authHeaders } = useAuth();
-  const [gateway, setGateway] = useState<'paynow' | 'paypal' | 'manual'>(
-    capabilities?.paynowConfigured
-      ? 'paynow'
-      : capabilities?.paypalConfigured
-        ? 'paypal'
-        : 'manual'
+  const { user, refreshProfile, authHeaders } = useAuth();
+  const walletBalance = Number(user?.walletBalanceUsd ?? 0);
+  const canPayWithWallet = walletBalance >= amountUsd - 0.0001;
+
+  const [gateway, setGateway] = useState<'wallet' | 'paynow' | 'paypal' | 'manual'>(
+    canPayWithWallet
+      ? 'wallet'
+      : capabilities?.paynowConfigured
+        ? 'paynow'
+        : capabilities?.paypalConfigured
+          ? 'paypal'
+          : 'manual'
   );
   const [manualMethod, setManualMethod] = useState('EcoCash');
   const [manualReference, setManualReference] = useState('');
@@ -61,6 +66,10 @@ export function PaymentCheckoutModal({
   const handleInitiate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (gateway === 'wallet' && !canPayWithWallet) {
+      setError(`Insufficient wallet balance ($${walletBalance.toFixed(2)} available, $${amountUsd.toFixed(2)} needed).`);
+      return;
+    }
     if (gateway === 'manual' && manualReference.trim().length < 3) {
       setError('Enter the transaction reference from your EcoCash, InnBucks, or Bank payment.');
       return;
@@ -86,6 +95,15 @@ export function PaymentCheckoutModal({
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Could not initiate payment.');
+        return;
+      }
+
+      if (gateway === 'wallet') {
+        await refreshProfile().catch(() => {});
+        onSuccess(
+          `Paid $${amountUsd} USD from your wallet (${data.transaction.merchantReference})! "${itemTitle}" is now active.`
+        );
+        onClose();
         return;
       }
 
@@ -156,7 +174,7 @@ export function PaymentCheckoutModal({
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <div>
             <h2 className="text-base font-bold text-slate-900">Secure USD Checkout</h2>
-            <p className="text-xs text-slate-500">Server-verified payment · MARKET &amp; JOBS</p>
+            <p className="text-xs text-slate-500">Server-verified payment · DATING WITH BOUNCER</p>
           </div>
           <button
             type="button"
@@ -223,8 +241,40 @@ export function PaymentCheckoutModal({
             <form onSubmit={handleInitiate} className="space-y-4">
               <div className="space-y-2">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Choose Payment Gateway
+                  Choose Payment Method
                 </label>
+
+                <button
+                  type="button"
+                  disabled={!canPayWithWallet}
+                  onClick={() => canPayWithWallet && setGateway('wallet')}
+                  className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                    gateway === 'wallet'
+                      ? isBurgundy
+                        ? 'border-rose-900 bg-rose-50/50 ring-1 ring-rose-900'
+                        : 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700'
+                      : canPayWithWallet
+                        ? 'border-slate-200 hover:bg-slate-50'
+                        : 'border-slate-200 bg-slate-50/70 opacity-65 cursor-not-allowed'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Wallet className="w-5 h-5 text-emerald-700 shrink-0" />
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">Account Wallet (USD)</p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        Available balance: <strong className="text-slate-800">${walletBalance.toFixed(2)} USD</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold shrink-0 ${
+                      canPayWithWallet ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {canPayWithWallet ? 'Instant' : 'Low Balance'}
+                  </span>
+                </button>
 
                 <button
                   type="button"
@@ -351,9 +401,11 @@ export function PaymentCheckoutModal({
               >
                 {submitting
                   ? 'Processing...'
-                  : gateway === 'manual'
-                    ? `Submit $${amountUsd} Reference`
-                    : `Pay $${amountUsd} USD via ${gateway === 'paynow' ? 'Paynow' : 'PayPal'}`}
+                  : gateway === 'wallet'
+                    ? `Pay $${amountUsd} USD from Wallet`
+                    : gateway === 'manual'
+                      ? `Submit $${amountUsd} Reference`
+                      : `Pay $${amountUsd} USD via ${gateway === 'paynow' ? 'Paynow' : 'PayPal'}`}
               </button>
             </form>
           )}

@@ -191,7 +191,11 @@ export function PostModal({
       const compressed: string[] = [];
       let totalKb = 0;
       for (const file of files.slice(0, remainingSlots)) {
-        const result = await compressImageFile(file, { maxDimension: 840, quality: 0.72 });
+        const result = await compressImageFile(file, {
+          maxDimension: 1080,
+          quality: 0.84,
+          maxBytes: 170 * 1024,
+        });
         compressed.push(result.dataUrl);
         totalKb += result.sizeKb;
       }
@@ -200,7 +204,7 @@ export function PostModal({
       } else {
         setHousePhotos((prev) => [...prev, ...compressed].slice(0, 4));
       }
-      setPhotoStatus(`Added ${compressed.length} compressed photo(s) (${totalKb} KB total)`);
+      setPhotoStatus(`Added ${compressed.length} optimized photo(s) (${totalKb} KB total)`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to compress selected image.');
     } finally {

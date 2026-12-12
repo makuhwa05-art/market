@@ -2,7 +2,7 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
-import { and, count, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
@@ -23,6 +23,7 @@ import {
   sponsorshipPayments,
   sponsorshipPlans,
   users,
+  walletTransactions,
 } from './src/db/schema.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
@@ -38,6 +39,7 @@ import { getGatewayCapabilities } from './server/payments.ts';
 import {
   isValidZimbabwePhone,
   normalizeZimbabwePhone,
+  sanitizeBrandAsset,
   sanitizeImageValue,
   sanitizePhotosArray,
 } from './server/phone.ts';
@@ -79,6 +81,10 @@ function cleanText(val: unknown, maxLen: number): string {
 function parsePositiveId(val: unknown): number | null {
   const n = Number(val);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function isValidAdminEmail(val: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
 }
 
 function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T): Omit<T, 'passwordHash'> {
@@ -211,32 +217,47 @@ async function startServer() {
   app.get('/api/meta', async (_req, res) => {
     try {
       await ensureSeeded();
-      const [allCats, plans, pkgRows, paymentInstructions, datingEnabled, datingAllowHiv] =
-        await Promise.all([
-          db
-            .select()
-            .from(categories)
-            .where(eq(categories.isActive, true))
-            .orderBy(categories.sortOrder, categories.name),
-          db
-            .select()
-            .from(sponsorshipPlans)
-            .where(eq(sponsorshipPlans.isActive, true))
-            .orderBy(sponsorshipPlans.durationDays),
-          db
-            .select()
-            .from(datingPackages)
-            .where(eq(datingPackages.isActive, true))
-            .orderBy(datingPackages.priceUsd),
-          getSettingValue(
-            'payment_instructions',
-            'Pay via Paynow Zimbabwe, PayPal, EcoCash, InnBucks, or Bank Transfer.'
-          ),
-          getSettingValue('dating_enabled', 'true'),
-          getSettingValue('dating_allow_hiv_disclosure', 'true'),
-        ]);
+      const [
+        allCats,
+        plans,
+        pkgRows,
+        paymentInstructions,
+        datingEnabled,
+        datingAllowHiv,
+        siteName,
+        siteLogo,
+        siteFavicon,
+      ] = await Promise.all([
+        db
+          .select()
+          .from(categories)
+          .where(eq(categories.isActive, true))
+          .orderBy(categories.sortOrder, categories.name),
+        db
+          .select()
+          .from(sponsorshipPlans)
+          .where(eq(sponsorshipPlans.isActive, true))
+          .orderBy(sponsorshipPlans.durationDays),
+        db
+          .select()
+          .from(datingPackages)
+          .where(eq(datingPackages.isActive, true))
+          .orderBy(datingPackages.priceUsd),
+        getSettingValue(
+          'payment_instructions',
+          'Pay via Paynow Zimbabwe, PayPal, EcoCash, InnBucks, or Bank Transfer.'
+        ),
+        getSettingValue('dating_enabled', 'true'),
+        getSettingValue('dating_allow_hiv_disclosure', 'true'),
+        getSettingValue('site_name', 'DATING WITH BOUNCER'),
+        getSettingValue('site_logo', ''),
+        getSettingValue('site_favicon', ''),
+      ]);
 
       res.json({
+        siteName: siteName || 'DATING WITH BOUNCER',
+        siteLogo: siteLogo || null,
+        siteFavicon: siteFavicon || null,
         categories: {
           job: allCats.filter((c) => c.section === 'job').map((c) => c.name),
           market: allCats.filter((c) => c.section === 'market').map((c) => c.name),
@@ -514,12 +535,20 @@ async function startServer() {
         return;
       }
 
-      const userNotifs = await db
-        .select()
-        .from(notifications)
-        .where(eq(notifications.userId, userRow.id))
-        .orderBy(desc(notifications.createdAt))
-        .limit(30);
+      const [userNotifs, userWalletTxs] = await Promise.all([
+        db
+          .select()
+          .from(notifications)
+          .where(eq(notifications.userId, userRow.id))
+          .orderBy(desc(notifications.createdAt))
+          .limit(30),
+        db
+          .select()
+          .from(walletTransactions)
+          .where(eq(walletTransactions.userId, userRow.id))
+          .orderBy(desc(walletTransactions.createdAt))
+          .limit(20),
+      ]);
 
       const token = signUserToken({
         userId: userRow.id,
@@ -532,6 +561,7 @@ async function startServer() {
         user: toPublicUser(userRow),
         notifications: userNotifs,
         unreadCount: userNotifs.filter((n) => !n.isRead).length,
+        walletTransactions: userWalletTxs,
       });
     } catch (err) {
       console.error('Login error:', err);
@@ -545,17 +575,26 @@ async function startServer() {
   app.get('/api/auth/me', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      const userNotifs = await db
-        .select()
-        .from(notifications)
-        .where(eq(notifications.userId, user.id))
-        .orderBy(desc(notifications.createdAt))
-        .limit(30);
+      const [userNotifs, userWalletTxs] = await Promise.all([
+        db
+          .select()
+          .from(notifications)
+          .where(eq(notifications.userId, user.id))
+          .orderBy(desc(notifications.createdAt))
+          .limit(30),
+        db
+          .select()
+          .from(walletTransactions)
+          .where(eq(walletTransactions.userId, user.id))
+          .orderBy(desc(walletTransactions.createdAt))
+          .limit(20),
+      ]);
 
       res.json({
         user: toPublicUser(user),
         notifications: userNotifs,
         unreadCount: userNotifs.filter((n) => !n.isRead).length,
+        walletTransactions: userWalletTxs,
       });
     } catch {
       res.status(500).json({ error: 'Failed to load profile.' });
@@ -1504,11 +1543,16 @@ async function startServer() {
     try {
       await ensureSeeded();
       const username = cleanText(req.body?.username, 40).toLowerCase() || 'superadmin';
+      const email = cleanText(req.body?.email, 120).toLowerCase() || 'makuhwa05@gmail.com';
       const fullName = cleanText(req.body?.fullName, 80) || 'Super Administrator';
       const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
 
       if (username.length < 3 || !/^[a-z0-9_.-]+$/.test(username)) {
         res.status(400).json({ error: 'Username must be 3+ letters/numbers.' });
+        return;
+      }
+      if (!isValidAdminEmail(email)) {
+        res.status(400).json({ error: 'Enter a valid administrator email address.' });
         return;
       }
       if (passcode.length < 8) {
@@ -1529,6 +1573,7 @@ async function startServer() {
           .insert(admins)
           .values({
             username,
+            email,
             fullName,
             passwordHash: hashPassword(passcode),
             role: 'super_admin',
@@ -1549,7 +1594,7 @@ async function startServer() {
         actorId: String(created.id),
         actorName: created.fullName,
         action: 'super_admin_claimed',
-        summary: `Initial Super Admin "${created.username}" configured`,
+        summary: `Initial Super Admin "${created.username}" (${email}) configured`,
       });
 
       const token = signAdminToken({
@@ -1563,6 +1608,7 @@ async function startServer() {
         admin: {
           id: created.id,
           username: created.username,
+          email: created.email,
           fullName: created.fullName,
           role: created.role,
           permissions: created.permissions,
@@ -1576,18 +1622,23 @@ async function startServer() {
   app.post('/api/admin/login', async (req, res) => {
     try {
       await ensureSeeded();
-      const username = cleanText(req.body?.username, 60).toLowerCase();
+      const rawIdentifier = cleanText(req.body?.identifier ?? req.body?.username, 120).toLowerCase();
       const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
 
-      if (!username || !passcode) {
-        res.status(400).json({ error: 'Enter your administrator username and password.' });
+      if (!rawIdentifier || !passcode) {
+        res.status(400).json({ error: 'Enter your administrator email or username and password.' });
         return;
       }
 
       const [adminRow] = await db
         .select()
         .from(admins)
-        .where(eq(admins.username, username))
+        .where(
+          or(
+            eq(admins.username, rawIdentifier),
+            and(isNotNull(admins.email), ilike(admins.email, rawIdentifier))
+          )
+        )
         .limit(1);
 
       if (!adminRow || !verifyPassword(passcode, adminRow.passwordHash)) {
@@ -1619,6 +1670,7 @@ async function startServer() {
         admin: {
           id: adminRow.id,
           username: adminRow.username,
+          email: adminRow.email,
           fullName: adminRow.fullName,
           role: adminRow.role,
           permissions: adminRow.permissions,
@@ -1627,6 +1679,90 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Administrator login failed.' });
     }
+  });
+
+  // Allow an authenticated Google/Firebase user whose verified email matches an active admin account
+  // to obtain a scoped Admin Bearer token seamlessly when switching between Front Site and Dashboard
+  app.post('/api/admin/firebase-login', async (req, res) => {
+    try {
+      await ensureSeeded();
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Sign in with Google first.' });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      if (!idToken) {
+        res.status(401).json({ error: 'Missing Google sign-in token.' });
+        return;
+      }
+
+      let decodedEmail = '';
+      let emailVerified = false;
+      try {
+        const decoded = await adminAuth.verifyIdToken(idToken);
+        decodedEmail = (decoded.email ?? '').trim().toLowerCase();
+        emailVerified = decoded.email_verified !== false;
+      } catch {
+        res.status(401).json({ error: 'Invalid Google sign-in session.' });
+        return;
+      }
+
+      if (!decodedEmail || !emailVerified) {
+        res.status(403).json({ error: 'A verified Google email is required for Admin access.' });
+        return;
+      }
+
+      const [adminRow] = await db
+        .select()
+        .from(admins)
+        .where(and(isNotNull(admins.email), ilike(admins.email, decodedEmail)))
+        .limit(1);
+
+      if (!adminRow) {
+        res.status(403).json({ error: 'No administrator account is assigned to this email.' });
+        return;
+      }
+      if (!adminRow.isActive) {
+        res.status(403).json({ error: 'This administrator account has been deactivated.' });
+        return;
+      }
+
+      const token = signAdminToken({
+        adminId: adminRow.id,
+        username: adminRow.username,
+        role: adminRow.role,
+      });
+
+      res.json({
+        token,
+        admin: {
+          id: adminRow.id,
+          username: adminRow.username,
+          email: adminRow.email,
+          fullName: adminRow.fullName,
+          role: adminRow.role,
+          permissions: adminRow.permissions,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Google administrator sign-in failed.' });
+    }
+  });
+
+  app.get('/api/admin/me', requireAdminPerm(), async (req: AuthedAdminRequest, res) => {
+    const admin = req.currentAdmin!;
+    res.json({
+      admin: {
+        id: admin.id,
+        username: admin.username,
+        email: admin.email,
+        fullName: admin.fullName,
+        role: admin.role,
+        permissions: admin.permissions,
+        isActive: admin.isActive,
+      },
+    });
   });
 
   app.get('/api/admin/overview', requireAdminPerm(), async (_req, res) => {
@@ -1779,7 +1915,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/users/:id', requireAdminPerm('manage_users'), async (req, res) => {
+  app.get('/api/admin/users/:id', requireAdminPerm(['manage_users', 'verify_users']), async (req, res) => {
     try {
       const id = parsePositiveId(req.params.id);
       if (!id) {
@@ -1791,16 +1927,20 @@ async function startServer() {
         res.status(404).json({ error: 'User not found.' });
         return;
       }
-      const [userJobs, userMarket, userHouses] = await Promise.all([
+      const [userJobs, userMarket, userHouses, userDatingRows, userWalletTxs] = await Promise.all([
         db.select().from(jobs).where(eq(jobs.userId, id)).orderBy(desc(jobs.createdAt)),
         db.select().from(marketItems).where(eq(marketItems.userId, id)).orderBy(desc(marketItems.createdAt)),
         db.select().from(houses).where(eq(houses.userId, id)).orderBy(desc(houses.createdAt)),
+        db.select().from(datingProfiles).where(eq(datingProfiles.userId, id)).limit(1),
+        db.select().from(walletTransactions).where(eq(walletTransactions.userId, id)).orderBy(desc(walletTransactions.createdAt)).limit(25),
       ]);
       res.json({
         user: toPublicUser(userRow),
         jobs: userJobs,
         market: userMarket,
         houses: userHouses,
+        datingProfile: userDatingRows[0] ?? null,
+        walletTransactions: userWalletTxs,
       });
     } catch {
       res.status(500).json({ error: 'Failed to inspect user.' });
@@ -1811,7 +1951,7 @@ async function startServer() {
     try {
       const admin = req.currentAdmin!;
       const fullName = cleanText(req.body?.fullName, 80);
-      const email = cleanText(req.body?.email, 120) || `manual-${Date.now()}@marketjobs.co.zw`;
+      const email = cleanText(req.body?.email, 120) || `manual-${Date.now()}@datingwithbouncer.co.zw`;
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
       const city = cleanText(req.body?.city, 60) || 'Harare';
@@ -1859,31 +1999,96 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid user ID.' });
         return;
       }
-      const fullName = cleanText(req.body?.fullName, 80);
-      const rawPhone = cleanText(req.body?.phone, 30);
-      const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
-      const city = cleanText(req.body?.city, 60);
 
-      if (fullName.length < 2 || !city || !isValidZimbabwePhone(rawPhone)) {
-        res.status(400).json({ error: 'Valid name, phone, and city are required.' });
+      const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'User not found.' });
         return;
       }
+
+      const fullName = cleanText(req.body?.fullName, 80);
+      const emailProvided = req.body?.email !== undefined;
+      const nextEmail = emailProvided ? cleanText(req.body.email, 120).toLowerCase() : existing.email;
+      const rawPhone = cleanText(req.body?.phone, 30);
+      const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
+      const city = cleanText(req.body?.city, 60) || existing.city || 'Harare';
+      const rawDatingOptIn = cleanText(req.body?.datingOptIn, 10).toLowerCase();
+      const datingOptIn = ['yes', 'no', 'unset'].includes(rawDatingOptIn)
+        ? rawDatingOptIn
+        : existing.datingOptIn;
+      const verificationNote =
+        req.body?.verificationNote !== undefined
+          ? cleanText(req.body.verificationNote, 300) || null
+          : existing.verificationNote;
+
+      let nextAvatar = existing.avatar;
+      if (req.body?.avatar !== undefined) {
+        if (req.body.avatar === null || req.body.avatar === '') {
+          nextAvatar = null;
+        } else {
+          const sanitized = sanitizeImageValue(req.body.avatar);
+          if (!sanitized) {
+            res.status(400).json({ error: 'Invalid or oversized profile photo.' });
+            return;
+          }
+          nextAvatar = sanitized;
+        }
+      }
+
+      if (fullName.length < 2) {
+        res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+        return;
+      }
+      if (!isValidAdminEmail(nextEmail)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      if (rawPhone && !isValidZimbabwePhone(rawPhone)) {
+        res.status(400).json({ error: 'Enter a valid Zimbabwe phone number (e.g. 0771234567).' });
+        return;
+      }
+      if (rawWhatsapp && !isValidZimbabwePhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number (e.g. 0771234567).' });
+        return;
+      }
+
+      if (nextEmail !== existing.email.toLowerCase()) {
+        const [dup] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(sql`LOWER(${users.email})`, nextEmail), ne(users.id, id)))
+          .limit(1);
+        if (dup) {
+          res.status(409).json({ error: 'Another user account already uses this email.' });
+          return;
+        }
+      }
+
+      const phone = rawPhone ? normalizeZimbabwePhone(rawPhone) : '';
+      const whatsapp = rawWhatsapp ? normalizeZimbabwePhone(rawWhatsapp) : phone;
 
       const [updated] = await db
         .update(users)
         .set({
           fullName,
-          phone: normalizeZimbabwePhone(rawPhone),
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          email: nextEmail,
+          phone,
+          whatsapp,
           city,
+          avatar: nextAvatar,
+          datingOptIn,
+          verificationNote,
           updatedAt: new Date(),
         })
         .where(eq(users.id, id))
         .returning();
 
-      if (!updated) {
-        res.status(404).json({ error: 'User not found.' });
-        return;
+      if (fullName !== existing.fullName) {
+        await Promise.all([
+          db.update(jobs).set({ authorName: fullName }).where(eq(jobs.userId, id)),
+          db.update(marketItems).set({ authorName: fullName }).where(eq(marketItems.userId, id)),
+          db.update(houses).set({ authorName: fullName }).where(eq(houses.userId, id)),
+        ]);
       }
 
       await logAudit({
@@ -1893,12 +2098,123 @@ async function startServer() {
         action: 'admin_edited_user',
         targetType: 'user',
         targetId: String(id),
-        summary: `${admin.fullName} edited user ${fullName}`,
+        summary: `${admin.fullName} edited user profile for ${updated.fullName} (${updated.email})`,
       });
 
       res.json({ user: toPublicUser(updated) });
     } catch {
       res.status(500).json({ error: 'Failed to update user.' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/wallet', requireAdminPerm(['manage_users', 'manage_payments']), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid user ID.' });
+        return;
+      }
+
+      const type = req.body?.type === 'debit' ? 'debit' : 'credit';
+      const rawAmount = Number(req.body?.amountUsd);
+      const amount = Math.round(rawAmount * 100) / 100;
+      const note =
+        cleanText(req.body?.note, 250) ||
+        (type === 'credit' ? `Wallet top-up by ${admin.fullName}` : `Wallet adjustment by ${admin.fullName}`);
+
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 10000) {
+        res.status(400).json({ error: 'Enter a valid USD amount between $0.01 and $10,000.' });
+        return;
+      }
+
+      const txRes = await db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(users).where(eq(users.id, id)).limit(1);
+        if (!existing) {
+          return { notFound: true as const };
+        }
+
+        const now = new Date();
+        let updatedUser: DbUser | undefined;
+        if (type === 'credit') {
+          [updatedUser] = await tx
+            .update(users)
+            .set({
+              walletBalanceUsd: sql`ROUND((${users.walletBalanceUsd} + ${amount})::numeric, 2)::double precision`,
+              updatedAt: now,
+            })
+            .where(eq(users.id, id))
+            .returning();
+        } else {
+          [updatedUser] = await tx
+            .update(users)
+            .set({
+              walletBalanceUsd: sql`GREATEST(0, ROUND((${users.walletBalanceUsd} - ${amount})::numeric, 2))::double precision`,
+              updatedAt: now,
+            })
+            .where(and(eq(users.id, id), gte(users.walletBalanceUsd, amount - 0.0001)))
+            .returning();
+
+          if (!updatedUser) {
+            return { insufficient: true as const, balance: existing.walletBalanceUsd };
+          }
+        }
+
+        const reference = `WLT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const [walletTx] = await tx
+          .insert(walletTransactions)
+          .values({
+            userId: id,
+            adminId: admin.id,
+            actorName: admin.fullName,
+            type,
+            amountUsd: amount,
+            balanceAfterUsd: updatedUser.walletBalanceUsd,
+            reference,
+            note,
+          })
+          .returning();
+
+        return { updatedUser, walletTx };
+      });
+
+      if ('notFound' in txRes) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+      if ('insufficient' in txRes) {
+        res.status(400).json({
+          error: `Cannot debit $${amount.toFixed(2)}. User only has $${Number(txRes.balance || 0).toFixed(2)} USD in wallet.`,
+        });
+        return;
+      }
+
+      await notifyUser({
+        userId: id,
+        title: type === 'credit' ? 'Wallet Credited' : 'Wallet Adjusted',
+        message:
+          type === 'credit'
+            ? `$${amount.toFixed(2)} USD was added to your DATING WITH BOUNCER wallet (${note}). Available balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)} USD.`
+            : `$${amount.toFixed(2)} USD was debited from your wallet (${note}). Remaining balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)} USD.`,
+        category: 'payment',
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: type === 'credit' ? 'wallet_credited' : 'wallet_debited',
+        targetType: 'user',
+        targetId: String(id),
+        summary: `${admin.fullName} ${type === 'credit' ? 'added' : 'debited'} $${amount.toFixed(2)} USD ${type === 'credit' ? 'to' : 'from'} ${txRes.updatedUser.fullName}'s wallet (New balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)})`,
+      });
+
+      res.json({
+        user: toPublicUser(txRes.updatedUser),
+        transaction: txRes.walletTx,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to update wallet balance.' });
     }
   });
 
@@ -2838,6 +3154,7 @@ async function startServer() {
         .select({
           id: admins.id,
           username: admins.username,
+          email: admins.email,
           fullName: admins.fullName,
           role: admins.role,
           permissions: admins.permissions,
@@ -2861,6 +3178,8 @@ async function startServer() {
       }
 
       const username = cleanText(req.body?.username, 40).toLowerCase();
+      const rawEmail = cleanText(req.body?.email, 120).toLowerCase();
+      const email = rawEmail || null;
       const fullName = cleanText(req.body?.fullName, 80);
       const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
       const role = cleanText(req.body?.role, 30);
@@ -2868,6 +3187,21 @@ async function startServer() {
       if (!username || !/^[a-z0-9_.-]+$/.test(username) || username.length < 3) {
         res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters.' });
         return;
+      }
+      if (email && !isValidAdminEmail(email)) {
+        res.status(400).json({ error: 'Enter a valid administrator email address.' });
+        return;
+      }
+      if (email) {
+        const [dupEmail] = await db
+          .select({ id: admins.id })
+          .from(admins)
+          .where(ilike(admins.email, email))
+          .limit(1);
+        if (dupEmail) {
+          res.status(400).json({ error: 'An administrator account with this email already exists.' });
+          return;
+        }
       }
       if (fullName.length < 2 || password.length < 8) {
         res.status(400).json({ error: 'Full name and password (8+ characters) are required.' });
@@ -2888,6 +3222,7 @@ async function startServer() {
         .insert(admins)
         .values({
           username,
+          email,
           fullName,
           passwordHash: hashPassword(password),
           role,
@@ -2897,6 +3232,7 @@ async function startServer() {
         .returning({
           id: admins.id,
           username: admins.username,
+          email: admins.email,
           fullName: admins.fullName,
           role: admins.role,
           permissions: admins.permissions,
@@ -2911,7 +3247,7 @@ async function startServer() {
         action: 'admin_created',
         targetType: 'admin',
         targetId: String(created.id),
-        summary: `${actor.fullName} created ${role} account "${username}"`,
+        summary: `${actor.fullName} created ${role} account "${username}"${email ? ` (${email})` : ''}`,
       });
 
       res.status(201).json({ admin: created });
@@ -2940,6 +3276,27 @@ async function startServer() {
 
       const role = typeof req.body?.role === 'string' ? req.body.role : undefined;
       const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
+      const fullName = typeof req.body?.fullName === 'string' ? cleanText(req.body.fullName, 80) : undefined;
+      const emailProvided = req.body?.email !== undefined;
+      const nextEmailRaw = emailProvided ? cleanText(req.body.email, 120).toLowerCase() : undefined;
+      const nextEmail = nextEmailRaw ? nextEmailRaw : null;
+
+      if (emailProvided && nextEmail && !isValidAdminEmail(nextEmail)) {
+        res.status(400).json({ error: 'Enter a valid administrator email address.' });
+        return;
+      }
+      if (emailProvided && nextEmail) {
+        const [dupEmail] = await db
+          .select({ id: admins.id })
+          .from(admins)
+          .where(and(ilike(admins.email, nextEmail), ne(admins.id, id)))
+          .limit(1);
+        if (dupEmail) {
+          res.status(400).json({ error: 'Another administrator already uses this email address.' });
+          return;
+        }
+      }
+
       const permissions = Array.isArray(req.body?.permissions)
         ? req.body.permissions.filter((p: unknown): p is AdminPermission =>
             ALL_PERMISSIONS.includes(p as AdminPermission)
@@ -2954,11 +3311,14 @@ async function startServer() {
             : {}),
           ...(permissions ? { permissions } : {}),
           ...(isActive !== undefined ? { isActive } : {}),
+          ...(fullName && fullName.length >= 2 ? { fullName } : {}),
+          ...(emailProvided ? { email: nextEmail } : {}),
         })
         .where(eq(admins.id, id))
         .returning({
           id: admins.id,
           username: admins.username,
+          email: admins.email,
           fullName: admins.fullName,
           role: admins.role,
           permissions: admins.permissions,
@@ -2971,6 +3331,16 @@ async function startServer() {
         return;
       }
 
+      if (emailProvided && nextEmail && updated.role === 'super_admin') {
+        await db
+          .insert(platformSettings)
+          .values({ key: 'admin_email', value: nextEmail, updatedAt: new Date() })
+          .onConflictDoUpdate({
+            target: platformSettings.key,
+            set: { value: nextEmail, updatedAt: new Date() },
+          });
+      }
+
       await logAudit({
         actorType: 'admin',
         actorId: String(actor.id),
@@ -2978,7 +3348,7 @@ async function startServer() {
         action: 'admin_permissions_updated',
         targetType: 'admin',
         targetId: String(id),
-        summary: `${actor.fullName} updated permissions/status for "${updated.username}"`,
+        summary: `${actor.fullName} updated details/permissions for "${updated.username}"`,
       });
 
       res.json({ admin: updated });
@@ -3000,11 +3370,22 @@ async function startServer() {
   // Settings & Data Export Backup
   app.get('/api/admin/settings', requireAdminPerm('manage_settings'), async (_req, res) => {
     try {
-      const [paymentInstructions, listingExpiryDays] = await Promise.all([
+      const [paymentInstructions, listingExpiryDays, siteName, siteLogo, siteFavicon, adminEmail] = await Promise.all([
         getSettingValue('payment_instructions', ''),
         getSettingValue('listing_expiry_days', '30'),
+        getSettingValue('site_name', 'DATING WITH BOUNCER'),
+        getSettingValue('site_logo', ''),
+        getSettingValue('site_favicon', ''),
+        getSettingValue('admin_email', 'makuhwa05@gmail.com'),
       ]);
-      res.json({ paymentInstructions, listingExpiryDays: Number(listingExpiryDays) || 30 });
+      res.json({
+        paymentInstructions,
+        listingExpiryDays: Number(listingExpiryDays) || 30,
+        siteName: siteName || 'DATING WITH BOUNCER',
+        siteLogo: siteLogo || null,
+        siteFavicon: siteFavicon || null,
+        adminEmail: adminEmail || 'makuhwa05@gmail.com',
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load settings.' });
     }
@@ -3015,30 +3396,75 @@ async function startServer() {
       const admin = req.currentAdmin!;
       const paymentInstructions = cleanText(req.body?.paymentInstructions, 500);
       const listingExpiryDays = Math.max(1, Math.min(365, Number(req.body?.listingExpiryDays) || 30));
+      const siteName = cleanText(req.body?.siteName, 60) || 'DATING WITH BOUNCER';
+      const adminEmailProvided = req.body?.adminEmail !== undefined;
+      const adminEmail = adminEmailProvided ? cleanText(req.body.adminEmail, 120).toLowerCase() : '';
 
-      await Promise.all([
-        db
-          .insert(platformSettings)
-          .values({ key: 'payment_instructions', value: paymentInstructions, updatedAt: new Date() })
-          .onConflictDoUpdate({
-            target: platformSettings.key,
-            set: { value: paymentInstructions, updatedAt: new Date() },
-          }),
-        db
-          .insert(platformSettings)
-          .values({ key: 'listing_expiry_days', value: String(listingExpiryDays), updatedAt: new Date() })
-          .onConflictDoUpdate({
-            target: platformSettings.key,
-            set: { value: String(listingExpiryDays), updatedAt: new Date() },
-          }),
-      ]);
+      if (adminEmailProvided && adminEmail && !isValidAdminEmail(adminEmail)) {
+        res.status(400).json({ error: 'Enter a valid primary admin email address.' });
+        return;
+      }
+
+      const upserts: Array<[string, string]> = [
+        ['payment_instructions', paymentInstructions],
+        ['listing_expiry_days', String(listingExpiryDays)],
+        ['site_name', siteName],
+      ];
+
+      if (adminEmailProvided) {
+        upserts.push(['admin_email', adminEmail]);
+        if (adminEmail && admin.role === 'super_admin') {
+          await db
+            .update(admins)
+            .set({ email: adminEmail })
+            .where(eq(admins.id, admin.id));
+        }
+      }
+
+      if (req.body?.siteLogo !== undefined) {
+        if (req.body.siteLogo === null || req.body.siteLogo === '') {
+          upserts.push(['site_logo', '']);
+        } else {
+          const cleanLogo = sanitizeBrandAsset(req.body.siteLogo, 350_000);
+          if (!cleanLogo) {
+            res.status(400).json({ error: 'Invalid or oversized site logo image.' });
+            return;
+          }
+          upserts.push(['site_logo', cleanLogo]);
+        }
+      }
+
+      if (req.body?.siteFavicon !== undefined) {
+        if (req.body.siteFavicon === null || req.body.siteFavicon === '') {
+          upserts.push(['site_favicon', '']);
+        } else {
+          const cleanFavicon = sanitizeBrandAsset(req.body.siteFavicon, 120_000);
+          if (!cleanFavicon) {
+            res.status(400).json({ error: 'Invalid or oversized favicon image.' });
+            return;
+          }
+          upserts.push(['site_favicon', cleanFavicon]);
+        }
+      }
+
+      await Promise.all(
+        upserts.map(([key, value]) =>
+          db
+            .insert(platformSettings)
+            .values({ key, value, updatedAt: new Date() })
+            .onConflictDoUpdate({
+              target: platformSettings.key,
+              set: { value, updatedAt: new Date() },
+            })
+        )
+      );
 
       await logAudit({
         actorType: 'admin',
         actorId: String(admin.id),
         actorName: admin.fullName,
         action: 'settings_updated',
-        summary: `${admin.fullName} updated platform settings`,
+        summary: `${admin.fullName} updated platform settings and site branding (${siteName})`,
       });
 
       res.json({ ok: true });
@@ -3061,6 +3487,7 @@ async function startServer() {
         allDatingSubs,
         allReports,
         allCategories,
+        allWalletTxs,
       ] = await Promise.all([
         db.select().from(users),
         db.select().from(jobs),
@@ -3072,6 +3499,7 @@ async function startServer() {
         db.select().from(datingSubscriptions),
         db.select().from(reports),
         db.select().from(categories),
+        db.select().from(walletTransactions),
       ]);
 
       await logAudit({
@@ -3082,7 +3510,7 @@ async function startServer() {
         summary: `${admin.fullName} exported full PostgreSQL JSON backup snapshot`,
       });
 
-      res.setHeader('Content-Disposition', `attachment; filename="market_jobs_backup_${Date.now()}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="dating_with_bouncer_backup_${Date.now()}.json"`);
       res.json({
         exportedAt: new Date().toISOString(),
         users: allUsers.map(toPublicUser),
@@ -3091,6 +3519,7 @@ async function startServer() {
         houses: allHouses,
         sponsorshipPayments: allPayments,
         paymentTransactions: allCentralTx,
+        walletTransactions: allWalletTxs,
         datingProfiles: allDatingProfiles,
         datingSubscriptions: allDatingSubs,
         reports: allReports,
@@ -3122,7 +3551,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MARKET & JOBS server running on http://0.0.0.0:${PORT}`);
+    console.log(`DATING WITH BOUNCER server running on http://0.0.0.0:${PORT}`);
   });
 }
 

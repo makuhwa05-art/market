@@ -25,6 +25,7 @@ export const users = pgTable('users', {
   verificationStatus: text('verification_status').notNull().default('unverified'),
   verificationNote: text('verification_note'),
   accountStatus: text('account_status').notNull().default('active'),
+  walletBalanceUsd: doublePrecision('wallet_balance_usd').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -292,6 +293,7 @@ export const notifications = pgTable('notifications', {
 export const admins = pgTable('admins', {
   id: serial('id').primaryKey(),
   username: text('username').notNull().unique(),
+  email: text('email'),
   fullName: text('full_name').notNull(),
   passwordHash: text('password_hash').notNull(),
   role: text('role').notNull(), // 'super_admin' | 'moderator' | 'user_manager' | 'sponsorship_manager'
@@ -312,6 +314,21 @@ export const auditLogs = pgTable('audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const walletTransactions = pgTable('wallet_transactions', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  adminId: integer('admin_id'),
+  actorName: text('actor_name').notNull(),
+  type: text('type').notNull(), // 'credit' | 'debit' | 'refund'
+  amountUsd: doublePrecision('amount_usd').notNull(),
+  balanceAfterUsd: doublePrecision('balance_after_usd').notNull(),
+  reference: text('reference').notNull(),
+  note: text('note').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const platformSettings = pgTable('platform_settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
@@ -324,6 +341,7 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   houses: many(houses),
   sponsorshipPayments: many(sponsorshipPayments),
   paymentTransactions: many(paymentTransactions),
+  walletTransactions: many(walletTransactions),
   datingSubscriptions: many(datingSubscriptions),
   datingProfile: one(datingProfiles, {
     fields: [users.id],
@@ -386,6 +404,13 @@ export const datingSubscriptionsRelations = relations(datingSubscriptions, ({ on
 export const notificationsRelations = relations(notifications, ({ one }) => ({
   user: one(users, {
     fields: [notifications.userId],
+    references: [users.id],
+  }),
+}));
+
+export const walletTransactionsRelations = relations(walletTransactions, ({ one }) => ({
+  user: one(users, {
+    fields: [walletTransactions.userId],
     references: [users.id],
   }),
 }));

@@ -17,6 +17,7 @@ import {
   sponsorshipPayments,
   sponsorshipPlans,
   users,
+  walletTransactions,
 } from '../src/db/schema.ts';
 import {
   captureAndVerifyPayPalOrder,
@@ -24,6 +25,7 @@ import {
   fulfillPaidTransaction,
   getGatewayCapabilities,
   initiatePaynowCheckout,
+  payWithUserWallet,
   pollPaynowStatus,
   refundCentralTransaction,
   resolveBaseUrlFromRequest,
@@ -784,7 +786,7 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const introText = `Hi ${target.displayName}, I saw your profile on MARKET & JOBS Zimbabwe Singles (${viewerProfile.displayName} from ${viewerProfile.city}) and would love to connect and get to know you.`;
+      const introText = `Hi ${target.displayName}, I saw your profile on DATING WITH BOUNCER Zimbabwe Singles (${viewerProfile.displayName} from ${viewerProfile.city}) and would love to connect and get to know you.`;
       const waDigits = target.whatsapp.replace(/^\+/, '');
       const whatsappUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(introText)}`;
 
@@ -890,13 +892,25 @@ export function registerDatingAndPaymentRoutes(
   app.get('/api/payments/my', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      const rows = await db
-        .select()
-        .from(paymentTransactions)
-        .where(eq(paymentTransactions.userId, user.id))
-        .orderBy(desc(paymentTransactions.createdAt))
-        .limit(50);
-      res.json({ transactions: rows });
+      const [rows, walletRows] = await Promise.all([
+        db
+          .select()
+          .from(paymentTransactions)
+          .where(eq(paymentTransactions.userId, user.id))
+          .orderBy(desc(paymentTransactions.createdAt))
+          .limit(50),
+        db
+          .select()
+          .from(walletTransactions)
+          .where(eq(walletTransactions.userId, user.id))
+          .orderBy(desc(walletTransactions.createdAt))
+          .limit(30),
+      ]);
+      res.json({
+        transactions: rows,
+        walletBalanceUsd: user.walletBalanceUsd ?? 0,
+        walletTransactions: walletRows,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load your payment history.' });
     }
@@ -916,7 +930,7 @@ export function registerDatingAndPaymentRoutes(
         res.status(400).json({ error: 'Invalid payment feature type.' });
         return;
       }
-      if (!['paynow', 'paypal', 'manual'].includes(gateway)) {
+      if (!['paynow', 'paypal', 'manual', 'wallet'].includes(gateway)) {
         res.status(400).json({ error: 'Invalid payment gateway.' });
         return;
       }
@@ -1022,7 +1036,33 @@ export function registerDatingAndPaymentRoutes(
         metadata.durationDays = plan.durationDays;
       }
 
-      const merchantReference = `MJ-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const merchantReference = `BNC-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+      if (gateway === 'wallet') {
+        try {
+          const walletRes = await payWithUserWallet({
+            userId: user.id,
+            featureType,
+            targetId: resolvedTargetId,
+            targetTitle,
+            planOrPackageId: resolvedPlanId,
+            amountUsd,
+            metadata,
+            merchantReference,
+          });
+          res.status(201).json({
+            paid: true,
+            transaction: walletRes.transaction,
+            walletBalanceUsd: walletRes.walletBalanceUsd,
+          });
+        } catch (walletErr) {
+          res.status(400).json({
+            error: walletErr instanceof Error ? walletErr.message : 'Wallet payment failed.',
+          });
+        }
+        return;
+      }
+
       const baseUrl = resolveBaseUrlFromRequest(
         req.headers.origin as string | undefined,
         req.headers.host,
@@ -1649,6 +1689,7 @@ export function registerDatingAndPaymentRoutes(
             paynow: sumGateway('paynow'),
             paypal: sumGateway('paypal'),
             manual: sumGateway('manual'),
+            wallet: sumGateway('wallet'),
           },
         },
         transactions: filtered,

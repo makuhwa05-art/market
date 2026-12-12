@@ -12,6 +12,7 @@ import {
   Flag,
   FolderTree,
   Heart,
+  Image as ImageIcon,
   LayoutDashboard,
   Layers,
   Lock,
@@ -24,10 +25,12 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
   UserX,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -44,9 +47,12 @@ import type {
   SponsorshipPayment,
   SponsorshipPlan,
   UserProfile,
+  WalletTransaction,
 } from '../types';
 import { ZIMBABWE_LOCATIONS } from '../types';
+import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../utils/assetResolver';
+import { compressImageFile } from '../utils/imageCompression';
 import { formatShortDate, formatZimbabwePhoneDisplay } from '../utils/whatsapp';
 
 type AdminSection =
@@ -179,16 +185,29 @@ function formatDateTime(value: string): string {
   });
 }
 
-export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
-  // Admin Bearer token & profile kept strictly in React memory
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
+interface AdminDashboardProps {
+  adminToken: string | null;
+  currentAdmin: AdminAccount | null;
+  onAdminAuthenticated: (token: string, admin: AdminAccount, viaFirebase?: boolean) => void;
+  onAdminSignOut: () => void;
+  onExitAdmin: () => void;
+}
+
+export function AdminDashboard({
+  adminToken,
+  currentAdmin,
+  onAdminAuthenticated,
+  onAdminSignOut,
+  onExitAdmin,
+}: AdminDashboardProps) {
+  const { signInWithGoogle, getFirebaseIdToken } = useAuth();
   const [statusLoading, setStatusLoading] = useState(true);
   const [configured, setConfigured] = useState(true);
   const [viaEnv, setViaEnv] = useState(false);
 
   // Login / Bootstrap form state
-  const [username, setUsername] = useState('superadmin');
+  const [username, setUsername] = useState('makuhwa05@gmail.com');
+  const [bootstrapEmail, setBootstrapEmail] = useState('makuhwa05@gmail.com');
   const [adminFullName, setAdminFullName] = useState('Super Administrator');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -214,6 +233,8 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
     jobs: JobListing[];
     market: MarketListing[];
     houses: HouseListing[];
+    datingProfile?: DatingProfilePrivate | null;
+    walletTransactions?: WalletTransaction[];
   } | null>(null);
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [newUserName, setNewUserName] = useState('');
@@ -222,10 +243,19 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [newUserCity, setNewUserCity] = useState('Harare');
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editUserName, setEditUserName] = useState('');
+  const [editUserEmail, setEditUserEmail] = useState('');
   const [editUserPhone, setEditUserPhone] = useState('');
   const [editUserWhatsapp, setEditUserWhatsapp] = useState('');
   const [editUserCity, setEditUserCity] = useState('Harare');
+  const [editUserAvatar, setEditUserAvatar] = useState<string | null>(null);
+  const [editUserDatingOptIn, setEditUserDatingOptIn] = useState<'unset' | 'yes' | 'no'>('unset');
+  const [editUserVerifyNote, setEditUserVerifyNote] = useState('');
   const [verifyNoteByUser, setVerifyNoteByUser] = useState<Record<number, string>>({});
+  const [walletModalUser, setWalletModalUser] = useState<UserProfile | null>(null);
+  const [walletTxType, setWalletTxType] = useState<'credit' | 'debit'>('credit');
+  const [walletAmount, setWalletAmount] = useState('10');
+  const [walletNote, setWalletNote] = useState('');
+  const [walletSubmitting, setWalletSubmitting] = useState(false);
 
   // Listings Moderation state
   const [listings, setListings] = useState<AdminListingItem[]>([]);
@@ -273,13 +303,22 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [allPermissions, setAllPermissions] = useState<string[]>([]);
   const [newAdminUsername, setNewAdminUsername] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminFullName, setNewAdminFullName] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'moderator' | 'user_manager' | 'sponsorship_manager' | 'super_admin'>('moderator');
   const [newAdminPerms, setNewAdminPerms] = useState<string[]>(ROLE_DEFAULTS.moderator);
+  const [editingAdminEmailId, setEditingAdminEmailId] = useState<number | null>(null);
+  const [editingAdminEmailVal, setEditingAdminEmailVal] = useState('');
 
   // Logs & Settings state
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
+  const [siteName, setSiteName] = useState('DATING WITH BOUNCER');
+  const [adminEmail, setAdminEmail] = useState('makuhwa05@gmail.com');
+  const [siteLogo, setSiteLogo] = useState<string | null>(null);
+  const [siteFavicon, setSiteFavicon] = useState<string | null>(null);
+  const [logoStatus, setLogoStatus] = useState('');
+  const [faviconStatus, setFaviconStatus] = useState('');
   const [paymentInstructions, setPaymentInstructions] = useState('');
   const [listingExpiryDays, setListingExpiryDays] = useState('30');
 
@@ -347,6 +386,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         paynow: number;
         paypal: number;
         manual: number;
+        wallet?: number;
       };
     };
     transactions: PaymentTransaction[];
@@ -368,7 +408,30 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         setAuthError('Unable to reach server.');
       })
       .finally(() => setStatusLoading(false));
+
+    fetch('/api/meta')
+      .then((r) => r.json())
+      .then((meta) => {
+        if (meta.siteName) setSiteName(meta.siteName);
+        if (meta.siteLogo !== undefined) setSiteLogo(meta.siteLogo || null);
+        if (meta.siteFavicon !== undefined) setSiteFavicon(meta.siteFavicon || null);
+      })
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const label = siteName || 'DATING WITH BOUNCER';
+    document.title = `${label} — Admin`;
+    if (siteFavicon) {
+      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      link.href = siteFavicon;
+    }
+  }, [siteName, siteFavicon]);
 
   const hasPerm = useCallback(
     (perm: string): boolean => {
@@ -484,6 +547,10 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         }
         if (canSettings) {
           const d = await results[idx++].json();
+          setSiteName(d.siteName || 'DATING WITH BOUNCER');
+          setAdminEmail(d.adminEmail || 'makuhwa05@gmail.com');
+          setSiteLogo(d.siteLogo || null);
+          setSiteFavicon(d.siteFavicon || null);
           setPaymentInstructions(d.paymentInstructions ?? '');
           setListingExpiryDays(String(d.listingExpiryDays ?? 30));
         }
@@ -540,6 +607,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: username.trim().toLowerCase(),
+          email: bootstrapEmail.trim().toLowerCase(),
           fullName: adminFullName.trim(),
           passcode: passcode.trim(),
         }),
@@ -549,8 +617,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         setAuthError(data.error || 'Setup failed.');
         return;
       }
-      setAdminToken(data.token);
-      setCurrentAdmin(data.admin);
+      onAdminAuthenticated(data.token, data.admin, false);
       setConfigured(true);
       setPasscode('');
       setConfirmPasscode('');
@@ -570,7 +637,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: username.trim().toLowerCase(),
+          identifier: username.trim().toLowerCase(),
           passcode: passcode.trim(),
         }),
       });
@@ -579,12 +646,42 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
         setAuthError(data.error || 'Invalid credentials.');
         return;
       }
-      setAdminToken(data.token);
-      setCurrentAdmin(data.admin);
+      onAdminAuthenticated(data.token, data.admin, false);
       setSection('overview');
       setPasscode('');
     } catch {
       setAuthError('Network error signing in.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleGoogleAdminLogin = async () => {
+    setAuthError('');
+    setAuthSubmitting(true);
+    try {
+      let idToken = await getFirebaseIdToken();
+      if (!idToken) {
+        await signInWithGoogle();
+        idToken = await getFirebaseIdToken();
+      }
+      if (!idToken) {
+        setAuthError('Google sign-in did not complete.');
+        return;
+      }
+      const res = await fetch('/api/admin/firebase-login', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'This Google email does not have Admin access.');
+        return;
+      }
+      onAdminAuthenticated(data.token, data.admin, true);
+      setSection('overview');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google admin sign-in failed.');
     } finally {
       setAuthSubmitting(false);
     }
@@ -618,6 +715,34 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
     loadSectionData();
   };
 
+  const openEditUserModal = (u: UserProfile) => {
+    setEditingUser(u);
+    setEditUserName(u.fullName);
+    setEditUserEmail(u.email);
+    setEditUserPhone(u.phone);
+    setEditUserWhatsapp(u.whatsapp);
+    setEditUserCity(u.city || 'Harare');
+    setEditUserAvatar(u.avatar ?? null);
+    setEditUserDatingOptIn(u.datingOptIn ?? 'unset');
+    setEditUserVerifyNote(u.verificationNote ?? '');
+  };
+
+  const handleEditUserAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 512,
+        quality: 0.84,
+        maxBytes: 120 * 1024,
+      });
+      setEditUserAvatar(compressed.dataUrl);
+    } catch {
+      setError('Could not process selected photo.');
+    }
+    e.target.value = '';
+  };
+
   const handleSaveEditedUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
@@ -627,9 +752,13 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
       body: JSON.stringify({
         fullName: editUserName,
+        email: editUserEmail,
         phone: editUserPhone,
         whatsapp: editUserWhatsapp,
         city: editUserCity,
+        avatar: editUserAvatar,
+        datingOptIn: editUserDatingOptIn,
+        verificationNote: editUserVerifyNote,
       }),
     });
     const data = await res.json();
@@ -637,9 +766,64 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       setError(data.error || 'Failed to update user.');
       return;
     }
+    if (inspectedUser && inspectedUser.user.id === editingUser.id) {
+      setInspectedUser((prev) => (prev ? { ...prev, user: data.user } : null));
+    }
     setEditingUser(null);
-    setNotice(`Updated user ${data.user.fullName}.`);
+    setNotice(`Updated profile for ${data.user.fullName}.`);
     loadSectionData();
+  };
+
+  const openWalletModal = (u: UserProfile) => {
+    setWalletModalUser(u);
+    setWalletTxType('credit');
+    setWalletAmount('10');
+    setWalletNote('');
+  };
+
+  const handleWalletSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!walletModalUser) return;
+    setError('');
+    setWalletSubmitting(true);
+    try {
+      const res = await fetch(`/api/admin/users/${walletModalUser.id}/wallet`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          type: walletTxType,
+          amountUsd: Number(walletAmount),
+          note: walletNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to update wallet.');
+        return;
+      }
+      if (inspectedUser && inspectedUser.user.id === walletModalUser.id) {
+        setInspectedUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: data.user,
+                walletTransactions: [data.transaction, ...(prev.walletTransactions ?? [])],
+              }
+            : null
+        );
+      }
+      setNotice(
+        `${walletTxType === 'credit' ? 'Added' : 'Debited'} $${Number(walletAmount).toFixed(2)} USD ${
+          walletTxType === 'credit' ? 'to' : 'from'
+        } ${data.user.fullName}'s wallet. New balance: $${Number(data.user.walletBalanceUsd ?? 0).toFixed(2)} USD.`
+      );
+      setWalletModalUser(null);
+      loadSectionData();
+    } catch {
+      setError('Network error updating wallet balance.');
+    } finally {
+      setWalletSubmitting(false);
+    }
   };
 
   const handleToggleUserStatus = async (userRow: UserProfile) => {
@@ -650,6 +834,10 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       body: JSON.stringify({ accountStatus: nextStatus }),
     });
     if (res.ok) {
+      const data = await res.json();
+      if (inspectedUser && inspectedUser.user.id === userRow.id) {
+        setInspectedUser((prev) => (prev ? { ...prev, user: data.user } : null));
+      }
       setNotice(`${userRow.fullName} is now ${nextStatus}.`);
       loadSectionData();
     } else {
@@ -669,6 +857,10 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       body: JSON.stringify({ verificationStatus, note }),
     });
     if (res.ok) {
+      const data = await res.json();
+      if (inspectedUser && inspectedUser.user.id === userRow.id) {
+        setInspectedUser((prev) => (prev ? { ...prev, user: data.user } : null));
+      }
       setNotice(`Verification for ${userRow.fullName} updated to "${verificationStatus}".`);
       loadSectionData();
     } else {
@@ -695,6 +887,41 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
     if (res.ok) {
       const data = await res.json();
       setInspectedUser(data);
+    }
+  };
+
+  const handleApproveFromInspect = async (type: 'job' | 'market' | 'house', id: number, title: string) => {
+    const res = await fetch(`/api/admin/listings/${type}/${id}/moderate`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    if (res.ok) {
+      setNotice(`Approved ${type} advert "${title}".`);
+      if (inspectedUser) {
+        handleInspectUser(inspectedUser.user.id);
+      }
+      loadSectionData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || 'Could not approve listing.');
+    }
+  };
+
+  const handleApproveDatingFromInspect = async (profileId: number) => {
+    const res = await fetch(`/api/admin/dating/profiles/${profileId}/moderate`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    if (res.ok) {
+      setNotice('Approved Singles dating profile.');
+      if (inspectedUser) {
+        handleInspectUser(inspectedUser.user.id);
+      }
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || 'Could not approve Singles profile.');
     }
   };
 
@@ -864,6 +1091,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
       body: JSON.stringify({
         username: newAdminUsername,
+        email: newAdminEmail.trim().toLowerCase(),
         fullName: newAdminFullName,
         password: newAdminPassword,
         role: newAdminRole,
@@ -876,9 +1104,31 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
       return;
     }
     setNewAdminUsername('');
+    setNewAdminEmail('');
     setNewAdminFullName('');
     setNewAdminPassword('');
     setNotice(`Created ${data.admin.role} account "${data.admin.username}".`);
+    loadSectionData();
+  };
+
+  const handleSaveAdminEmail = async (acc: AdminAccount) => {
+    setError('');
+    const res = await fetch(`/api/admin/admins/${acc.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ email: editingAdminEmailVal.trim().toLowerCase() }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error || 'Could not update administrator email.');
+      return;
+    }
+    if (adminToken && currentAdmin && acc.id === currentAdmin.id) {
+      onAdminAuthenticated(adminToken, data.admin);
+    }
+    setEditingAdminEmailId(null);
+    setEditingAdminEmailVal('');
+    setNotice(`Updated email for "${acc.username}" to ${data.admin.email || 'none'}.`);
     loadSectionData();
   };
 
@@ -909,18 +1159,66 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
   };
 
   // Settings & Backup
+  const handleUploadBrandLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    try {
+      const result = await compressImageFile(file, {
+        maxDimension: 420,
+        quality: 0.9,
+        maxBytes: 100 * 1024,
+        preserveTransparency: true,
+      });
+      setSiteLogo(result.dataUrl);
+      setLogoStatus(`Optimized ${result.width}x${result.height} · ${result.sizeKb} KB`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to compress site logo.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleUploadBrandFavicon = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    try {
+      const result = await compressImageFile(file, {
+        maxDimension: 128,
+        quality: 0.92,
+        maxBytes: 30 * 1024,
+        preserveTransparency: true,
+      });
+      setSiteFavicon(result.dataUrl);
+      setFaviconStatus(`Optimized ${result.width}x${result.height} · ${result.sizeKb} KB`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to compress favicon.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
       body: JSON.stringify({
+        siteName: siteName.trim() || 'DATING WITH BOUNCER',
+        adminEmail: adminEmail.trim().toLowerCase(),
+        siteLogo: siteLogo || '',
+        siteFavicon: siteFavicon || '',
         paymentInstructions,
         listingExpiryDays: Number(listingExpiryDays) || 30,
       }),
     });
     if (res.ok) {
-      setNotice('Platform settings saved.');
+      setNotice('Site branding & platform settings saved.');
+    } else {
+      const d = await res.json().catch(() => ({}));
+      setError(d.error || 'Failed to save platform settings.');
     }
   };
 
@@ -1097,7 +1395,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
               </div>
               <div>
                 <h1 className="text-base font-bold text-slate-900">Administrator Console</h1>
-                <p className="text-xs text-slate-500">MARKET &amp; JOBS Zimbabwe Control</p>
+                <p className="text-xs text-slate-500">{siteName || 'DATING WITH BOUNCER'} Zimbabwe Control</p>
               </div>
             </div>
             <button
@@ -1131,6 +1429,20 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                   required
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
+                  placeholder="superadmin"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Super Admin Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={bootstrapEmail}
+                  onChange={(e) => setBootstrapEmail(e.target.value)}
+                  placeholder="makuhwa05@gmail.com"
                   className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
@@ -1181,47 +1493,69 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
               </button>
             </form>
           ) : (
-            <form onSubmit={handleAdminLogin} className="space-y-4">
-              <p className="text-sm text-slate-600">
-                {viaEnv
-                  ? 'Sign in with your configured SUPER_ADMIN_USERNAME & ADMIN_PASSCODE or assigned staff admin account.'
-                  : 'Sign in with your administrator username and password.'}
-              </p>
-              {authError && (
-                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-                  {authError}
+            <div className="space-y-4">
+              <form onSubmit={handleAdminLogin} className="space-y-4">
+                <p className="text-sm text-slate-600">
+                  {viaEnv
+                    ? 'Sign in with your administrator email, username, or Google Admin account.'
+                    : 'Sign in with your administrator email or username and password.'}
                 </p>
-              )}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Username</label>
-                <input
-                  type="text"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="superadmin"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
-                />
+                {authError && (
+                  <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
+                    {authError}
+                  </p>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Admin Email or Username
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="makuhwa05@gmail.com or superadmin"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="w-full min-h-[46px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {authSubmitting ? 'Signing In...' : 'Sign In to Admin Dashboard'}
+                </button>
+              </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-slate-200" />
+                <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Or
+                </span>
+                <div className="flex-grow border-t border-slate-200" />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
-                <input
-                  type="password"
-                  required
-                  value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="Enter password"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
+
               <button
-                type="submit"
+                type="button"
                 disabled={authSubmitting}
-                className="w-full min-h-[46px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold disabled:opacity-60"
+                onClick={handleGoogleAdminLogin}
+                className="w-full min-h-[44px] px-4 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {authSubmitting ? 'Signing In...' : 'Sign In to Admin Dashboard'}
+                <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                Continue with Google Admin Email
               </button>
-            </form>
+            </div>
           )}
         </div>
       </div>
@@ -1299,14 +1633,24 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200">
-        <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200">
-          <span className="font-display text-sm font-extrabold tracking-tight text-slate-900">
-            MARKET &amp; JOBS Admin
+        <div className="h-14 px-5 flex items-center gap-2 border-b border-slate-200">
+          {siteLogo && (
+            <img
+              src={siteLogo}
+              alt={siteName || 'DATING WITH BOUNCER'}
+              className="h-7 w-auto max-w-[90px] object-contain shrink-0 rounded"
+            />
+          )}
+          <span className="font-display text-xs font-extrabold tracking-tight text-slate-900 truncate">
+            {siteName || 'DATING WITH BOUNCER'} Admin
           </span>
         </div>
         <div className="px-4 py-3 border-b border-slate-100">
           <p className="text-xs font-bold text-slate-900 truncate">{currentAdmin.fullName}</p>
-          <p className="text-[11px] text-emerald-700 font-semibold uppercase tracking-wider">
+          {currentAdmin.email && (
+            <p className="text-[11px] text-slate-500 truncate">{currentAdmin.email}</p>
+          )}
+          <p className="text-[11px] text-emerald-700 font-semibold uppercase tracking-wider mt-0.5">
             {currentAdmin.role.replace('_', ' ')}
           </p>
         </div>
@@ -1338,17 +1682,14 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
           <button
             type="button"
             onClick={onExitAdmin}
-            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            Return to Public Site
+            Switch to Front Site
           </button>
           <button
             type="button"
-            onClick={() => {
-              setAdminToken(null);
-              setCurrentAdmin(null);
-            }}
+            onClick={onAdminSignOut}
             className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-red-600 hover:bg-red-50"
           >
             <LogOut className="w-4 h-4" aria-hidden="true" />
@@ -1370,16 +1711,14 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
             <button
               type="button"
               onClick={onExitAdmin}
-              className="lg:hidden min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 whitespace-nowrap"
+              className="min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
             >
-              Public Site
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              Front Site
             </button>
             <button
               type="button"
-              onClick={() => {
-                setAdminToken(null);
-                setCurrentAdmin(null);
-              }}
+              onClick={onAdminSignOut}
               className="lg:hidden min-h-[38px] px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold whitespace-nowrap"
             >
               Sign Out
@@ -1603,6 +1942,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                       <th className="py-3 px-4">User</th>
                       <th className="py-3 px-4">WhatsApp</th>
                       <th className="py-3 px-4">City</th>
+                      <th className="py-3 px-4">Wallet</th>
                       <th className="py-3 px-4">Verification</th>
                       <th className="py-3 px-4">Account</th>
                       <th className="py-3 px-4 text-right">Actions</th>
@@ -1612,13 +1952,34 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                     {users.map((u) => (
                       <tr key={u.id} className="hover:bg-slate-50/75">
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">{u.fullName}</div>
-                          <div className="text-xs text-slate-400">{u.email}</div>
+                          <div className="flex items-center gap-2.5">
+                            {u.avatar && (
+                              <img
+                                src={u.avatar}
+                                alt={u.fullName}
+                                className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 flex items-center gap-1">
+                                <span>{u.fullName}</span>
+                                {u.verificationStatus === 'verified' && (
+                                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-label="Verified" />
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-400 truncate max-w-[200px]">{u.email}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-slate-600 tabular-nums whitespace-nowrap">
-                          {formatZimbabwePhoneDisplay(u.whatsapp || u.phone)}
+                          {formatZimbabwePhoneDisplay(u.whatsapp || u.phone) || '—'}
                         </td>
                         <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{u.city || '—'}</td>
+                        <td className="py-3 px-4 whitespace-nowrap tabular-nums">
+                          <span className="text-xs font-bold text-emerald-800">
+                            ${Number(u.walletBalanceUsd ?? 0).toFixed(2)}
+                          </span>
+                        </td>
                         <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold capitalize">
                           <span
                             className={
@@ -1652,52 +2013,81 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                             >
                               Inspect
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingUser(u);
-                                setEditUserName(u.fullName);
-                                setEditUserPhone(u.phone);
-                                setEditUserWhatsapp(u.whatsapp);
-                                setEditUserCity(u.city || 'Harare');
-                              }}
-                              className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleUserStatus(u)}
-                              className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium inline-flex items-center gap-1"
-                            >
-                              {u.accountStatus === 'suspended' ? (
-                                <>
-                                  <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
-                                  Reactivate
-                                </>
+                            {hasPerm('manage_users') && (
+                              <button
+                                type="button"
+                                onClick={() => openEditUserModal(u)}
+                                className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {(hasPerm('manage_users') || hasPerm('manage_payments')) && (
+                              <button
+                                type="button"
+                                onClick={() => openWalletModal(u)}
+                                className="min-h-[34px] px-2.5 rounded-md bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <Wallet className="w-3.5 h-3.5" />
+                                Wallet
+                              </button>
+                            )}
+                            {hasPerm('verify_users') &&
+                              (u.verificationStatus !== 'verified' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeVerification(u, 'verified')}
+                                  className="min-h-[34px] px-2.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <BadgeCheck className="w-3.5 h-3.5" />
+                                  Verify
+                                </button>
                               ) : (
-                                <>
-                                  <UserX className="w-3.5 h-3.5 text-amber-600" />
-                                  Suspend
-                                </>
-                              )}
-                            </button>
-                            {confirmDeleteKey === `user:${u.id}` ? (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteUser(u.id)}
-                                className="min-h-[34px] px-2.5 rounded-md bg-red-600 text-white text-xs font-semibold"
-                              >
-                                Confirm
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteKey(`user:${u.id}`)}
-                                className="min-h-[34px] px-2.5 rounded-md text-red-600 hover:bg-red-50 text-xs font-medium"
-                              >
-                                Delete
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeVerification(u, 'unverified')}
+                                  className="min-h-[34px] px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
+                                >
+                                  Revoke
+                                </button>
+                              ))}
+                            {hasPerm('manage_users') && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleUserStatus(u)}
+                                  className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium inline-flex items-center gap-1"
+                                >
+                                  {u.accountStatus === 'suspended' ? (
+                                    <>
+                                      <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                                      Reactivate
+                                    </>
+                                  ) : (
+                                    <>
+                                      <UserX className="w-3.5 h-3.5 text-amber-600" />
+                                      Suspend
+                                    </>
+                                  )}
+                                </button>
+                                {confirmDeleteKey === `user:${u.id}` ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteUser(u.id)}
+                                    className="min-h-[34px] px-2.5 rounded-md bg-red-600 text-white text-xs font-semibold"
+                                  >
+                                    Confirm
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteKey(`user:${u.id}`)}
+                                    className="min-h-[34px] px-2.5 rounded-md text-red-600 hover:bg-red-50 text-xs font-medium"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
@@ -2366,7 +2756,8 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                   <p className="text-xs text-slate-500 mt-1 tabular-nums">
                     PN ${txData.summary.revenueByGateway.paynow} · PP $
                     {txData.summary.revenueByGateway.paypal} · Man $
-                    {txData.summary.revenueByGateway.manual}
+                    {txData.summary.revenueByGateway.manual} · Wlt $
+                    {txData.summary.revenueByGateway.wallet ?? 0}
                   </p>
                 </div>
               </div>
@@ -2390,7 +2781,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                     PayPal ({txData.capabilities.paypalConfigured ? `Configured · ${txData.capabilities.paypalMode}` : 'Env Required'})
                   </span>
                   <span className="font-semibold text-emerald-700">
-                    Manual Reference Queue (Active)
+                    Manual Reference &amp; User Wallets (Active)
                   </span>
                 </div>
               </div>
@@ -2424,6 +2815,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                   className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
                 >
                   <option value="all">All Gateways</option>
+                  <option value="wallet">Account Wallet</option>
                   <option value="paynow">Paynow Zimbabwe</option>
                   <option value="paypal">PayPal</option>
                   <option value="manual">Manual / EcoCash</option>
@@ -2892,13 +3284,20 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                   className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
                 >
                   <h2 className="text-sm font-bold text-slate-900">Create Administrator Account</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                     <input
                       type="text"
                       required
                       value={newAdminUsername}
                       onChange={(e) => setNewAdminUsername(e.target.value)}
                       placeholder="Username"
+                      className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-sm"
+                    />
+                    <input
+                      type="email"
+                      value={newAdminEmail}
+                      onChange={(e) => setNewAdminEmail(e.target.value)}
+                      placeholder="Admin Email (optional)"
                       className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-sm"
                     />
                     <input
@@ -2984,20 +3383,74 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                           {acc.fullName}{' '}
                           <span className="text-xs font-normal text-slate-500">(@{acc.username})</span>
                         </p>
-                        <p className="text-xs font-semibold uppercase text-emerald-700">
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Email:{' '}
+                          <span className="font-medium text-slate-900">
+                            {acc.email || 'Not set'}
+                          </span>
+                        </p>
+                        <p className="text-xs font-semibold uppercase text-emerald-700 mt-0.5">
                           {acc.role.replace('_', ' ')} · {acc.isActive ? 'Active' : 'Inactive'}
                         </p>
                       </div>
-                      {currentAdmin.role === 'super_admin' && acc.id !== currentAdmin.id && (
+                      <div className="flex items-center gap-2">
+                        {currentAdmin.role === 'super_admin' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingAdminEmailId === acc.id) {
+                                setEditingAdminEmailId(null);
+                                setEditingAdminEmailVal('');
+                              } else {
+                                setEditingAdminEmailId(acc.id);
+                                setEditingAdminEmailVal(acc.email || '');
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            Edit Email
+                          </button>
+                        )}
+                        {currentAdmin.role === 'super_admin' && acc.id !== currentAdmin.id && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAdminActive(acc)}
+                            className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {acc.isActive ? 'Deactivate' : 'Activate'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {editingAdminEmailId === acc.id && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="email"
+                          value={editingAdminEmailVal}
+                          onChange={(e) => setEditingAdminEmailVal(e.target.value)}
+                          placeholder="makuhwa05@gmail.com"
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-300 text-xs flex-1 min-w-[220px]"
+                        />
                         <button
                           type="button"
-                          onClick={() => handleToggleAdminActive(acc)}
-                          className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          onClick={() => handleSaveAdminEmail(acc)}
+                          className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
                         >
-                          {acc.isActive ? 'Deactivate' : 'Activate'}
+                          Save Email
                         </button>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAdminEmailId(null);
+                            setEditingAdminEmailVal('');
+                          }}
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5">
                       {(allPermissions.length ? allPermissions : ROLE_DEFAULTS.super_admin).map((perm) => {
                         const enabled = acc.role === 'super_admin' || acc.permissions.includes(perm);
@@ -3046,7 +3499,113 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                     </button>
                   </div>
 
-                  <form onSubmit={handleSaveSettings} className="space-y-3 pt-2 border-t border-slate-100">
+                  <form onSubmit={handleSaveSettings} className="space-y-4 pt-3 border-t border-slate-100">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Site Name
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={siteName}
+                          onChange={(e) => setSiteName(e.target.value)}
+                          placeholder="DATING WITH BOUNCER"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Primary Admin Email
+                        </label>
+                        <input
+                          type="email"
+                          maxLength={120}
+                          value={adminEmail}
+                          onChange={(e) => setAdminEmail(e.target.value)}
+                          placeholder="makuhwa05@gmail.com"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Site Logo (Auto-compressed WebP/PNG)
+                        </label>
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-12 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                            {siteLogo ? (
+                              <img src={siteLogo} alt="Site logo preview" className="max-h-9 max-w-11 object-contain" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                          <label className="min-h-[40px] px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            Upload Logo
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleUploadBrandLogo}
+                              className="sr-only"
+                            />
+                          </label>
+                          {siteLogo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSiteLogo(null);
+                                setLogoStatus('Logo cleared (click Save Settings)');
+                              }}
+                              className="min-h-[40px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        {logoStatus && <p className="text-[11px] text-emerald-700 mt-1">{logoStatus}</p>}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Favicon (Browser Tab Icon, Auto-compressed)
+                        </label>
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                            {siteFavicon ? (
+                              <img src={siteFavicon} alt="Favicon preview" className="w-6 h-6 object-contain" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                          <label className="min-h-[40px] px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            Upload Favicon
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleUploadBrandFavicon}
+                              className="sr-only"
+                            />
+                          </label>
+                          {siteFavicon && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSiteFavicon(null);
+                                setFaviconStatus('Favicon cleared (click Save Settings)');
+                              }}
+                              className="min-h-[40px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        {faviconStatus && <p className="text-[11px] text-emerald-700 mt-1">{faviconStatus}</p>}
+                      </div>
+                    </div>
+
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
                         Sponsorship Payment Instructions
@@ -3118,11 +3677,11 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
           onClick={() => setInspectedUser(null)}
         >
           <div
-            className="bg-white w-full max-w-lg rounded-2xl border border-slate-200 max-h-[85vh] flex flex-col overflow-hidden"
+            className="bg-white w-full max-w-xl rounded-2xl border border-slate-200 max-h-[88vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">User Inspection</h3>
+              <h3 className="text-base font-bold text-slate-900">User Inspection &amp; Quick Controls</h3>
               <button
                 type="button"
                 onClick={() => setInspectedUser(null)}
@@ -3132,41 +3691,202 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
               </button>
             </div>
             <div className="p-5 overflow-y-auto space-y-4 text-sm">
-              <div>
-                <p className="font-bold text-slate-900 text-base">{inspectedUser.user.fullName}</p>
-                <p className="text-xs text-slate-500">
-                  {inspectedUser.user.email} · {formatZimbabwePhoneDisplay(inspectedUser.user.whatsapp || inspectedUser.user.phone)} · {inspectedUser.user.city}
-                </p>
-                <p className="text-xs font-semibold mt-1">
-                  Verification: {inspectedUser.user.verificationStatus} · Account: {inspectedUser.user.accountStatus}
-                </p>
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {inspectedUser.user.avatar && (
+                    <img
+                      src={inspectedUser.user.avatar}
+                      alt={inspectedUser.user.fullName}
+                      className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 text-base flex items-center gap-1.5">
+                      <span>{inspectedUser.user.fullName}</span>
+                      {inspectedUser.user.verificationStatus === 'verified' && (
+                        <BadgeCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {inspectedUser.user.email} ·{' '}
+                      {formatZimbabwePhoneDisplay(inspectedUser.user.whatsapp || inspectedUser.user.phone) || 'No phone'} ·{' '}
+                      {inspectedUser.user.city}
+                    </p>
+                    <p className="text-xs font-semibold mt-1 capitalize">
+                      Verification: <span className="text-emerald-700">{inspectedUser.user.verificationStatus}</span> ·
+                      Account: <span className="text-slate-700">{inspectedUser.user.accountStatus}</span>
+                    </p>
+                  </div>
+                </div>
               </div>
+
+              {/* Quick Super Admin / Manager Action Bar */}
+              <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="mr-auto">
+                  <p className="text-[11px] font-semibold uppercase text-slate-500">Wallet Balance</p>
+                  <p className="text-lg font-extrabold text-emerald-800 tabular-nums">
+                    ${Number(inspectedUser.user.walletBalanceUsd ?? 0).toFixed(2)} USD
+                  </p>
+                </div>
+                {(hasPerm('manage_users') || hasPerm('manage_payments')) && (
+                  <button
+                    type="button"
+                    onClick={() => openWalletModal(inspectedUser.user)}
+                    className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    Add / Adjust Funds
+                  </button>
+                )}
+                {hasPerm('manage_users') && (
+                  <button
+                    type="button"
+                    onClick={() => openEditUserModal(inspectedUser.user)}
+                    className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    Edit Profile
+                  </button>
+                )}
+                {hasPerm('verify_users') &&
+                  (inspectedUser.user.verificationStatus !== 'verified' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleChangeVerification(inspectedUser.user, 'verified')}
+                      className="min-h-[36px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <BadgeCheck className="w-3.5 h-3.5" />
+                      Verify User
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleChangeVerification(inspectedUser.user, 'unverified')}
+                      className="min-h-[36px] px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
+                    >
+                      Revoke Verify
+                    </button>
+                  ))}
+              </div>
+
+              {inspectedUser.datingProfile && (
+                <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                  <p className="text-xs font-bold uppercase text-rose-900">Singles Dating Profile</p>
+                  <div className="p-2.5 rounded-lg bg-rose-50/50 border border-rose-200 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <strong>{inspectedUser.datingProfile.displayName}</strong> ({inspectedUser.datingProfile.age} ·{' '}
+                      {inspectedUser.datingProfile.gender} · {inspectedUser.datingProfile.city}) —{' '}
+                      <span className="uppercase font-semibold">{inspectedUser.datingProfile.approvalStatus}</span>
+                    </div>
+                    {inspectedUser.datingProfile.approvalStatus !== 'approved' && hasPerm('manage_dating') && (
+                      <button
+                        type="button"
+                        onClick={() => handleApproveDatingFromInspect(inspectedUser.datingProfile!.id)}
+                        className="min-h-[30px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                      >
+                        Approve Profile
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2 border-t border-slate-100 pt-3">
                 <p className="text-xs font-bold uppercase text-slate-500">
                   Listings ({inspectedUser.jobs.length + inspectedUser.market.length + inspectedUser.houses.length})
                 </p>
                 {inspectedUser.jobs.map((j) => (
-                  <div key={`j-${j.id}`} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                    <strong>Job:</strong> {j.title} ({j.approvalStatus})
+                  <div
+                    key={`j-${j.id}`}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      <strong>Job:</strong> {j.title} ({j.approvalStatus})
+                    </span>
+                    {j.approvalStatus !== 'approved' && hasPerm('moderate_ads') && (
+                      <button
+                        type="button"
+                        onClick={() => handleApproveFromInspect('job', j.id, j.title)}
+                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                      >
+                        Approve Ad
+                      </button>
+                    )}
                   </div>
                 ))}
                 {inspectedUser.market.map((m) => (
-                  <div key={`m-${m.id}`} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                    <strong>Market:</strong> {m.title} ({m.approvalStatus})
+                  <div
+                    key={`m-${m.id}`}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      <strong>Market:</strong> {m.title} ({m.approvalStatus})
+                    </span>
+                    {m.approvalStatus !== 'approved' && hasPerm('moderate_ads') && (
+                      <button
+                        type="button"
+                        onClick={() => handleApproveFromInspect('market', m.id, m.title)}
+                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                      >
+                        Approve Ad
+                      </button>
+                    )}
                   </div>
                 ))}
                 {inspectedUser.houses.map((h) => (
-                  <div key={`h-${h.id}`} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                    <strong>House:</strong> {h.title} ({h.approvalStatus})
+                  <div
+                    key={`h-${h.id}`}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      <strong>House:</strong> {h.title} ({h.approvalStatus})
+                    </span>
+                    {h.approvalStatus !== 'approved' && hasPerm('moderate_ads') && (
+                      <button
+                        type="button"
+                        onClick={() => handleApproveFromInspect('house', h.id, h.title)}
+                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                      >
+                        Approve Ad
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
+
+              {(inspectedUser.walletTransactions?.length ?? 0) > 0 && (
+                <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                  <p className="text-xs font-bold uppercase text-slate-500">Wallet Activity</p>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {inspectedUser.walletTransactions!.map((wt) => (
+                      <div
+                        key={wt.id}
+                        className="px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-800 truncate">{wt.note}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {wt.reference} · {wt.actorName} · Balance: ${wt.balanceAfterUsd.toFixed(2)}
+                          </p>
+                        </div>
+                        <span
+                          className={`font-bold tabular-nums shrink-0 ${
+                            wt.type === 'debit' ? 'text-red-600' : 'text-emerald-700'
+                          }`}
+                        >
+                          {wt.type === 'debit' ? '-' : '+'}${wt.amountUsd.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Edit User Modal */}
+      {/* Edit User Modal (Full Name, Email, Contact, Location, Opt-in, Photo) */}
       {editingUser && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
@@ -3175,7 +3895,7 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
           <form
             onSubmit={handleSaveEditedUser}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 p-5 space-y-3"
+            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 max-h-[90vh] overflow-y-auto p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">Edit User Profile</h3>
@@ -3183,46 +3903,241 @@ export function AdminDashboard({ onExitAdmin }: { onExitAdmin: () => void }) {
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
-            <input
-              type="text"
-              required
-              value={editUserName}
-              onChange={(e) => setEditUserName(e.target.value)}
-              placeholder="Full Name"
-              className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
-            />
-            <input
-              type="tel"
-              required
-              value={editUserPhone}
-              onChange={(e) => setEditUserPhone(e.target.value)}
-              placeholder="Phone"
-              className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
-            />
-            <input
-              type="tel"
-              required
-              value={editUserWhatsapp}
-              onChange={(e) => setEditUserWhatsapp(e.target.value)}
-              placeholder="WhatsApp"
-              className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
-            />
-            <select
-              value={editUserCity}
-              onChange={(e) => setEditUserCity(e.target.value)}
-              className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
-            >
-              {ZIMBABWE_LOCATIONS.map((loc) => (
-                <option key={loc} value={loc}>
-                  {loc}
-                </option>
-              ))}
-            </select>
+
+            <div className="flex items-center gap-3">
+              <div className="w-14 h-14 rounded-full bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
+                {editUserAvatar ? (
+                  <img src={editUserAvatar} alt={editUserName} className="w-full h-full object-cover" />
+                ) : (
+                  <Users className="w-6 h-6 text-slate-400" />
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="min-h-[36px] px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Change Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleEditUserAvatarUpload}
+                    className="sr-only"
+                  />
+                </label>
+                {editUserAvatar && (
+                  <button
+                    type="button"
+                    onClick={() => setEditUserAvatar(null)}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={editUserName}
+                onChange={(e) => setEditUserName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+              <input
+                type="email"
+                required
+                value={editUserEmail}
+                onChange={(e) => setEditUserEmail(e.target.value)}
+                placeholder="Email"
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
+                <input
+                  type="tel"
+                  value={editUserPhone}
+                  onChange={(e) => setEditUserPhone(e.target.value)}
+                  placeholder="0771234567"
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">WhatsApp</label>
+                <input
+                  type="tel"
+                  value={editUserWhatsapp}
+                  onChange={(e) => setEditUserWhatsapp(e.target.value)}
+                  placeholder="0771234567"
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">City</label>
+                <select
+                  value={editUserCity}
+                  onChange={(e) => setEditUserCity(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {ZIMBABWE_LOCATIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Singles Opt-In</label>
+                <select
+                  value={editUserDatingOptIn}
+                  onChange={(e) => setEditUserDatingOptIn(e.target.value as 'unset' | 'yes' | 'no')}
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  <option value="unset">Unset</option>
+                  <option value="yes">Yes (18+ Singles)</option>
+                  <option value="no">No</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Admin / Verification Note</label>
+              <input
+                type="text"
+                value={editUserVerifyNote}
+                onChange={(e) => setEditUserVerifyNote(e.target.value)}
+                placeholder="Optional note shown to user..."
+                className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </div>
+
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-lg bg-slate-900 text-white text-sm font-semibold"
+              className="w-full min-h-[44px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold"
             >
-              Save User Changes
+              Save User Profile
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Add / Adjust User Wallet Funds Modal */}
+      {walletModalUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => setWalletModalUser(null)}
+        >
+          <form
+            onSubmit={handleWalletSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Manage User Wallet</h3>
+                <p className="text-xs text-slate-500">
+                  {walletModalUser.fullName} · Current Balance:{' '}
+                  <strong className="text-emerald-800 tabular-nums">
+                    ${Number(walletModalUser.walletBalanceUsd ?? 0).toFixed(2)} USD
+                  </strong>
+                </p>
+              </div>
+              <button type="button" onClick={() => setWalletModalUser(null)}>
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setWalletTxType('credit')}
+                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                  walletTxType === 'credit'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                + Add Funds (Credit)
+              </button>
+              <button
+                type="button"
+                onClick={() => setWalletTxType('debit')}
+                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                  walletTxType === 'debit'
+                    ? 'bg-red-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                - Deduct (Debit)
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Amount (USD)</label>
+              <div className="flex items-center gap-2 mb-2">
+                {['5', '10', '20', '50'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setWalletAmount(preset)}
+                    className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold tabular-nums ${
+                      walletAmount === preset
+                        ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    ${preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                required
+                min="0.01"
+                max="10000"
+                step="0.01"
+                value={walletAmount}
+                onChange={(e) => setWalletAmount(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Reason / Note</label>
+              <input
+                type="text"
+                value={walletNote}
+                onChange={(e) => setWalletNote(e.target.value)}
+                placeholder="e.g. EcoCash top-up confirmed or Promotional wallet credit"
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={walletSubmitting}
+              className={`w-full min-h-[44px] rounded-lg text-white text-sm font-semibold disabled:opacity-60 ${
+                walletTxType === 'credit'
+                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  : 'bg-red-600 hover:bg-red-700'
+              }`}
+            >
+              {walletSubmitting
+                ? 'Updating Wallet...'
+                : walletTxType === 'credit'
+                  ? `Add $${Number(walletAmount || 0).toFixed(2)} USD to Wallet`
+                  : `Deduct $${Number(walletAmount || 0).toFixed(2)} USD from Wallet`}
             </button>
           </form>
         </div>

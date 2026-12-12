@@ -216,8 +216,9 @@ export function SinglesSection({
     setError('');
     try {
       const { dataUrl } = await compressImageFile(file, {
-        maxDimension: 640,
-        quality: 0.78,
+        maxDimension: 800,
+        quality: 0.86,
+        maxBytes: 140 * 1024,
       });
       setPhoto(dataUrl);
     } catch (err) {
@@ -977,7 +978,7 @@ export function SinglesSection({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {mySelections.map((sel) => {
-              const msg = `Hi ${sel.displayName}, I saw your profile on MARKET & JOBS Zimbabwe Singles (${myProfile?.displayName || 'Member'}) and would love to connect.`;
+              const msg = `Hi ${sel.displayName}, I saw your profile on DATING WITH BOUNCER Zimbabwe Singles (${myProfile?.displayName || 'Member'}) and would love to connect.`;
               return (
                 <div
                   key={sel.id}

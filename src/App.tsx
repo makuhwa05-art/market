@@ -5,12 +5,14 @@ import {
   ChevronRight,
   Heart,
   Home,
+  LayoutDashboard,
   Layers,
   MapPin,
   Plus,
   Search,
   ShoppingBag,
   User as UserIcon,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -26,14 +28,23 @@ import {
   HOUSE_TYPES,
   ZIMBABWE_LOCATIONS,
 } from './types';
-import type { HouseListing, JobListing, MarketListing, PlatformMeta, TabType } from './types';
+import type { AdminAccount, HouseListing, JobListing, MarketListing, PlatformMeta, TabType } from './types';
 
-function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
+function MainApp({
+  onOpenAdmin,
+  isAdminSignedIn,
+}: {
+  onOpenAdmin: () => void;
+  isAdminSignedIn: boolean;
+}) {
   const { user, unreadCount, authHeaders } = useAuth();
   const [activeTab, setActiveTab] = useState<TabType>('jobs');
 
   // Dynamic metadata (categories + sponsorship plans + dating & payment capabilities)
   const [meta, setMeta] = useState<PlatformMeta>({
+    siteName: 'DATING WITH BOUNCER',
+    siteLogo: null,
+    siteFavicon: null,
     categories: {
       job: [...DEFAULT_JOB_CATEGORIES],
       market: [...DEFAULT_MARKET_CATEGORIES],
@@ -63,6 +74,10 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [bannerMsg, setBannerMsg] = useState('');
+  const [metaLoaded, setMetaLoaded] = useState(false);
+  const [splashMinElapsed, setSplashMinElapsed] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
 
   // Modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -79,6 +94,9 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       if (!res.ok) return;
       const data = await res.json();
       setMeta({
+        siteName: data.siteName || 'DATING WITH BOUNCER',
+        siteLogo: data.siteLogo || null,
+        siteFavicon: data.siteFavicon || null,
         categories: {
           job: data.categories?.job?.length ? data.categories.job : [...DEFAULT_JOB_CATEGORIES],
           market: data.categories?.market?.length
@@ -97,12 +115,47 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       });
     } catch {
       // keep fallback categories
+    } finally {
+      setMetaLoaded(true);
     }
   }, []);
 
   useEffect(() => {
     loadMeta();
   }, [loadMeta]);
+
+  useEffect(() => {
+    const minTimer = window.setTimeout(() => setSplashMinElapsed(true), 600);
+    // Safety cap so slow network never traps splash overlay
+    const maxTimer = window.setTimeout(() => setMetaLoaded(true), 2500);
+    return () => {
+      window.clearTimeout(minTimer);
+      window.clearTimeout(maxTimer);
+    };
+  }, []);
+
+  const splashExiting = metaLoaded && splashMinElapsed;
+
+  useEffect(() => {
+    if (!splashExiting) return;
+    const hideTimer = window.setTimeout(() => setSplashVisible(false), 340);
+    return () => window.clearTimeout(hideTimer);
+  }, [splashExiting]);
+
+  // Sync dynamic Site Title & Favicon whenever branding updates
+  useEffect(() => {
+    const brandName = meta.siteName || 'DATING WITH BOUNCER';
+    document.title = `${brandName} — Zimbabwe`;
+    if (meta.siteFavicon) {
+      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      link.href = meta.siteFavicon;
+    }
+  }, [meta.siteName, meta.siteFavicon]);
 
   // Verify returning Paynow / PayPal checkouts server-side when user returns from gateway
   useEffect(() => {
@@ -283,8 +336,51 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         ? 'Search products, services, solar, phones...'
         : 'Search suburb, cottage, room, flat...';
 
+  const siteTitle = meta.siteName || 'DATING WITH BOUNCER';
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Initial Site Loading Animation */}
+      {splashVisible && (
+        <div
+          aria-live="polite"
+          aria-label={`Loading ${siteTitle}`}
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950 text-white px-6 transition-opacity duration-300 ${
+            splashExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <div className="bouncer-splash-card w-full max-w-sm text-center space-y-5">
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-700 via-rose-800 to-emerald-800 border border-white/15 flex items-center justify-center shadow-lg bouncer-emblem-beat overflow-hidden">
+              {meta.siteLogo ? (
+                <img
+                  src={meta.siteLogo}
+                  alt={siteTitle}
+                  className="w-full h-full object-contain p-1.5"
+                />
+              ) : (
+                <Heart className="w-8 h-8 text-rose-100 fill-rose-200/30" aria-hidden="true" />
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-emerald-300">
+                Zimbabwe Platform
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                {siteTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300">
+                Singles, Jobs, Marketplace &amp; Rentals via WhatsApp
+              </p>
+            </div>
+
+            <div className="mx-auto w-48 h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-400 via-rose-400 to-emerald-400 bouncer-splash-bar" />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Sticky Compact Top Navigation Bar */}
       <header className="sticky top-0 z-30 h-13 sm:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
@@ -296,9 +392,16 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               setCategoryFilter('All');
               setPage(1);
             }}
-            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded"
+            className="inline-flex items-center gap-2 font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded"
           >
-            MARKET &amp; JOBS
+            {meta.siteLogo && (
+              <img
+                src={meta.siteLogo}
+                alt={meta.siteName || 'DATING WITH BOUNCER'}
+                className="h-7 sm:h-8 w-auto max-w-[120px] object-contain shrink-0 rounded"
+              />
+            )}
+            <span>{meta.siteName || 'DATING WITH BOUNCER'}</span>
           </button>
 
           {/* Desktop Primary Tabs (Jobs, Market, Houses, Singles) */}
@@ -353,8 +456,22 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             </button>
           </nav>
 
-          {/* Account & + POST */}
+          {/* Account, Admin Switch & + POST */}
           <div className="flex items-center gap-2 shrink-0">
+            {isAdminSignedIn && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                aria-label="Switch to Admin Dashboard"
+                title="Switch to Admin Dashboard"
+                className="min-h-[40px] px-2.5 sm:px-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Dashboard</span>
+                <span className="sm:hidden">Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => openAccountModal('profile')}
@@ -395,6 +512,100 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 md:pb-12 space-y-5">
+        {!welcomeDismissed && (
+          <section
+            aria-label="Welcome message"
+            className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-lg bg-rose-900 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                {meta.siteLogo ? (
+                  <img
+                    src={meta.siteLogo}
+                    alt={siteTitle}
+                    className="w-full h-full object-contain p-1"
+                  />
+                ) : (
+                  <Heart className="w-5 h-5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                  {user
+                    ? `Welcome back, ${user.fullName.split(' ')[0]} — ${siteTitle}`
+                    : `Welcome to ${siteTitle}`}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {user ? (
+                    <>
+                      Your unified Zimbabwe account gives you direct WhatsApp access to{' '}
+                      <span className="font-medium text-slate-800">Jobs, Market, Houses &amp; Singles</span>.
+                      {' '}Wallet balance:{' '}
+                      <span className="font-semibold text-emerald-700 tabular-nums">
+                        ${Number(user.walletBalanceUsd ?? 0).toFixed(2)} USD
+                      </span>
+                      .
+                    </>
+                  ) : (
+                    'Find verified jobs, buy and sell products or services, rent houses across Zimbabwe, and meet 18+ singles — all connecting directly via WhatsApp.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {user ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openAccountModal('profile')}
+                    className="min-h-[40px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    Wallet &amp; Profile
+                  </button>
+                  {activeTab !== 'singles' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('singles')}
+                      className="min-h-[40px] px-3 rounded-lg bg-rose-900 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Heart className="w-3.5 h-3.5" aria-hidden="true" />
+                      Singles
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openAccountModal('profile')}
+                    className="min-h-[40px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
+                  >
+                    Sign In / Join
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openNewPostModal}
+                    className="min-h-[40px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Post Ad
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setWelcomeDismissed(true)}
+                aria-label="Dismiss welcome message"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+        )}
+
         {bannerMsg && (
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-emerald-900">
             <span>{bannerMsg}</span>
@@ -669,7 +880,7 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         )}
 
         <footer className="pt-8 pb-4 border-t border-slate-200 flex items-center justify-between text-xs text-slate-400">
-          <span>MARKET &amp; JOBS · Zimbabwe</span>
+          <span>{meta.siteName || 'DATING WITH BOUNCER'} · Zimbabwe</span>
           <button
             type="button"
             onClick={onOpenAdmin}
@@ -792,10 +1003,15 @@ function MainApp({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
 }
 
-export default function App() {
+function AppShell() {
+  const { user, authMethod, getFirebaseIdToken } = useAuth();
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
   );
+  // Held strictly in React memory across Front Site <-> Admin Dashboard switching
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
+  const [adminViaFirebase, setAdminViaFirebase] = useState(false);
 
   useEffect(() => {
     const onPopState = () => {
@@ -807,6 +1023,39 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Automatically unlock Admin Dashboard switcher when a verified Google user's email matches an active admin account
+  useEffect(() => {
+    let cancelled = false;
+    if (authMethod === 'firebase' && user) {
+      if (adminToken && currentAdmin) return;
+      getFirebaseIdToken().then(async (idToken) => {
+        if (!idToken || cancelled) return;
+        try {
+          const res = await fetch('/api/admin/firebase-login', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (!res.ok || cancelled) return;
+          const data = await res.json();
+          if (!cancelled && data.token && data.admin) {
+            setAdminToken(data.token);
+            setCurrentAdmin(data.admin);
+            setAdminViaFirebase(true);
+          }
+        } catch {
+          // Non-admin user; ignore silently
+        }
+      });
+    } else if (!user && adminViaFirebase) {
+      setAdminToken(null);
+      setCurrentAdmin(null);
+      setAdminViaFirebase(false);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [authMethod, user, adminToken, currentAdmin, adminViaFirebase, getFirebaseIdToken]);
+
   const navigateToAdmin = () => {
     window.history.pushState({}, '', '/admin');
     setIsAdminRoute(true);
@@ -817,13 +1066,42 @@ export default function App() {
     setIsAdminRoute(false);
   };
 
+  const handleAdminAuthenticated = (token: string, admin: AdminAccount, viaFirebase = false) => {
+    setAdminToken(token);
+    setCurrentAdmin(admin);
+    setAdminViaFirebase(viaFirebase);
+  };
+
+  const handleAdminSignOut = () => {
+    setAdminToken(null);
+    setCurrentAdmin(null);
+    setAdminViaFirebase(false);
+  };
+
   if (isAdminRoute) {
-    return <AdminDashboard onExitAdmin={navigateToPublic} />;
+    return (
+      <AdminDashboard
+        adminToken={adminToken}
+        currentAdmin={currentAdmin}
+        onAdminAuthenticated={handleAdminAuthenticated}
+        onAdminSignOut={handleAdminSignOut}
+        onExitAdmin={navigateToPublic}
+      />
+    );
   }
 
   return (
+    <MainApp
+      isAdminSignedIn={Boolean(adminToken && currentAdmin)}
+      onOpenAdmin={navigateToAdmin}
+    />
+  );
+}
+
+export default function App() {
+  return (
     <AuthProvider>
-      <MainApp onOpenAdmin={navigateToAdmin} />
+      <AppShell />
     </AuthProvider>
   );
 }

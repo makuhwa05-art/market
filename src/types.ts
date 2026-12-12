@@ -117,8 +117,22 @@ export interface UserProfile {
   verificationStatus: VerificationStatus;
   verificationNote: string | null;
   accountStatus: AccountStatus;
+  walletBalanceUsd?: number;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface WalletTransaction {
+  id: number;
+  userId: number;
+  adminId: number | null;
+  actorName: string;
+  type: 'credit' | 'debit' | 'refund';
+  amountUsd: number;
+  balanceAfterUsd: number;
+  reference: string;
+  note: string;
+  createdAt: string;
 }
 
 export interface NotificationItem {
@@ -331,6 +345,7 @@ export interface PaymentCapabilities {
   paypalConfigured: boolean;
   paypalMode?: 'sandbox' | 'live';
   manualEnabled: boolean;
+  walletEnabled?: boolean;
 }
 
 export interface PaymentTransaction {
@@ -343,7 +358,7 @@ export interface PaymentTransaction {
   targetId: number;
   targetTitle: string;
   planOrPackageId: number | null;
-  gateway: 'paynow' | 'paypal' | 'manual';
+  gateway: 'paynow' | 'paypal' | 'manual' | 'wallet';
   amountUsd: number;
   currency: string;
   status: 'pending' | 'paid' | 'failed' | 'refunded';
@@ -361,6 +376,9 @@ export interface PaymentTransaction {
 }
 
 export interface PlatformMeta {
+  siteName?: string;
+  siteLogo?: string | null;
+  siteFavicon?: string | null;
   categories: {
     job: string[];
     market: string[];
@@ -377,6 +395,7 @@ export interface PlatformMeta {
 export interface AdminAccount {
   id: number;
   username: string;
+  email?: string | null;
   fullName: string;
   role: 'super_admin' | 'moderator' | 'user_manager' | 'sponsorship_manager';
   permissions: string[];

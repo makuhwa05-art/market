@@ -21,6 +21,7 @@ import {
   ShoppingBag,
   Trash2,
   User as UserIcon,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -131,6 +132,7 @@ export function AuthProfileModal({
   const {
     user,
     notifications,
+    walletTransactions,
     unreadCount,
     signInWithGoogle,
     registerAccount,
@@ -354,11 +356,12 @@ export function AuthProfileModal({
     setError('');
     try {
       const { dataUrl, sizeKb } = await compressImageFile(file, {
-        maxDimension: 320,
-        quality: 0.72,
+        maxDimension: 420,
+        quality: 0.84,
+        maxBytes: 85 * 1024,
       });
       setAvatar(dataUrl);
-      setAvatarInfo(`Compressed to ${sizeKb} KB`);
+      setAvatarInfo(`Optimized to ${sizeKb} KB`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not process profile picture.');
     } finally {
@@ -500,7 +503,7 @@ export function AuthProfileModal({
 
   const modalTitle = !user
     ? authMode === 'signin'
-      ? 'Sign In to MARKET & JOBS'
+      ? 'Sign In to DATING WITH BOUNCER'
       : 'Create Account — Step 1 of 3'
     : onboardingStep === 'details'
       ? 'Complete Your Details — Step 1 of 3'
@@ -1217,6 +1220,44 @@ export function AuthProfileModal({
                 )}
               </div>
 
+              {/* Account USD Wallet Box */}
+              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                      <Wallet className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-semibold text-emerald-900 uppercase tracking-wider">
+                        Account Wallet (USD)
+                      </p>
+                      <p className="text-lg font-extrabold text-slate-900 tabular-nums leading-tight">
+                        ${Number(user.walletBalanceUsd ?? 0).toFixed(2)} USD
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-emerald-800 font-medium text-right">
+                    Use for Singles passes &amp; Ad Sponsorships
+                  </span>
+                </div>
+                {walletTransactions.length > 0 && (
+                  <div className="pt-2 border-t border-emerald-200/70 space-y-1.5 max-h-28 overflow-y-auto">
+                    {walletTransactions.slice(0, 5).map((wt) => (
+                      <div key={wt.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-700 truncate">{wt.note}</span>
+                        <span
+                          className={`font-bold tabular-nums shrink-0 ${
+                            wt.type === 'debit' ? 'text-red-700' : 'text-emerald-800'
+                          }`}
+                        >
+                          {wt.type === 'debit' ? '-' : '+'}${wt.amountUsd.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Full Name</label>
                 <input
@@ -1619,7 +1660,7 @@ export function AuthProfileModal({
           planOrPackageId={activeSponsorPlan.id}
           itemTitle={`${sponsorTarget.title} (${activeSponsorPlan.name})`}
           amountUsd={activeSponsorPlan.priceUsd}
-          subtitle={`${activeSponsorPlan.durationDays}-day featured placement on MARKET & JOBS`}
+          subtitle={`${activeSponsorPlan.durationDays}-day featured placement on DATING WITH BOUNCER`}
           capabilities={paymentCapabilities}
           paymentInstructions={paymentInstructions}
           accent="emerald"

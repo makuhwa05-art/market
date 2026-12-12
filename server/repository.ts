@@ -174,6 +174,7 @@ async function runInitialSeed(): Promise<void> {
   // 4. Optional env-configured Super Admin bootstrap (if env vars are provided & no super_admin exists yet)
   const envAdminPass = (process.env.ADMIN_PASSCODE ?? '').trim();
   const envAdminUser = (process.env.SUPER_ADMIN_USERNAME ?? 'superadmin').trim().toLowerCase() || 'superadmin';
+  const envAdminEmail = (process.env.SUPER_ADMIN_EMAIL ?? 'makuhwa05@gmail.com').trim().toLowerCase();
   if (envAdminPass.length >= 6) {
     const existingSuper = await db
       .select({ id: admins.id })
@@ -185,6 +186,7 @@ async function runInitialSeed(): Promise<void> {
         .insert(admins)
         .values({
           username: envAdminUser,
+          email: envAdminEmail,
           fullName: 'Super Administrator',
           passwordHash: hashPassword(envAdminPass),
           role: 'super_admin',

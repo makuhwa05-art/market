@@ -47,6 +47,20 @@ export function sanitizeImageValue(value: unknown): string | null {
   return null;
 }
 
+export function sanitizeBrandAsset(value: unknown, maxChars = 350_000): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    if (trimmed.length > maxChars) return null;
+    return trimmed;
+  }
+  if (/^\/src\/assets\/images\/[A-Za-z0-9_.-]+\.(jpg|jpeg|png|webp)$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 export function sanitizePhotosArray(input: unknown, maxCount = 4): string[] {
   if (!Array.isArray(input)) return [];
   const valid: string[] = [];

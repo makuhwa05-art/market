@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import type { NotificationItem, UserProfile } from '../types';
+import type { NotificationItem, UserProfile, WalletTransaction } from '../types';
 
 export interface RegisterPayload {
   fullName: string;
@@ -16,9 +16,12 @@ export interface RegisterPayload {
 interface AuthContextValue {
   user: UserProfile | null;
   notifications: NotificationItem[];
+  walletTransactions: WalletTransaction[];
   unreadCount: number;
   loading: boolean;
   authError: string;
+  authMethod: 'firebase' | 'credentials' | null;
+  getFirebaseIdToken: () => Promise<string | null>;
   signInWithGoogle: () => Promise<UserProfile | null>;
   registerAccount: (payload: RegisterPayload) => Promise<UserProfile>;
   signInWithCredentials: (identifier: string, password: string) => Promise<UserProfile>;
@@ -36,9 +39,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState('');
+  const [authMethod, setAuthMethod] = useState<'firebase' | 'credentials' | null>(null);
   const authMethodRef = useRef<'firebase' | 'credentials' | null>(null);
 
   const syncWithBackend = useCallback(async (idToken: string): Promise<UserProfile | null> => {
@@ -52,6 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(idToken);
     setUser(data.user);
     setNotifications(data.notifications ?? []);
+    setWalletTransactions(data.walletTransactions ?? []);
     setUnreadCount(Number(data.unreadCount ?? 0));
     setAuthError('');
     return data.user as UserProfile;
@@ -62,9 +68,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!firebaseUser) {
         if (authMethodRef.current !== 'credentials') {
           authMethodRef.current = null;
+          setAuthMethod(null);
           setToken(null);
           setUser(null);
           setNotifications([]);
+          setWalletTransactions([]);
           setUnreadCount(0);
         }
         setLoading(false);
@@ -73,10 +81,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         authMethodRef.current = 'firebase';
+        setAuthMethod('firebase');
         const idToken = await firebaseUser.getIdToken();
         await syncWithBackend(idToken);
       } catch (err) {
         authMethodRef.current = null;
+        setAuthMethod(null);
         setAuthError(err instanceof Error ? err.message : 'Account sign-in failed.');
         setToken(null);
         setUser(null);
@@ -93,6 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       authMethodRef.current = 'firebase';
+      setAuthMethod('firebase');
       const idToken = await cred.user.getIdToken();
       return await syncWithBackend(idToken);
     } catch (err) {
@@ -119,9 +130,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await signOut(auth).catch(() => {});
     }
     authMethodRef.current = 'credentials';
+    setAuthMethod('credentials');
     setToken(data.token);
     setUser(data.user);
     setNotifications(data.notifications ?? []);
+    setWalletTransactions([]);
     setUnreadCount(Number(data.unreadCount ?? 0));
     setAuthError('');
     return data.user as UserProfile;
@@ -145,15 +158,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await signOut(auth).catch(() => {});
       }
       authMethodRef.current = 'credentials';
+      setAuthMethod('credentials');
       setToken(data.token);
       setUser(data.user);
       setNotifications(data.notifications ?? []);
+      setWalletTransactions(data.walletTransactions ?? []);
       setUnreadCount(Number(data.unreadCount ?? 0));
       setAuthError('');
       return data.user as UserProfile;
     },
     []
   );
+
+  const getFirebaseIdToken = useCallback(async (): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    try {
+      return await auth.currentUser.getIdToken();
+    } catch {
+      return null;
+    }
+  }, []);
 
   const refreshProfile = useCallback(async () => {
     const current = auth.currentUser;
@@ -185,12 +209,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     authMethodRef.current = null;
+    setAuthMethod(null);
     if (auth.currentUser) {
       await signOut(auth);
     }
     setToken(null);
     setUser(null);
     setNotifications([]);
+    setWalletTransactions([]);
     setUnreadCount(0);
     setAuthError('');
   }, []);
@@ -205,9 +231,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         notifications,
+        walletTransactions,
         unreadCount,
         loading,
         authError,
+        authMethod,
+        getFirebaseIdToken,
         signInWithGoogle,
         registerAccount,
         signInWithCredentials,

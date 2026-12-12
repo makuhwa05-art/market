@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
   datingPackages,
@@ -10,10 +10,12 @@ import {
   paymentTransactions,
   sponsorshipPayments,
   sponsorshipPlans,
+  users,
+  walletTransactions,
 } from '../src/db/schema.ts';
 import { logAudit, notifyUser } from './repository.ts';
 
-export type PaymentGateway = 'paynow' | 'paypal' | 'manual';
+export type PaymentGateway = 'paynow' | 'paypal' | 'manual' | 'wallet';
 export type PaymentFeatureType =
   | 'dating_package'
   | 'sponsored_job'
@@ -37,6 +39,7 @@ export function getGatewayCapabilities() {
     paypalConfigured,
     paypalMode,
     manualEnabled: true,
+    walletEnabled: true,
   };
 }
 
@@ -243,7 +246,7 @@ export async function createPayPalOrder(params: {
         },
       ],
       application_context: {
-        brand_name: 'MARKET & JOBS Zimbabwe',
+        brand_name: 'DATING WITH BOUNCER Zimbabwe',
         user_action: 'PAY_NOW',
         return_url: returnUrl,
         cancel_url: cancelUrl,
@@ -364,7 +367,7 @@ export async function executePayPalRefund(params: {
           currency_code: 'USD',
           value: params.amountUsd.toFixed(2),
         },
-        note_to_payer: (params.note || 'Refund processed by MARKET & JOBS Zimbabwe').slice(0, 200),
+        note_to_payer: (params.note || 'Refund processed by DATING WITH BOUNCER Zimbabwe').slice(0, 200),
       }),
     }
   );
@@ -562,6 +565,184 @@ export async function fulfillPaidTransaction(params: {
   return result;
 }
 
+export async function payWithUserWallet(params: {
+  userId: number;
+  featureType: PaymentFeatureType;
+  targetId: number;
+  targetTitle: string;
+  planOrPackageId: number | null;
+  amountUsd: number;
+  metadata: Record<string, unknown>;
+  merchantReference: string;
+}) {
+  const cleanAmount = Math.round(Number(params.amountUsd) * 100) / 100;
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+    throw new Error('Invalid payment amount.');
+  }
+
+  const txResult = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [updatedUser] = await tx
+      .update(users)
+      .set({
+        walletBalanceUsd: sql`GREATEST(0, ROUND((${users.walletBalanceUsd} - ${cleanAmount})::numeric, 2))::double precision`,
+        updatedAt: now,
+      })
+      .where(and(eq(users.id, params.userId), gte(users.walletBalanceUsd, cleanAmount - 0.0001)))
+      .returning();
+
+    if (!updatedUser) {
+      throw new Error('Insufficient wallet balance. Ask an administrator to add funds or use another payment method.');
+    }
+
+    const [createdTx] = await tx
+      .insert(paymentTransactions)
+      .values({
+        userId: params.userId,
+        featureType: params.featureType,
+        targetId: params.targetId,
+        targetTitle: params.targetTitle,
+        planOrPackageId: params.planOrPackageId,
+        gateway: 'wallet',
+        amountUsd: cleanAmount,
+        currency: 'USD',
+        status: 'paid',
+        merchantReference: params.merchantReference,
+        gatewayReference: params.merchantReference,
+        metadataJson: params.metadata,
+        adminNote: 'Paid instantly from user USD wallet',
+        paidAt: now,
+      })
+      .returning();
+
+    await tx.insert(walletTransactions).values({
+      userId: params.userId,
+      adminId: null,
+      actorName: updatedUser.fullName,
+      type: 'debit',
+      amountUsd: cleanAmount,
+      balanceAfterUsd: updatedUser.walletBalanceUsd,
+      reference: params.merchantReference,
+      note: `Paid for ${params.targetTitle}`,
+    });
+
+    if (params.featureType === 'dating_package') {
+      const [pkg] = await tx
+        .select()
+        .from(datingPackages)
+        .where(eq(datingPackages.id, params.targetId))
+        .limit(1);
+
+      if (!pkg) {
+        throw new Error('Dating package no longer exists.');
+      }
+
+      await tx
+        .update(datingSubscriptions)
+        .set({ status: 'expired' })
+        .where(
+          and(
+            eq(datingSubscriptions.userId, params.userId),
+            eq(datingSubscriptions.status, 'active')
+          )
+        );
+
+      const expiresAt =
+        pkg.durationDays && pkg.durationDays > 0
+          ? new Date(now.getTime() + 1000 * 60 * 60 * 24 * pkg.durationDays)
+          : null;
+
+      await tx.insert(datingSubscriptions).values({
+        userId: params.userId,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        amountUsd: cleanAmount,
+        selectionLimit: pkg.isUnlimited ? null : pkg.maxSelections,
+        selectionsUsed: 0,
+        isUnlimited: pkg.isUnlimited,
+        status: 'active',
+        paymentTransactionId: createdTx.id,
+        startsAt: now,
+        expiresAt,
+      });
+    } else {
+      const planId = params.planOrPackageId ?? Number(params.metadata?.planId || 0);
+      const [plan] = planId
+        ? await tx.select().from(sponsorshipPlans).where(eq(sponsorshipPlans.id, planId)).limit(1)
+        : [];
+      const durationDays = plan?.durationDays ?? Number(params.metadata?.durationDays || 7);
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * durationDays);
+
+      const listingType =
+        params.featureType === 'sponsored_job'
+          ? 'job'
+          : params.featureType === 'sponsored_market'
+            ? 'market'
+            : 'house';
+
+      if (listingType === 'job') {
+        await tx
+          .update(jobs)
+          .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
+          .where(eq(jobs.id, params.targetId));
+      } else if (listingType === 'market') {
+        await tx
+          .update(marketItems)
+          .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
+          .where(eq(marketItems.id, params.targetId));
+      } else {
+        await tx
+          .update(houses)
+          .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
+          .where(eq(houses.id, params.targetId));
+      }
+
+      await tx.insert(sponsorshipPayments).values({
+        userId: params.userId,
+        listingType,
+        listingId: params.targetId,
+        listingTitle: params.targetTitle,
+        planId: plan?.id ?? null,
+        durationDays,
+        amountUsd: cleanAmount,
+        paymentMethod: 'wallet',
+        paymentReference: params.merchantReference,
+        status: 'confirmed',
+        startsAt: now,
+        expiresAt,
+        adminNote: 'Paid from user wallet',
+      });
+    }
+
+    return { transaction: createdTx, updatedUser };
+  });
+
+  await notifyUser({
+    userId: params.userId,
+    title:
+      params.featureType === 'dating_package'
+        ? 'Dating Package Activated (Wallet)'
+        : 'Sponsorship Activated (Wallet)',
+    message: `$${cleanAmount.toFixed(2)} USD was deducted from your wallet for "${params.targetTitle}". New balance: $${txResult.updatedUser.walletBalanceUsd.toFixed(2)} USD.`,
+    category: params.featureType === 'dating_package' ? 'dating' : 'payment',
+  });
+
+  await logAudit({
+    actorType: 'user',
+    actorId: String(params.userId),
+    actorName: txResult.updatedUser.fullName,
+    action: 'wallet_payment_completed',
+    targetType: params.featureType,
+    targetId: String(txResult.transaction.id),
+    summary: `${txResult.updatedUser.fullName} paid $${cleanAmount.toFixed(2)} via Wallet (${params.merchantReference}) for "${params.targetTitle}"`,
+  });
+
+  return {
+    transaction: txResult.transaction,
+    walletBalanceUsd: txResult.updatedUser.walletBalanceUsd,
+  };
+}
+
 export async function refundCentralTransaction(params: {
   transactionId: number;
   adminId: number;
@@ -628,6 +809,30 @@ export async function refundCentralTransaction(params: {
         .update(houses)
         .set({ isSponsored: false, sponsoredUntil: null, updatedAt: now })
         .where(eq(houses.id, txRow.targetId));
+    }
+
+    if (txRow.gateway === 'wallet') {
+      const [creditedUser] = await tx
+        .update(users)
+        .set({
+          walletBalanceUsd: sql`ROUND((${users.walletBalanceUsd} + ${txRow.amountUsd})::numeric, 2)::double precision`,
+          updatedAt: now,
+        })
+        .where(eq(users.id, txRow.userId))
+        .returning();
+
+      if (creditedUser) {
+        await tx.insert(walletTransactions).values({
+          userId: txRow.userId,
+          adminId: params.adminId,
+          actorName: params.adminName,
+          type: 'refund',
+          amountUsd: txRow.amountUsd,
+          balanceAfterUsd: creditedUser.walletBalanceUsd,
+          reference: txRow.merchantReference,
+          note: `Refund for ${txRow.targetTitle}: ${params.reason}`,
+        });
+      }
     }
 
     return resRows;

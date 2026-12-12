@@ -65,11 +65,11 @@ export function buildDatingWhatsAppMessage(
   senderName: string,
   senderCity: string
 ): string {
-  return `Hi ${targetName}, I saw your profile on MARKET & JOBS Zimbabwe Singles (${senderName} from ${senderCity}) and would love to connect and get to know you.`;
+  return `Hi ${targetName}, I saw your profile on DATING WITH BOUNCER Zimbabwe Singles (${senderName} from ${senderCity}) and would love to connect and get to know you.`;
 }
 
 export function buildJobWhatsAppMessage(title: string, employer: string, location: string): string {
-  return `Hello, I am applying for the ${title} position at ${employer} (${location}) listed on MARKET & JOBS Zimbabwe.`;
+  return `Hello, I am applying for the ${title} position at ${employer} (${location}) listed on DATING WITH BOUNCER Zimbabwe.`;
 }
 
 export function buildMarketWhatsAppMessage(
@@ -78,7 +78,7 @@ export function buildMarketWhatsAppMessage(
   currency: string,
   location: string
 ): string {
-  return `Hello, I am interested in "${title}" (${currency} ${price}) in ${location} listed on MARKET & JOBS Zimbabwe. Is it still available?`;
+  return `Hello, I am interested in "${title}" (${currency} ${price}) in ${location} listed on DATING WITH BOUNCER Zimbabwe. Is it still available?`;
 }
 
 export function buildHouseWhatsAppMessage(
@@ -87,7 +87,7 @@ export function buildHouseWhatsAppMessage(
   city: string,
   price: number
 ): string {
-  return `Hello Landlord, I am interested in renting "${title}" in ${suburb}, ${city} ($${price}/month) listed on MARKET & JOBS Zimbabwe. Is it available for viewing?`;
+  return `Hello Landlord, I am interested in renting "${title}" in ${suburb}, ${city} ($${price}/month) listed on DATING WITH BOUNCER Zimbabwe. Is it available for viewing?`;
 }
 
 export function formatTimeAgo(value: string | number | Date): string {

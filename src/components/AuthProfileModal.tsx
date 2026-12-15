@@ -3,23 +3,27 @@ import {
   ArrowRight,
   BadgeCheck,
   Bell,
+  Bookmark,
   Briefcase,
   Camera,
   Check,
   CheckCheck,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
   Heart,
   Home,
+  KeyRound,
   Layers,
   LogOut,
   Megaphone,
   Pencil,
+  Plus,
   ShieldAlert,
   ShieldCheck,
-  ShoppingBag,
   Trash2,
+  Upload,
   User as UserIcon,
   Wallet,
   X,
@@ -30,8 +34,11 @@ import type {
   JobListing,
   MarketListing,
   PaymentCapabilities,
+  SavedListingItem,
   SponsorshipPayment,
   SponsorshipPlan,
+  WalletTopupItem,
+  WalletTopupMethod,
 } from '../types';
 import { ZIMBABWE_LOCATIONS } from '../types';
 import { compressImageFile } from '../utils/imageCompression';
@@ -45,13 +52,14 @@ import {
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
 import type { EditTarget } from './PostModal';
 
-export type AccountModalTab = 'profile' | 'listings' | 'notifications';
-type AuthMode = 'signin' | 'signup';
+export type AccountModalTab = 'profile' | 'listings' | 'saved' | 'notifications';
+type AuthMode = 'signin' | 'signup' | 'recovery';
 type OnboardingStep = 'details' | 'photo' | 'verify' | null;
 
 interface AuthProfileModalProps {
   isOpen: boolean;
   initialTab?: AccountModalTab;
+  initialOpenTopup?: boolean;
   promptMessage?: string;
   sponsorshipPlans: SponsorshipPlan[];
   paymentCapabilities?: PaymentCapabilities;
@@ -61,10 +69,12 @@ interface AuthProfileModalProps {
   onEditListing?: (target: EditTarget) => void;
   onListingChanged?: () => void;
   onOpenSingles?: () => void;
+  onOpenSavedItem?: (saved: SavedListingItem) => void;
+  onSavedChanged?: () => void;
 }
 
 const APPROVAL_LABELS: Record<string, { label: string; className: string }> = {
-  approved: { label: 'Approved', className: 'text-emerald-800 bg-emerald-50 border-emerald-200' },
+  approved: { label: 'Approved', className: 'text-[#1455B8] bg-[#EAF3FF] border-[#C5DCFD]' },
   pending: { label: 'Pending Approval', className: 'text-amber-800 bg-amber-50 border-amber-200' },
   rejected: { label: 'Rejected', className: 'text-red-700 bg-red-50 border-red-200' },
   correction_requested: {
@@ -91,18 +101,18 @@ function OnboardingStepper({ current }: { current: Exclude<OnboardingStep, null>
             key={step.id}
             className={`px-2.5 py-2 rounded-lg border text-xs flex items-center gap-2 ${
               active
-                ? 'border-emerald-700 bg-emerald-50/70 text-emerald-950 font-semibold'
+                ? 'border-[#1877F2] bg-[#EAF3FF] text-[#14213D] font-semibold'
                 : done
-                  ? 'border-emerald-200 bg-emerald-50/30 text-emerald-800 font-medium'
-                  : 'border-slate-200 bg-slate-50 text-slate-500'
+                  ? 'border-[#C5DCFD] bg-[#EAF3FF]/50 text-[#1455B8] font-medium'
+                  : 'border-[#E5EAF1] bg-[#F7F9FC] text-[#64748B]'
             }`}
           >
             <span
               className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
                 active
-                  ? 'bg-emerald-700 text-white'
+                  ? 'bg-[#1877F2] text-white'
                   : done
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-[#1455B8] text-white'
                     : 'bg-slate-200 text-slate-600'
               }`}
             >
@@ -119,6 +129,7 @@ function OnboardingStepper({ current }: { current: Exclude<OnboardingStep, null>
 export function AuthProfileModal({
   isOpen,
   initialTab = 'profile',
+  initialOpenTopup = false,
   promptMessage,
   sponsorshipPlans,
   paymentCapabilities,
@@ -128,6 +139,8 @@ export function AuthProfileModal({
   onEditListing,
   onListingChanged,
   onOpenSingles,
+  onOpenSavedItem,
+  onSavedChanged,
 }: AuthProfileModalProps) {
   const {
     user,
@@ -154,7 +167,15 @@ export function AuthProfileModal({
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
 
+  // Password Recovery fields
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoveryToken, setRecoveryToken] = useState('');
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+
   // Sign Up / Profile fields
+  const [firstName, setFirstName] = useState('');
+  const [surname, setSurname] = useState('');
   const [fullName, setFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
@@ -162,11 +183,33 @@ export function AuthProfileModal({
   const [phone, setPhone] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [city, setCity] = useState('Harare');
+  const [bio, setBio] = useState('');
   const [avatar, setAvatar] = useState<string | null>(null);
   const [datingOptIn, setDatingOptIn] = useState<'unset' | 'yes' | 'no'>('unset');
   const [avatarInfo, setAvatarInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [verifyingReq, setVerifyingReq] = useState(false);
+
+  // Self-Service Wallet Top-Up state
+  const [topupOpen, setTopupOpen] = useState(false);
+  const [topupAmount, setTopupAmount] = useState('10');
+  const [topupMethod, setTopupMethod] = useState<WalletTopupMethod>('ecocash');
+  const [topupRef, setTopupRef] = useState('');
+  const [topupNote, setTopupNote] = useState('');
+  const [topupProof, setTopupProof] = useState<string | null>(null);
+  const [topupProofInfo, setTopupProofInfo] = useState('');
+  const [topupSubmitting, setTopupSubmitting] = useState(false);
+  const [topupsHistory, setTopupsHistory] = useState<WalletTopupItem[]>([]);
+  const [topupGatewayRedirect, setTopupGatewayRedirect] = useState<{
+    checkoutUrl: string;
+    merchantReference: string;
+    gateway: string;
+  } | null>(null);
+  const [verifyingTopup, setVerifyingTopup] = useState(false);
+
+  // Saved Listings state
+  const [savedItems, setSavedItems] = useState<SavedListingItem[]>([]);
+  const [savedLoading, setSavedLoading] = useState(false);
 
   // My listings & sponsorship state
   const [listingsLoading, setListingsLoading] = useState(false);
@@ -188,6 +231,35 @@ export function AuthProfileModal({
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const loadWalletTopups = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await fetch('/api/wallet/topups', { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok) {
+        setTopupsHistory(data.topups ?? []);
+      }
+    } catch {
+      // silent
+    }
+  }, [user, authHeaders]);
+
+  const loadSavedListings = useCallback(async () => {
+    if (!user) return;
+    setSavedLoading(true);
+    try {
+      const res = await fetch('/api/saved', { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok) {
+        setSavedItems(data.items ?? []);
+      }
+    } catch {
+      setError('Could not load saved listings.');
+    } finally {
+      setSavedLoading(false);
+    }
+  }, [user, authHeaders]);
+
   useEffect(() => {
     if (!isOpen) {
       setOnboardingStep(null);
@@ -200,35 +272,66 @@ export function AuthProfileModal({
     setSponsorTarget(null);
     setCheckoutOpen(false);
     setConfirmDelete(null);
+    setTopupOpen(Boolean(initialOpenTopup));
+    setTopupGatewayRedirect(null);
     if (sponsorshipPlans.length > 0 && !selectedPlanId) {
       setSelectedPlanId(sponsorshipPlans[0].id);
     }
     if (!user) {
-      setAuthMode('signin');
+      const params = new URLSearchParams(window.location.search);
+      const urlResetToken = params.get('resetToken')?.trim() || '';
+      if (urlResetToken) {
+        setAuthMode('recovery');
+        setRecoveryToken(urlResetToken);
+      } else {
+        setAuthMode('signin');
+        setRecoveryToken('');
+      }
       setLoginIdentifier('');
       setLoginPassword('');
+      setRecoveryEmail('');
+      setRecoveryNewPassword('');
       setSignupEmail('');
       setSignupPassword('');
+      setFirstName('');
+      setSurname('');
       setFullName('');
       setPhone('');
       setWhatsapp('');
       setCity('Harare');
+      setBio('');
       setAvatar(null);
       setDatingOptIn('unset');
     }
     // Only reset modal UI state when opening/closing or switching initial tab
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, initialOpenTopup]);
 
   useEffect(() => {
     if (!isOpen || !user) return;
+    const parts = (user.fullName || '').trim().split(/\s+/);
+    setFirstName(parts[0] ?? '');
+    setSurname(parts.slice(1).join(' '));
     setFullName(user.fullName);
     setPhone(user.phone);
     setWhatsapp(user.whatsapp || user.phone);
     setCity(user.city || 'Harare');
+    setBio(user.bio ?? '');
     setAvatar(user.avatar);
     setDatingOptIn(user.datingOptIn ?? 'unset');
   }, [isOpen, user]);
+
+  useEffect(() => {
+    if (isOpen && user && tab === 'profile' && !onboardingStep) {
+      loadWalletTopups();
+    }
+  }, [isOpen, user, tab, onboardingStep, loadWalletTopups]);
+
+  useEffect(() => {
+    if (isOpen && user && tab === 'saved' && !onboardingStep) {
+      loadSavedListings();
+    }
+  }, [isOpen, user, tab, onboardingStep, loadSavedListings]);
 
   const loadMyListings = useCallback(async () => {
     if (!user) return;
@@ -288,8 +391,14 @@ export function AuthProfileModal({
     setError('');
     setSuccessMsg('');
 
-    if (fullName.trim().length < 2) {
-      setError('Please enter your full name (at least 2 characters).');
+    const cleanFirst = firstName.trim();
+    const cleanSurname = surname.trim();
+    if (cleanFirst.length < 2) {
+      setError('Please enter your first name (at least 2 characters).');
+      return;
+    }
+    if (cleanSurname.length < 2) {
+      setError('Please enter your surname (at least 2 characters).');
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signupEmail.trim())) {
@@ -306,10 +415,14 @@ export function AuthProfileModal({
       return;
     }
 
+    const combinedName = `${cleanFirst} ${cleanSurname}`.trim();
+    setFullName(combinedName);
     setSubmitting(true);
     try {
       await registerAccount({
-        fullName: fullName.trim(),
+        fullName: combinedName,
+        firstName: cleanFirst,
+        surname: cleanSurname,
         email: signupEmail.trim(),
         password: signupPassword,
         phone: phone.trim(),
@@ -318,7 +431,7 @@ export function AuthProfileModal({
         datingOptIn,
       });
       setOnboardingStep('photo');
-      setSuccessMsg('Account created! Next, upload your profile photo.');
+      setSuccessMsg('Account created and signed in! Upload a profile photo or continue to start posting.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create your account.');
     } finally {
@@ -399,6 +512,7 @@ export function AuthProfileModal({
           phone,
           whatsapp: targetWa,
           city,
+          bio: bio.trim(),
           avatar,
           datingOptIn,
         }),
@@ -497,39 +611,243 @@ export function AuthProfileModal({
     }
   };
 
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail.trim())) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    setRecoveryBusy(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: recoveryEmail.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Could not submit recovery request.');
+        return;
+      }
+      setSuccessMsg(
+        data.message ||
+          'If an account exists for that email, recovery instructions have been issued. You can paste a recovery token below once received.'
+      );
+    } catch {
+      setError('Network error submitting password recovery request.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    if (recoveryToken.trim().length < 16) {
+      setError('Enter the full recovery token.');
+      return;
+    }
+    if (recoveryNewPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    setRecoveryBusy(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: recoveryToken.trim(),
+          newPassword: recoveryNewPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Could not reset password.');
+        return;
+      }
+      setSuccessMsg(data.message || 'Password updated! Sign in below with your new password.');
+      setRecoveryToken('');
+      setRecoveryNewPassword('');
+      setAuthMode('signin');
+      if (window.location.search.includes('resetToken=')) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch {
+      setError('Network error resetting password.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    try {
+      const { dataUrl, sizeKb } = await compressImageFile(file, {
+        maxDimension: 1200,
+        quality: 0.82,
+        maxBytes: 240 * 1024,
+      });
+      setTopupProof(dataUrl);
+      setTopupProofInfo(`Proof compressed to ${sizeKb} KB`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process proof image.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleWalletTopupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    const parsedAmt = Math.round(Number(topupAmount) * 100) / 100;
+    if (!Number.isFinite(parsedAmt) || parsedAmt < 1 || parsedAmt > 10000) {
+      setError('Enter a valid USD amount between $1.00 and $10,000.00.');
+      return;
+    }
+    const isManual = !['paynow', 'paypal'].includes(topupMethod);
+    if (isManual && topupRef.trim().length < 3) {
+      setError('Enter your transaction reference code for manual verification.');
+      return;
+    }
+
+    setTopupSubmitting(true);
+    try {
+      const res = await fetch('/api/wallet/topup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          amountUsd: parsedAmt,
+          paymentMethod: topupMethod,
+          reference: isManual ? topupRef.trim() : undefined,
+          proofImageUrl: isManual ? topupProof : undefined,
+          note: topupNote.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Could not initiate wallet top-up.');
+        return;
+      }
+
+      await loadWalletTopups();
+      if (data.checkoutUrl) {
+        setTopupGatewayRedirect({
+          checkoutUrl: data.checkoutUrl,
+          merchantReference: data.topup?.merchantReference || data.transaction?.merchantReference || '',
+          gateway: topupMethod,
+        });
+        setSuccessMsg(
+          `Gateway session created (${data.topup?.merchantReference || ''}). Complete payment on ${topupMethod.toUpperCase()} and verify below.`
+        );
+      } else {
+        setTopupRef('');
+        setTopupNote('');
+        setTopupProof(null);
+        setTopupProofInfo('');
+        setTopupOpen(false);
+        setSuccessMsg(
+          `Top-up request for $${parsedAmt.toFixed(2)} USD submitted! Your wallet will be credited once an administrator approves it.`
+        );
+      }
+    } catch {
+      setError('Network error submitting wallet top-up.');
+    } finally {
+      setTopupSubmitting(false);
+    }
+  };
+
+  const handleVerifyGatewayTopup = async (merchantReference: string) => {
+    setError('');
+    setVerifyingTopup(true);
+    try {
+      const res = await fetch('/api/payments/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({ merchantReference }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.paid) {
+        setTopupGatewayRedirect(null);
+        setTopupOpen(false);
+        await Promise.all([refreshProfile(), loadWalletTopups()]);
+        setSuccessMsg('Payment verified! Your BLUEYAD wallet balance has been credited.');
+      } else {
+        setError(data.error || `Payment status: ${data.gatewayStatus || data.status || 'Pending'}.`);
+        await loadWalletTopups();
+      }
+    } catch {
+      setError('Network error verifying payment status.');
+    } finally {
+      setVerifyingTopup(false);
+    }
+  };
+
+  const handleRemoveSaved = async (targetType: 'job' | 'house' | 'market' | 'social', targetId: number) => {
+    try {
+      const res = await fetch('/api/saved/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ targetType, targetId }),
+      });
+      if (res.ok) {
+        setSavedItems((prev) =>
+          prev.filter((it) => !(it.targetType === targetType && it.targetId === targetId))
+        );
+        onSavedChanged?.();
+      }
+    } catch {
+      setError('Could not remove saved item.');
+    }
+  };
+
   const totalMyAds = myJobs.length + myMarket.length + myHouses.length;
   const activeSponsorPlan =
     sponsorshipPlans.find((p) => p.id === selectedPlanId) ?? sponsorshipPlans[0] ?? null;
 
   const modalTitle = !user
     ? authMode === 'signin'
-      ? 'Sign In to DATING WITH BOUNCER'
-      : 'Create Account — Step 1 of 3'
+      ? 'Sign In to BLUEYAD'
+      : authMode === 'recovery'
+        ? 'Account Recovery'
+        : 'Join BLUEYAD — Step 1 of 3'
     : onboardingStep === 'details'
       ? 'Complete Your Details — Step 1 of 3'
       : onboardingStep === 'photo'
         ? 'Upload Profile Photo — Step 2 of 3'
         : onboardingStep === 'verify'
-          ? 'Verification & All Tabs Ready — Step 3 of 3'
-          : 'Your Account';
+          ? 'Verification & All Features Ready — Step 3 of 3'
+          : 'Your BLUEYAD Account';
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-[#14213D]/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200"
+        className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden border border-[#E5EAF1]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5EAF1]">
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-slate-900">{modalTitle}</h2>
+            <h2 className="text-base font-bold text-[#14213D]">{modalTitle}</h2>
             {user?.verificationStatus === 'verified' && (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] px-2 py-0.5 rounded-md border border-[#C5DCFD]">
                 <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Verified
               </span>
@@ -539,7 +857,7 @@ export function AuthProfileModal({
             type="button"
             onClick={onClose}
             aria-label="Close account modal"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -547,7 +865,7 @@ export function AuthProfileModal({
 
         {/* Account Navigation Tabs (only when signed in and not inside active onboarding steps) */}
         {user && !onboardingStep && (
-          <div className="px-5 pt-2.5 border-b border-slate-200 flex items-center gap-4 overflow-x-auto">
+          <div className="px-5 pt-2.5 border-b border-[#E5EAF1] flex items-center gap-4 overflow-x-auto">
             <button
               type="button"
               onClick={() => {
@@ -556,12 +874,12 @@ export function AuthProfileModal({
               }}
               className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                 tab === 'profile'
-                  ? 'border-emerald-700 text-emerald-800'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
+                  ? 'border-[#1877F2] text-[#1877F2]'
+                  : 'border-transparent text-[#64748B] hover:text-[#14213D]'
               }`}
             >
               <UserIcon className="w-4 h-4" aria-hidden="true" />
-              Profile &amp; Verification
+              Profile &amp; Wallet
             </button>
             <button
               type="button"
@@ -571,12 +889,27 @@ export function AuthProfileModal({
               }}
               className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                 tab === 'listings'
-                  ? 'border-emerald-700 text-emerald-800'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
+                  ? 'border-[#1877F2] text-[#1877F2]'
+                  : 'border-transparent text-[#64748B] hover:text-[#14213D]'
               }`}
             >
               <Layers className="w-4 h-4" aria-hidden="true" />
               My Ads &amp; Sponsor
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('saved');
+                setError('');
+              }}
+              className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                tab === 'saved'
+                  ? 'border-[#1877F2] text-[#1877F2]'
+                  : 'border-transparent text-[#64748B] hover:text-[#14213D]'
+              }`}
+            >
+              <Bookmark className="w-4 h-4" aria-hidden="true" />
+              Saved
             </button>
             <button
               type="button"
@@ -587,8 +920,8 @@ export function AuthProfileModal({
               }}
               className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                 tab === 'notifications'
-                  ? 'border-emerald-700 text-emerald-800'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
+                  ? 'border-[#1877F2] text-[#1877F2]'
+                  : 'border-transparent text-[#64748B] hover:text-[#14213D]'
               }`}
             >
               <Bell className="w-4 h-4" aria-hidden="true" />
@@ -604,7 +937,7 @@ export function AuthProfileModal({
 
         <div className="overflow-y-auto p-5 space-y-4">
           {promptMessage && !user && (
-            <p className="text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+            <p className="text-sm text-[#14213D] bg-[#EAF3FF] border border-[#C5DCFD] rounded-lg px-3.5 py-2.5">
               {promptMessage}
             </p>
           )}
@@ -616,7 +949,7 @@ export function AuthProfileModal({
           )}
 
           {successMsg && (
-            <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+            <p className="text-sm text-[#1455B8] bg-[#EAF3FF] border border-[#C5DCFD] rounded-lg px-3.5 py-2.5">
               {successMsg}
             </p>
           )}
@@ -659,9 +992,10 @@ export function AuthProfileModal({
 
               {authMode === 'signin' ? (
                 <form onSubmit={handleCredentialSignIn} className="space-y-3.5">
-                  <p className="text-xs sm:text-sm text-slate-600">
-                    Sign in to access all four tabs: <strong>Jobs</strong>, <strong>Market</strong>,{' '}
-                    <strong>Houses</strong>, and <strong>Singles</strong>.
+                  <p className="text-xs sm:text-sm text-[#64748B]">
+                    CONNECT. DISCOVER. GROW. Sign in to explore <strong>Social</strong>,{' '}
+                    <strong>Singles</strong>, <strong>Jobs</strong>, <strong>Houses</strong>, and{' '}
+                    <strong>Marketplace</strong>.
                   </p>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -673,11 +1007,24 @@ export function AuthProfileModal({
                       value={loginIdentifier}
                       onChange={(e) => setLoginIdentifier(e.target.value)}
                       placeholder="you@example.com or 0771234567"
-                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700">Password</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('recovery');
+                          setError('');
+                          setSuccessMsg('');
+                        }}
+                        className="text-xs font-semibold text-[#1877F2] hover:underline"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
                     <div className="relative">
                       <input
                         type={showLoginPw ? 'text' : 'password'}
@@ -685,7 +1032,7 @@ export function AuthProfileModal({
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
                         placeholder="Enter your password"
-                        className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                       <button
                         type="button"
@@ -700,28 +1047,119 @@ export function AuthProfileModal({
                   <button
                     type="submit"
                     disabled={signingIn}
-                    className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                    className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors disabled:opacity-60"
                   >
                     {signingIn ? 'Signing in...' : 'Sign In'}
                   </button>
                 </form>
+              ) : authMode === 'recovery' ? (
+                <div className="space-y-4">
+                  <form onSubmit={handleForgotPassword} className="space-y-3 p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1]">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                      <h3 className="text-sm font-bold text-[#14213D]">1. Request Password Recovery</h3>
+                    </div>
+                    <p className="text-xs text-[#64748B]">
+                      Enter your account email to request a time-limited single-use reset token. For privacy, we never confirm whether an address is registered.
+                    </p>
+                    <input
+                      type="email"
+                      required
+                      value={recoveryEmail}
+                      onChange={(e) => setRecoveryEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={recoveryBusy}
+                      className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                    >
+                      {recoveryBusy ? 'Sending Request...' : 'Send Recovery Link / Token'}
+                    </button>
+                  </form>
+
+                  <form onSubmit={handleResetPassword} className="space-y-3 p-3.5 rounded-xl border border-[#E5EAF1]">
+                    <h3 className="text-sm font-bold text-[#14213D]">2. Set New Password with Token</h3>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Recovery Token</label>
+                      <input
+                        type="text"
+                        required
+                        value={recoveryToken}
+                        onChange={(e) => setRecoveryToken(e.target.value)}
+                        placeholder="Paste your 64-character recovery token"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">New Password (6+ chars)</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={recoveryNewPassword}
+                        onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                        placeholder="Enter a strong new password"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={recoveryBusy}
+                      className="w-full min-h-[42px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                    >
+                      {recoveryBusy ? 'Updating Password...' : 'Reset Password & Sign Out Old Sessions'}
+                    </button>
+                  </form>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signin');
+                      setError('');
+                    }}
+                    className="text-xs font-semibold text-[#1877F2] hover:underline"
+                  >
+                    &larr; Back to Sign In
+                  </button>
+                </div>
               ) : (
                 <form onSubmit={handleStage1Register} className="space-y-3.5">
                   <OnboardingStepper current="details" />
-                  <p className="text-xs text-slate-600">
-                    Step 1: Fill in your details. Next you will upload a profile photo, and finally you can request verification after everything is ready.
+                  <p className="text-xs text-[#64748B]">
+                    Your world. Your people. Your opportunities. Fill in your details, upload a photo next, and unlock Social, Singles, Jobs, and Houses.
                   </p>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Full Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="e.g. Tatenda Moyo"
-                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={firstName}
+                        onChange={(e) => {
+                          setFirstName(e.target.value);
+                          setFullName(`${e.target.value.trim()} ${surname.trim()}`.trim());
+                        }}
+                        placeholder="e.g. Tatenda"
+                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">Surname</label>
+                      <input
+                        type="text"
+                        required
+                        value={surname}
+                        onChange={(e) => {
+                          setSurname(e.target.value);
+                          setFullName(`${firstName.trim()} ${e.target.value.trim()}`.trim());
+                        }}
+                        placeholder="e.g. Moyo"
+                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -733,7 +1171,7 @@ export function AuthProfileModal({
                         value={signupEmail}
                         onChange={(e) => setSignupEmail(e.target.value)}
                         placeholder="tatenda@example.co.zw"
-                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
                     <div>
@@ -748,7 +1186,7 @@ export function AuthProfileModal({
                           value={signupPassword}
                           onChange={(e) => setSignupPassword(e.target.value)}
                           placeholder="Create a password"
-                          className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                          className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                         />
                         <button
                           type="button"
@@ -771,7 +1209,7 @@ export function AuthProfileModal({
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="0771234567"
-                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
                     <div>
@@ -783,7 +1221,7 @@ export function AuthProfileModal({
                         value={whatsapp}
                         onChange={(e) => setWhatsapp(e.target.value)}
                         placeholder="Same as phone or 077..."
-                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
                   </div>
@@ -798,7 +1236,7 @@ export function AuthProfileModal({
                     <select
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                     >
                       {ZIMBABWE_LOCATIONS.map((loc) => (
                         <option key={loc} value={loc}>
@@ -808,15 +1246,15 @@ export function AuthProfileModal({
                     </select>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-rose-50/60 border border-rose-200 space-y-2">
+                  <div className="p-3 rounded-xl bg-[#EAF3FF]/70 border border-[#C5DCFD] space-y-2">
                     <div className="flex items-start gap-2">
-                      <Heart className="w-4 h-4 text-rose-900 mt-0.5 shrink-0" aria-hidden="true" />
+                      <Heart className="w-4 h-4 text-[#1877F2] mt-0.5 shrink-0" aria-hidden="true" />
                       <div>
-                        <p className="text-xs font-bold text-slate-900">
+                        <p className="text-xs font-bold text-[#14213D]">
                           Would you also like to join the Dating section and meet singles?
                         </p>
-                        <p className="text-[11px] text-slate-600 mt-0.5">
-                          Optional · Adults 18+ only · You can use all tabs either way
+                        <p className="text-[11px] text-[#64748B] mt-0.5">
+                          Optional · Adults 18+ only · You can explore all tabs either way
                         </p>
                       </div>
                     </div>
@@ -826,8 +1264,8 @@ export function AuthProfileModal({
                         onClick={() => setDatingOptIn('yes')}
                         className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
                           datingOptIn === 'yes'
-                            ? 'bg-rose-900 text-white border-rose-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                            ? 'bg-[#1877F2] text-white border-[#1877F2]'
+                            : 'bg-white text-slate-700 border-[#E5EAF1] hover:bg-[#EAF3FF]'
                         }`}
                       >
                         Yes (18+)
@@ -837,8 +1275,8 @@ export function AuthProfileModal({
                         onClick={() => setDatingOptIn('no')}
                         className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
                           datingOptIn === 'no'
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-[#14213D] text-white border-[#14213D]'
+                            : 'bg-white text-slate-700 border-[#E5EAF1] hover:bg-slate-50'
                         }`}
                       >
                         No
@@ -849,7 +1287,7 @@ export function AuthProfileModal({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                   >
                     {submitting ? 'Creating Account...' : 'Create Account & Upload Profile Photo'}
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -867,7 +1305,7 @@ export function AuthProfileModal({
                 type="button"
                 disabled={signingIn || submitting}
                 onClick={handleGoogleSignIn}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-[#14213D] hover:bg-[#1e3157] text-white text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -884,19 +1322,39 @@ export function AuthProfileModal({
               className="space-y-4"
             >
               <OnboardingStepper current="details" />
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-[#64748B]">
                 Complete your Zimbabwe contact details so employers, buyers, landlords, and singles can reach you on WhatsApp.
               </p>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Full Name</label>
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={firstName}
+                    onChange={(e) => {
+                      setFirstName(e.target.value);
+                      setFullName(`${e.target.value.trim()} ${surname.trim()}`.trim());
+                    }}
+                    placeholder="e.g. Tatenda"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Surname</label>
+                  <input
+                    type="text"
+                    required
+                    value={surname}
+                    onChange={(e) => {
+                      setSurname(e.target.value);
+                      setFullName(`${firstName.trim()} ${e.target.value.trim()}`.trim());
+                    }}
+                    placeholder="e.g. Moyo"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -908,7 +1366,7 @@ export function AuthProfileModal({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="0771234567"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
                 <div>
@@ -919,7 +1377,7 @@ export function AuthProfileModal({
                     value={whatsapp}
                     onChange={(e) => setWhatsapp(e.target.value)}
                     placeholder="0771234567"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
@@ -929,7 +1387,7 @@ export function AuthProfileModal({
                 <select
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 >
                   {ZIMBABWE_LOCATIONS.map((loc) => (
                     <option key={loc} value={loc}>
@@ -942,7 +1400,7 @@ export function AuthProfileModal({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
               >
                 {submitting ? 'Saving Details...' : 'Save Details & Upload Profile Photo'}
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -956,7 +1414,7 @@ export function AuthProfileModal({
               <OnboardingStepper current="photo" />
 
               <div className="text-center space-y-2 pt-1">
-                <div className="w-24 h-24 mx-auto rounded-full overflow-hidden bg-slate-100 border-2 border-slate-200 flex items-center justify-center">
+                <div className="w-24 h-24 mx-auto rounded-full overflow-hidden bg-[#F7F9FC] border-2 border-[#E5EAF1] flex items-center justify-center">
                   {avatar ? (
                     <img src={avatar} alt={fullName} className="w-full h-full object-cover" />
                   ) : (
@@ -964,20 +1422,20 @@ export function AuthProfileModal({
                   )}
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Upload Your Profile Picture</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <h3 className="text-sm font-bold text-[#14213D]">Upload Your Profile Picture</h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
                     Photos are automatically compressed to save Zimbabwe mobile data.
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-col items-center gap-2">
-                <label className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 cursor-pointer">
-                  <Camera className="w-4 h-4" aria-hidden="true" />
+                <label className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-[#E5EAF1] hover:bg-[#EAF3FF] text-xs sm:text-sm font-semibold text-[#14213D] cursor-pointer">
+                  <Camera className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
                   {avatar ? 'Choose Different Photo' : 'Select Profile Photo'}
                   <input type="file" accept="image/*" onChange={handleAvatarUpload} className="sr-only" />
                 </label>
-                {avatarInfo && <p className="text-xs text-emerald-700 font-medium">{avatarInfo}</p>}
+                {avatarInfo && <p className="text-xs text-[#1455B8] font-medium">{avatarInfo}</p>}
                 {avatar && (
                   <button
                     type="button"
@@ -996,7 +1454,7 @@ export function AuthProfileModal({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                  className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
                   {submitting
                     ? 'Saving Profile...'
@@ -1012,9 +1470,16 @@ export function AuthProfileModal({
                     setSuccessMsg('');
                     setOnboardingStep('verify');
                   }}
-                  className="w-full min-h-[40px] rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-900 hover:bg-slate-50"
+                  className="w-full min-h-[40px] rounded-lg text-xs font-semibold text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC]"
                 >
                   Skip photo for now
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFinishOnboarding}
+                  className="w-full min-h-[38px] rounded-lg text-xs font-semibold text-[#1877F2] hover:bg-[#EAF3FF]"
+                >
+                  Finish Setup &amp; Start Posting Now
                 </button>
               </div>
             </form>
@@ -1023,8 +1488,8 @@ export function AuthProfileModal({
               <OnboardingStepper current="verify" />
 
               {/* Account Summary */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3.5">
-                <div className="w-14 h-14 rounded-full overflow-hidden bg-white border border-slate-200 flex items-center justify-center shrink-0">
+              <div className="p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] flex items-center gap-3.5">
+                <div className="w-14 h-14 rounded-full overflow-hidden bg-white border border-[#E5EAF1] flex items-center justify-center shrink-0">
                   {user.avatar ? (
                     <img src={user.avatar} alt={user.fullName} className="w-full h-full object-cover" />
                   ) : (
@@ -1032,55 +1497,55 @@ export function AuthProfileModal({
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-slate-900 truncate">{user.fullName}</p>
-                  <p className="text-xs text-slate-600 truncate">
+                  <p className="text-sm font-bold text-[#14213D] truncate">{user.fullName}</p>
+                  <p className="text-xs text-[#64748B] truncate">
                     {user.city} · {formatZimbabwePhoneDisplay(user.whatsapp)}
                   </p>
-                  <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+                  <p className="text-[11px] text-[#64748B] truncate">{user.email}</p>
                 </div>
               </div>
 
-              {/* All 4 Tabs Ready Notice */}
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5">
-                <p className="text-xs font-bold text-emerald-950">
-                  Your account is active across all 4 tabs right now:
+              {/* All Tabs Ready Notice */}
+              <div className="p-3.5 rounded-xl bg-[#EAF3FF] border border-[#C5DCFD] space-y-2.5">
+                <p className="text-xs font-bold text-[#14213D]">
+                  Your BLUEYAD account is active across every section right now:
                 </p>
-                <div className="grid grid-cols-2 gap-2 text-xs text-emerald-900">
+                <div className="grid grid-cols-2 gap-2 text-xs text-[#1455B8]">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Social: Connect &amp; Share
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Heart className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Singles: Meet &amp; Match
+                  </span>
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     Jobs: Post &amp; Apply
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-medium">
-                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Market: Buy &amp; Sell
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-medium">
                     <Home className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Houses: List &amp; Rent
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Heart className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Singles: Join &amp; Connect
+                    Houses &amp; Market
                   </span>
                 </div>
               </div>
 
               {/* Late Verification Request Card */}
-              <div className="p-4 rounded-xl border border-slate-200 space-y-3">
+              <div className="p-4 rounded-xl border border-[#E5EAF1] space-y-3">
                 <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <ShieldCheck className="w-5 h-5 text-[#1877F2] shrink-0 mt-0.5" aria-hidden="true" />
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">Request Account Verification</h3>
-                    <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                      Now that your details and profile are set up, you can request a Verified Member badge so employers, buyers, landlords, and singles trust your profile faster.
+                    <h3 className="text-sm font-bold text-[#14213D]">Request Account Verification</h3>
+                    <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                      Now that your details and profile are set up, you can request a Verified Member badge so people, employers, landlords, and singles trust your profile faster.
                     </p>
                   </div>
                 </div>
 
                 {user.verificationStatus === 'verified' ? (
-                  <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 inline-flex items-center gap-1.5">
+                  <div className="px-3 py-2 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-xs font-semibold text-[#1455B8] inline-flex items-center gap-1.5">
                     <BadgeCheck className="w-4 h-4" aria-hidden="true" />
-                    Verified Zimbabwe Member
+                    Verified BLUEYAD Member
                   </div>
                 ) : user.verificationStatus === 'pending' ? (
                   <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 inline-flex items-center gap-1.5">
@@ -1092,7 +1557,7 @@ export function AuthProfileModal({
                     type="button"
                     disabled={verifyingReq}
                     onClick={handleRequestVerification}
-                    className="w-full min-h-[42px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
                   >
                     {verifyingReq ? 'Submitting Request...' : 'Request Verification Now'}
                   </button>
@@ -1102,24 +1567,24 @@ export function AuthProfileModal({
               <button
                 type="button"
                 onClick={handleFinishOnboarding}
-                className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold"
+                className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold"
               >
-                Start Using All Tabs
+                Continue to BLUEYAD Social Feed
               </button>
             </div>
           ) : tab === 'profile' ? (
             <form onSubmit={(e) => handleSaveProfile(e)} className="space-y-4">
               {/* Account Setup Progress Strip */}
               <div className="grid grid-cols-3 gap-2">
-                <div className="px-2.5 py-2 rounded-lg bg-emerald-50/70 border border-emerald-200 text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
+                <div className="px-2.5 py-2 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-[11px] font-semibold text-[#1455B8] flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">1. Details</span>
                 </div>
                 <div
                   className={`px-2.5 py-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
                     avatar
-                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                      ? 'bg-[#EAF3FF] border-[#C5DCFD] text-[#1455B8]'
+                      : 'bg-[#F7F9FC] border-[#E5EAF1] text-[#64748B]'
                   }`}
                 >
                   {avatar ? (
@@ -1132,10 +1597,10 @@ export function AuthProfileModal({
                 <div
                   className={`px-2.5 py-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
                     user.verificationStatus === 'verified'
-                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      ? 'bg-[#EAF3FF] border-[#C5DCFD] text-[#1455B8]'
                       : user.verificationStatus === 'pending'
                         ? 'bg-amber-50 border-amber-200 text-amber-900'
-                        : 'bg-slate-50 border-slate-200 text-slate-600'
+                        : 'bg-[#F7F9FC] border-[#E5EAF1] text-[#64748B]'
                   }`}
                 >
                   {user.verificationStatus === 'verified' ? (
@@ -1180,15 +1645,15 @@ export function AuthProfileModal({
               </div>
 
               {/* Verification Status Box */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <p className="text-xs font-semibold text-[#64748B] uppercase tracking-wider">
                     Verification Status
                   </p>
                   {user.verificationStatus === 'verified' ? (
-                    <p className="text-sm font-semibold text-emerald-800 inline-flex items-center gap-1.5">
-                      <BadgeCheck className="w-4 h-4" aria-hidden="true" />
-                      Verified Zimbabwe Member
+                    <p className="text-sm font-semibold text-[#1455B8] inline-flex items-center gap-1.5">
+                      <BadgeCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                      Verified BLUEYAD Member
                     </p>
                   ) : user.verificationStatus === 'pending' ? (
                     <p className="text-sm font-semibold text-amber-800 inline-flex items-center gap-1.5">
@@ -1201,7 +1666,7 @@ export function AuthProfileModal({
                       Suspended
                     </p>
                   ) : (
-                    <p className="text-sm font-semibold text-slate-700">Unverified Account (All 4 tabs active)</p>
+                    <p className="text-sm font-semibold text-[#14213D]">Unverified Account (All tabs active)</p>
                   )}
                   {user.verificationNote && (
                     <p className="text-xs text-slate-600">{user.verificationNote}</p>
@@ -1213,41 +1678,275 @@ export function AuthProfileModal({
                     type="button"
                     disabled={verifyingReq}
                     onClick={handleRequestVerification}
-                    className="min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
+                    className="min-h-[38px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
                   >
                     {verifyingReq ? 'Submitting...' : 'Request Verification'}
                   </button>
                 )}
               </div>
 
-              {/* Account USD Wallet Box */}
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
+              {/* Account USD Wallet & Self-Service Top-Up Box */}
+              <div className="p-4 rounded-xl bg-[#EAF3FF] border border-[#C5DCFD] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
-                      <Wallet className="w-4 h-4" aria-hidden="true" />
+                    <div className="w-10 h-10 rounded-lg bg-[#1877F2] text-white flex items-center justify-center shrink-0">
+                      <Wallet className="w-5 h-5" aria-hidden="true" />
                     </div>
                     <div>
-                      <p className="text-[11px] font-semibold text-emerald-900 uppercase tracking-wider">
-                        Account Wallet (USD)
+                      <p className="text-[11px] font-semibold text-[#1455B8] uppercase tracking-wider">
+                        BLUEYAD Wallet (USD)
                       </p>
-                      <p className="text-lg font-extrabold text-slate-900 tabular-nums leading-tight">
+                      <p className="text-xl font-extrabold text-[#14213D] tabular-nums leading-tight">
                         ${Number(user.walletBalanceUsd ?? 0).toFixed(2)} USD
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] text-emerald-800 font-medium text-right">
-                    Use for Singles passes &amp; Ad Sponsorships
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopupOpen((v) => !v);
+                      setError('');
+                    }}
+                    className="min-h-[40px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    {topupOpen ? 'Close Top Up' : 'Top Up Wallet'}
+                  </button>
                 </div>
+
+                {topupOpen && (
+                  <div className="p-3.5 rounded-xl bg-white border border-[#C5DCFD] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#14213D]">
+                        Add Funds to Your Wallet
+                      </h4>
+                      <span className="text-[11px] text-[#64748B]">USD ($1 – $10,000)</span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {['5', '10', '20', '50'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setTopupAmount(preset)}
+                          className={`min-h-[34px] rounded-lg border text-xs font-bold tabular-nums transition-colors ${
+                            topupAmount === preset
+                              ? 'bg-[#1877F2] text-white border-[#1877F2]'
+                              : 'bg-[#F7F9FC] text-[#14213D] border-[#E5EAF1] hover:bg-[#EAF3FF]'
+                          }`}
+                        >
+                          ${preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">USD Amount</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        step="0.01"
+                        value={topupAmount}
+                        onChange={(e) => setTopupAmount(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Method</label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'ecocash', label: 'EcoCash', sub: 'Manual Ref' },
+                            { id: 'innbucks', label: 'InnBucks', sub: 'Manual Ref' },
+                            { id: 'bank_transfer', label: 'Bank Transfer', sub: 'Manual Ref' },
+                            {
+                              id: 'paynow',
+                              label: 'Paynow',
+                              sub: paymentCapabilities?.paynowConfigured ? 'Instant' : 'Needs Key',
+                            },
+                            {
+                              id: 'paypal',
+                              label: 'PayPal',
+                              sub: paymentCapabilities?.paypalConfigured ? 'Instant' : 'Needs Key',
+                            },
+                          ] as const
+                        ).map((m) => {
+                          const active = topupMethod === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => setTopupMethod(m.id)}
+                              className={`p-2 rounded-lg border text-left transition-colors ${
+                                active
+                                  ? 'border-[#1877F2] bg-[#EAF3FF] text-[#14213D]'
+                                  : 'border-[#E5EAF1] bg-[#F7F9FC] text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="text-xs font-bold leading-tight">{m.label}</div>
+                              <div className="text-[10px] text-[#64748B] mt-0.5">{m.sub}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {!['paynow', 'paypal'].includes(topupMethod) ? (
+                      <div className="space-y-2.5 pt-1">
+                        {paymentInstructions && (
+                          <div className="p-2.5 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-[11px] text-slate-700 whitespace-pre-line">
+                            {paymentInstructions}
+                          </div>
+                        )}
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Transaction Reference
+                          </label>
+                          <input
+                            type="text"
+                            value={topupRef}
+                            onChange={(e) => setTopupRef(e.target.value)}
+                            placeholder="e.g. EC261215.9988 or Bank Ref"
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Proof of Payment (Optional screenshot)
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+                              <Upload className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                              {topupProof ? 'Replace Proof Image' : 'Upload Receipt / Screenshot'}
+                              <input type="file" accept="image/*" onChange={handleProofUpload} className="sr-only" />
+                            </label>
+                            {topupProof && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTopupProof(null);
+                                  setTopupProofInfo('');
+                                }}
+                                className="text-xs text-red-600 hover:underline"
+                              >
+                                Remove
+                              </button>
+                            )}
+                            {topupProofInfo && <span className="text-[11px] text-[#1455B8]">{topupProofInfo}</span>}
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={topupNote}
+                          onChange={(e) => setTopupNote(e.target.value)}
+                          placeholder="Optional note (e.g. Paid from 077...)"
+                          className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#64748B]">
+                        You will be redirected to {topupMethod.toUpperCase()} to authorize your payment. Your wallet is credited automatically only after verified gateway confirmation.
+                      </p>
+                    )}
+
+                    {topupGatewayRedirect && (
+                      <div className="p-3 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] space-y-2">
+                        <p className="text-xs font-semibold text-[#14213D]">
+                          Gateway Session Ready ({topupGatewayRedirect.merchantReference})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <a
+                            href={topupGatewayRedirect.checkoutUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            Complete Payment on {topupGatewayRedirect.gateway.toUpperCase()}
+                          </a>
+                          <button
+                            type="button"
+                            disabled={verifyingTopup}
+                            onClick={() => handleVerifyGatewayTopup(topupGatewayRedirect.merchantReference)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#14213D] text-white text-xs font-semibold disabled:opacity-60"
+                          >
+                            {verifyingTopup ? 'Verifying...' : 'Verify & Credit Wallet'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={topupSubmitting}
+                      onClick={(e) => handleWalletTopupSubmit(e)}
+                      className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                    >
+                      {topupSubmitting
+                        ? 'Submitting...'
+                        : ['paynow', 'paypal'].includes(topupMethod)
+                          ? `Continue to ${topupMethod.toUpperCase()}`
+                          : 'Submit Top-Up for Approval'}
+                    </button>
+                  </div>
+                )}
+
+                {topupsHistory.length > 0 && (
+                  <div className="pt-2 border-t border-[#C5DCFD] space-y-1.5 max-h-36 overflow-y-auto">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#1455B8]">
+                      Recent Top-Up Requests
+                    </p>
+                    {topupsHistory.slice(0, 8).map((t) => (
+                      <div key={t.id} className="p-2 rounded-lg bg-white/85 border border-[#C5DCFD]/70 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#14213D] tabular-nums">
+                            ${t.amountUsd.toFixed(2)} via {t.paymentMethod.replace('_', ' ').toUpperCase()}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] truncate">
+                            Ref: {t.reference} · {formatTimeAgo(t.createdAt)}
+                            {t.adminNote ? ` · ${t.adminNote}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {t.status === 'pending' && ['paynow', 'paypal'].includes(t.gateway) && (
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyGatewayTopup(t.merchantReference)}
+                              className="px-2 py-1 rounded bg-[#14213D] text-white text-[10px] font-semibold"
+                            >
+                              Verify
+                            </button>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              t.status === 'approved'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : t.status === 'rejected' || t.status === 'failed'
+                                  ? 'bg-red-50 text-red-700 border border-red-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {t.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {walletTransactions.length > 0 && (
-                  <div className="pt-2 border-t border-emerald-200/70 space-y-1.5 max-h-28 overflow-y-auto">
-                    {walletTransactions.slice(0, 5).map((wt) => (
+                  <div className="pt-2 border-t border-[#C5DCFD] space-y-1.5 max-h-28 overflow-y-auto">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#1455B8]">
+                      Wallet Ledger
+                    </p>
+                    {walletTransactions.slice(0, 6).map((wt) => (
                       <div key={wt.id} className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-slate-700 truncate">{wt.note}</span>
                         <span
                           className={`font-bold tabular-nums shrink-0 ${
-                            wt.type === 'debit' ? 'text-red-700' : 'text-emerald-800'
+                            wt.type === 'debit' ? 'text-red-700' : 'text-[#1455B8]'
                           }`}
                         >
                           {wt.type === 'debit' ? '-' : '+'}${wt.amountUsd.toFixed(2)}
@@ -1265,7 +1964,7 @@ export function AuthProfileModal({
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -1278,7 +1977,7 @@ export function AuthProfileModal({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="0771234567"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
                 <div>
@@ -1289,7 +1988,7 @@ export function AuthProfileModal({
                     value={whatsapp}
                     onChange={(e) => setWhatsapp(e.target.value)}
                     placeholder="0771234567"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
@@ -1304,7 +2003,7 @@ export function AuthProfileModal({
                 <select
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 >
                   {ZIMBABWE_LOCATIONS.map((loc) => (
                     <option key={loc} value={loc}>
@@ -1314,15 +2013,29 @@ export function AuthProfileModal({
                 </select>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Short Biography (shown on your Public Profile)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  placeholder="Tell people a bit about your work, business, or interests..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                />
+              </div>
+
               {/* Optional Dating / Singles Opt-In Question */}
-              <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200 space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-[#EAF3FF]/70 border border-[#C5DCFD] space-y-2.5">
                 <div className="flex items-start gap-2">
-                  <Heart className="w-4 h-4 text-rose-900 mt-0.5 shrink-0" aria-hidden="true" />
+                  <Heart className="w-4 h-4 text-[#1877F2] mt-0.5 shrink-0" aria-hidden="true" />
                   <div>
-                    <p className="text-xs font-bold text-slate-900">
+                    <p className="text-xs font-bold text-[#14213D]">
                       Would you also like to join the Dating section and meet singles?
                     </p>
-                    <p className="text-[11px] text-slate-600 mt-0.5">
+                    <p className="text-[11px] text-[#64748B] mt-0.5">
                       Optional · Adults 18+ only · Opposite-gender private matching
                     </p>
                   </div>
@@ -1333,8 +2046,8 @@ export function AuthProfileModal({
                     onClick={() => setDatingOptIn('yes')}
                     className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
                       datingOptIn === 'yes'
-                        ? 'bg-rose-900 text-white border-rose-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                        ? 'bg-[#1877F2] text-white border-[#1877F2]'
+                        : 'bg-white text-slate-700 border-[#E5EAF1] hover:bg-[#EAF3FF]'
                     }`}
                   >
                     Yes (18+)
@@ -1344,8 +2057,8 @@ export function AuthProfileModal({
                     onClick={() => setDatingOptIn('no')}
                     className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
                       datingOptIn === 'no'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        ? 'bg-[#14213D] text-white border-[#14213D]'
+                        : 'bg-white text-slate-700 border-[#E5EAF1] hover:bg-slate-50'
                     }`}
                   >
                     No
@@ -1358,7 +2071,7 @@ export function AuthProfileModal({
                       onClose();
                       onOpenSingles();
                     }}
-                    className="text-xs font-semibold text-rose-900 hover:underline"
+                    className="text-xs font-semibold text-[#1877F2] hover:underline"
                   >
                     Open Singles section to set up your 18+ dating profile &rarr;
                   </button>
@@ -1369,7 +2082,7 @@ export function AuthProfileModal({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full min-h-[46px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                  className="w-full min-h-[46px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors disabled:opacity-60"
                 >
                   {submitting ? 'Saving...' : 'Save Profile'}
                 </button>
@@ -1419,12 +2132,12 @@ export function AuthProfileModal({
                           onClick={() => setSelectedPlanId(plan.id)}
                           className={`p-2.5 rounded-lg border text-left transition-colors ${
                             active
-                              ? 'border-emerald-700 bg-white ring-1 ring-emerald-700'
+                              ? 'border-[#1877F2] bg-white ring-1 ring-[#1877F2]'
                               : 'border-slate-200 bg-white/80 hover:bg-white'
                           }`}
                         >
                           <div className="text-xs font-bold text-slate-900">{plan.name}</div>
-                          <div className="text-xs font-semibold text-emerald-800 tabular-nums mt-0.5">
+                          <div className="text-xs font-semibold text-[#1455B8] tabular-nums mt-0.5">
                             ${plan.priceUsd} USD · {plan.durationDays}d
                           </div>
                         </button>
@@ -1436,7 +2149,7 @@ export function AuthProfileModal({
                     type="button"
                     disabled={!activeSponsorPlan}
                     onClick={() => setCheckoutOpen(true)}
-                    className="w-full min-h-[42px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-60"
+                    className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-60"
                   >
                     Proceed to Secure Payment ({activeSponsorPlan ? `$${activeSponsorPlan.priceUsd} USD` : ''})
                   </button>
@@ -1585,7 +2298,7 @@ export function AuthProfileModal({
                         <span
                           className={`font-semibold uppercase text-[11px] shrink-0 ${
                             p.status === 'confirmed'
-                              ? 'text-emerald-700'
+                              ? 'text-[#1455B8]'
                               : p.status === 'rejected'
                                 ? 'text-red-600'
                                 : p.status === 'expired'
@@ -1601,6 +2314,84 @@ export function AuthProfileModal({
                 </div>
               )}
             </div>
+          ) : tab === 'saved' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-500">
+                  Your bookmarked Jobs, Houses, Marketplace items, and Social posts
+                </p>
+                <span className="text-xs font-semibold text-[#1455B8] tabular-nums">
+                  {savedItems.length} saved
+                </span>
+              </div>
+
+              {savedLoading ? (
+                <p className="text-sm text-slate-500 py-8 text-center">Loading saved items...</p>
+              ) : savedItems.length === 0 ? (
+                <div className="p-6 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] text-center space-y-1">
+                  <Bookmark className="w-6 h-6 text-[#64748B] mx-auto" aria-hidden="true" />
+                  <p className="text-sm font-semibold text-[#14213D]">No saved items yet</p>
+                  <p className="text-xs text-[#64748B]">
+                    Tap the Bookmark icon on any Social post, Job, House, or Marketplace product to save it here.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {savedItems.map((saved) => (
+                    <div
+                      key={`${saved.targetType}:${saved.targetId}`}
+                      className="p-3 rounded-xl border border-[#E5EAF1] bg-white flex items-center gap-3"
+                    >
+                      {saved.imageUrl ? (
+                        <img
+                          src={saved.imageUrl}
+                          alt={saved.title}
+                          className="w-14 h-14 rounded-lg object-cover border border-[#E5EAF1] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-[#1877F2] flex items-center justify-center shrink-0">
+                          <Bookmark className="w-5 h-5" aria-hidden="true" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#1455B8]">
+                            {saved.targetType}
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#14213D] tabular-nums">
+                            {saved.priceLabel}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-[#14213D] truncate">{saved.title}</p>
+                        <p className="text-xs text-[#64748B] truncate">{saved.subtitle}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenSavedItem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenSavedItem(saved);
+                              onClose();
+                            }}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-[#EAF3FF] hover:bg-[#DCEBFF] text-[#1455B8] text-xs font-semibold whitespace-nowrap"
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSaved(saved.targetType, saved.targetId)}
+                          aria-label="Remove saved item"
+                          className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -1611,7 +2402,7 @@ export function AuthProfileModal({
                   <button
                     type="button"
                     onClick={markNotificationsRead}
-                    className="text-xs font-semibold text-emerald-800 hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-[#1877F2] hover:underline inline-flex items-center gap-1"
                   >
                     <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     Mark all read
@@ -1627,7 +2418,7 @@ export function AuthProfileModal({
                     <div
                       key={n.id}
                       className={`p-3.5 rounded-xl border space-y-1 ${
-                        n.isRead ? 'bg-white border-slate-200' : 'bg-emerald-50/50 border-emerald-200'
+                        n.isRead ? 'bg-white border-[#E5EAF1]' : 'bg-[#EAF3FF]/60 border-[#C5DCFD]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1660,7 +2451,7 @@ export function AuthProfileModal({
           planOrPackageId={activeSponsorPlan.id}
           itemTitle={`${sponsorTarget.title} (${activeSponsorPlan.name})`}
           amountUsd={activeSponsorPlan.priceUsd}
-          subtitle={`${activeSponsorPlan.durationDays}-day featured placement on DATING WITH BOUNCER`}
+          subtitle={`${activeSponsorPlan.durationDays}-day featured placement on BLUEYAD`}
           capabilities={paymentCapabilities}
           paymentInstructions={paymentInstructions}
           accent="emerald"

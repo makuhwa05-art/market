@@ -40,7 +40,7 @@ export function PostModal({
   onRequireAuth,
   onSaved,
 }: PostModalProps) {
-  const { user, authHeaders } = useAuth();
+  const { user, loading: authLoading, authHeaders } = useAuth();
   const [postType, setPostType] = useState<TabType | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
@@ -457,17 +457,21 @@ export function PostModal({
         </div>
 
         <div className="overflow-y-auto p-5 space-y-4">
-          {!user ? (
+          {!user && authLoading ? (
+            <div className="py-8 text-center text-sm text-slate-600">
+              Checking your account session...
+            </div>
+          ) : !user ? (
             <div className="py-4 space-y-4 text-center">
               <p className="text-sm text-slate-700 leading-relaxed">
-                Sign in with your Google account and save your Zimbabwe WhatsApp contact to publish and manage your ads.
+                Sign in or create your BLUEYAD account to publish and manage your posts and listings.
               </p>
               <button
                 type="button"
                 onClick={onRequireAuth}
-                className="w-full min-h-[46px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors"
+                className="w-full min-h-[46px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors"
               >
-                Sign In to Continue
+                Sign In / Create Account
               </button>
             </div>
           ) : !postType ? (
@@ -475,9 +479,9 @@ export function PostModal({
               <button
                 type="button"
                 onClick={() => setPostType('jobs')}
-                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-emerald-700 hover:bg-emerald-50/40 flex items-center gap-4 text-left transition-colors"
+                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-[#1877F2] hover:bg-[#EAF3FF]/50 flex items-center gap-4 text-left transition-colors"
               >
-                <div className="w-11 h-11 rounded-lg bg-slate-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-lg bg-slate-100 text-[#1455B8] flex items-center justify-center shrink-0">
                   <Briefcase className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div>
@@ -491,9 +495,9 @@ export function PostModal({
               <button
                 type="button"
                 onClick={() => setPostType('market')}
-                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-emerald-700 hover:bg-emerald-50/40 flex items-center gap-4 text-left transition-colors"
+                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-[#1877F2] hover:bg-[#EAF3FF]/50 flex items-center gap-4 text-left transition-colors"
               >
-                <div className="w-11 h-11 rounded-lg bg-slate-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-lg bg-slate-100 text-[#1455B8] flex items-center justify-center shrink-0">
                   <ShoppingBag className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div>
@@ -507,9 +511,9 @@ export function PostModal({
               <button
                 type="button"
                 onClick={() => setPostType('houses')}
-                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-emerald-700 hover:bg-emerald-50/40 flex items-center gap-4 text-left transition-colors"
+                className="w-full min-h-[68px] p-4 rounded-xl border border-slate-200 hover:border-[#1877F2] hover:bg-[#EAF3FF]/50 flex items-center gap-4 text-left transition-colors"
               >
-                <div className="w-11 h-11 rounded-lg bg-slate-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-lg bg-slate-100 text-[#1455B8] flex items-center justify-center shrink-0">
                   <Home className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div>
@@ -522,7 +526,7 @@ export function PostModal({
             </div>
           ) : (
             <div className="flex items-start gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <Info className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <Info className="w-4 h-4 text-[#1877F2] shrink-0 mt-0.5" aria-hidden="true" />
               <span>
                 All new and edited ads enter <strong>Pending Approval</strong> for quick moderation before appearing publicly. Track approval &amp; sponsor options in your Account menu.
               </span>
@@ -545,7 +549,7 @@ export function PostModal({
                   value={jobTitle}
                   onChange={(e) => setJobTitle(e.target.value)}
                   placeholder="e.g. Solar Technician"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -558,7 +562,7 @@ export function PostModal({
                     value={employer}
                     onChange={(e) => setEmployer(e.target.value)}
                     placeholder="e.g. SunGrid Zimbabwe"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
                 <div>
@@ -566,7 +570,7 @@ export function PostModal({
                   <select
                     value={employmentType}
                     onChange={(e) => setEmploymentType(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {EMPLOYMENT_TYPES.map((t) => (
                       <option key={t} value={t}>
@@ -583,7 +587,7 @@ export function PostModal({
                   <select
                     value={jobCategory}
                     onChange={(e) => setJobCategory(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {activeJobCats.map((cat) => (
                       <option key={cat} value={cat}>
@@ -597,7 +601,7 @@ export function PostModal({
                   <select
                     value={jobLocation}
                     onChange={(e) => setJobLocation(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {ZIMBABWE_LOCATIONS.map((loc) => (
                       <option key={loc} value={loc}>
@@ -613,7 +617,7 @@ export function PostModal({
                     value={salary}
                     onChange={(e) => setSalary(e.target.value)}
                     placeholder="e.g. USD 500/mo"
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
@@ -626,7 +630,7 @@ export function PostModal({
                   value={jobDescription}
                   onChange={(e) => setJobDescription(e.target.value)}
                   placeholder="Describe daily duties, hours, and work setup..."
-                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -638,7 +642,7 @@ export function PostModal({
                   value={requirements}
                   onChange={(e) => setRequirements(e.target.value)}
                   placeholder="Qualifications, years of experience, driver's licence..."
-                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -652,14 +656,14 @@ export function PostModal({
                   value={jobWhatsapp}
                   onChange={(e) => setJobWhatsapp(e.target.value)}
                   placeholder="0771234567"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[48px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                className="w-full min-h-[48px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors disabled:opacity-60"
               >
                 {submitting ? 'Submitting...' : editTarget ? 'Save & Resubmit for Approval' : 'Submit Job for Approval'}
               </button>
@@ -678,7 +682,7 @@ export function PostModal({
                   value={itemTitle}
                   onChange={(e) => setItemTitle(e.target.value)}
                   placeholder="e.g. 5kVA Solar Inverter or Plumbing Repairs"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -693,7 +697,7 @@ export function PostModal({
                     value={itemPrice}
                     onChange={(e) => setItemPrice(e.target.value)}
                     placeholder="0"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
                 <div>
@@ -701,7 +705,7 @@ export function PostModal({
                   <select
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value === 'ZiG' ? 'ZiG' : 'USD')}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     <option value="USD">USD ($)</option>
                     <option value="ZiG">ZiG</option>
@@ -715,7 +719,7 @@ export function PostModal({
                   <select
                     value={itemCategory}
                     onChange={(e) => setItemCategory(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {activeMarketCats.map((cat) => (
                       <option key={cat} value={cat}>
@@ -729,7 +733,7 @@ export function PostModal({
                   <select
                     value={itemLocation}
                     onChange={(e) => setItemLocation(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {ZIMBABWE_LOCATIONS.map((loc) => (
                       <option key={loc} value={loc}>
@@ -748,7 +752,7 @@ export function PostModal({
                   value={itemDescription}
                   onChange={(e) => setItemDescription(e.target.value)}
                   placeholder="Condition, specifications, delivery options..."
-                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -757,7 +761,7 @@ export function PostModal({
                   <label className="block text-xs font-semibold text-slate-700">
                     Photos (Up to 4, auto-compressed)
                   </label>
-                  {photoStatus && <span className="text-xs text-emerald-700">{photoStatus}</span>}
+                  {photoStatus && <span className="text-xs text-[#1455B8]">{photoStatus}</span>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {itemPhotos.map((src, idx) => (
@@ -774,7 +778,7 @@ export function PostModal({
                     </div>
                   ))}
                   {itemPhotos.length < 4 && (
-                    <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-emerald-700 flex flex-col items-center justify-center text-slate-500 hover:text-emerald-700 cursor-pointer transition-colors">
+                    <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-[#1877F2] flex flex-col items-center justify-center text-slate-500 hover:text-[#1877F2] cursor-pointer transition-colors">
                       <ImagePlus className="w-5 h-5" aria-hidden="true" />
                       <span className="text-[10px] font-medium mt-0.5">Add</span>
                       <input
@@ -799,14 +803,14 @@ export function PostModal({
                   value={itemWhatsapp}
                   onChange={(e) => setItemWhatsapp(e.target.value)}
                   placeholder="0771234567"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[48px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                className="w-full min-h-[48px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors disabled:opacity-60"
               >
                 {submitting ? 'Submitting...' : editTarget ? 'Save & Resubmit for Approval' : 'Submit Listing for Approval'}
               </button>
@@ -823,7 +827,7 @@ export function PostModal({
                     onChange={(e) =>
                       setPropertyType(e.target.value as HouseListing['propertyType'])
                     }
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {activeHouseTypes.map((t) => (
                       <option key={t} value={t}>
@@ -844,7 +848,7 @@ export function PostModal({
                     value={housePrice}
                     onChange={(e) => setHousePrice(e.target.value)}
                     placeholder="e.g. 350"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
@@ -857,7 +861,7 @@ export function PostModal({
                   value={houseTitle}
                   onChange={(e) => setHouseTitle(e.target.value)}
                   placeholder="e.g. Neat 2-Bedroom Garden Cottage"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -870,7 +874,7 @@ export function PostModal({
                     value={suburb}
                     onChange={(e) => setSuburb(e.target.value)}
                     placeholder="e.g. Avondale"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
                 <div>
@@ -878,7 +882,7 @@ export function PostModal({
                   <select
                     value={houseCity}
                     onChange={(e) => setHouseCity(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {ZIMBABWE_LOCATIONS.map((loc) => (
                       <option key={loc} value={loc}>
@@ -896,7 +900,7 @@ export function PostModal({
                     disabled={propertyType === 'Commercial'}
                     value={propertyType === 'Commercial' ? '0' : bedrooms}
                     onChange={(e) => setBedrooms(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 tabular-nums disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
@@ -913,8 +917,8 @@ export function PostModal({
                         onClick={() => toggleFacility(fac)}
                         className={`min-h-[36px] px-3 rounded-lg text-xs font-medium border transition-colors ${
                           active
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-[#1877F2] text-white border-[#1877F2]'
+                            : 'bg-white text-[#14213D] border-[#E5EAF1] hover:bg-[#F7F9FC]'
                         }`}
                       >
                         {fac}
@@ -943,7 +947,7 @@ export function PostModal({
                   value={houseDescription}
                   onChange={(e) => setHouseDescription(e.target.value)}
                   placeholder="Describe rooms, water/power setup, security, and nearby amenities — or tap AI Write Description above."
-                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full p-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
@@ -952,7 +956,7 @@ export function PostModal({
                   <label className="block text-xs font-semibold text-slate-700">
                     Photos (Up to 4, auto-compressed)
                   </label>
-                  {photoStatus && <span className="text-xs text-emerald-700">{photoStatus}</span>}
+                  {photoStatus && <span className="text-xs text-[#1455B8]">{photoStatus}</span>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {housePhotos.map((src, idx) => (
@@ -969,7 +973,7 @@ export function PostModal({
                     </div>
                   ))}
                   {housePhotos.length < 4 && (
-                    <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-emerald-700 flex flex-col items-center justify-center text-slate-500 hover:text-emerald-700 cursor-pointer transition-colors">
+                    <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-[#1877F2] flex flex-col items-center justify-center text-slate-500 hover:text-[#1877F2] cursor-pointer transition-colors">
                       <ImagePlus className="w-5 h-5" aria-hidden="true" />
                       <span className="text-[10px] font-medium mt-0.5">Add</span>
                       <input
@@ -994,14 +998,14 @@ export function PostModal({
                   value={houseWhatsapp}
                   onChange={(e) => setHouseWhatsapp(e.target.value)}
                   placeholder="0771234567"
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[48px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                className="w-full min-h-[48px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold transition-colors disabled:opacity-60"
               >
                 {submitting ? 'Submitting...' : editTarget ? 'Save & Resubmit for Approval' : 'Submit Property for Approval'}
               </button>

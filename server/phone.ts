@@ -28,14 +28,17 @@ export function isValidZimbabwePhone(input: string): boolean {
   return /^\+263\d{8,10}$/.test(normalized);
 }
 
+import { hasValidImageMagicBytes } from './security.ts';
+
 export function sanitizeImageValue(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
 
-  // Allow compressed JPEG/PNG/WebP data URLs up to ~750KB
+  // Allow compressed JPEG/PNG/WebP data URLs up to ~750KB with verified binary magic bytes
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     if (trimmed.length > 900_000) return null;
+    if (!hasValidImageMagicBytes(trimmed)) return null;
     return trimmed;
   }
 
@@ -53,6 +56,7 @@ export function sanitizeBrandAsset(value: unknown, maxChars = 350_000): string |
   if (!trimmed) return null;
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     if (trimmed.length > maxChars) return null;
+    if (!hasValidImageMagicBytes(trimmed)) return null;
     return trimmed;
   }
   if (/^\/src\/assets\/images\/[A-Za-z0-9_.-]+\.(jpg|jpeg|png|webp)$/.test(trimmed)) {

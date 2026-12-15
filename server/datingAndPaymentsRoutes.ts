@@ -3,6 +3,7 @@ import express from 'express';
 import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
+  admins,
   datingBlocks,
   datingPackages,
   datingProfiles,
@@ -17,6 +18,7 @@ import {
   sponsorshipPayments,
   sponsorshipPlans,
   users,
+  walletTopups,
   walletTransactions,
 } from '../src/db/schema.ts';
 import {
@@ -25,6 +27,7 @@ import {
   fulfillPaidTransaction,
   getGatewayCapabilities,
   initiatePaynowCheckout,
+  markCentralTransactionFailed,
   payWithUserWallet,
   pollPaynowStatus,
   refundCentralTransaction,
@@ -43,6 +46,7 @@ import {
   notifyUser,
   type AdminPermission,
 } from './repository.ts';
+import { createRateLimiter, getClientIp } from './security.ts';
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = { id: number; username: string; fullName: string; role: string; permissions: string[] };
@@ -90,6 +94,16 @@ export function registerDatingAndPaymentRoutes(
   }
 ) {
   const { requireUserAuth, requireAdminPerm } = deps;
+  const walletWriteLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 30,
+    keyPrefix: 'wallet_write',
+    message: 'Too many wallet or payment requests. Please wait a few minutes and try again.',
+    keyGenerator: (req) => {
+      const authed = req as AuthedUserRequest;
+      return authed.currentUser ? `u:${authed.currentUser.id}` : `ip:${getClientIp(req)}`;
+    },
+  });
 
   // Paynow Server-to-Server Result Webhook (expects raw urlencoded payload to preserve field order for SHA-512 hash check)
   app.post(
@@ -141,10 +155,11 @@ export function registerDatingAndPaymentRoutes(
             gatewayReference: paynowRef || txRow.gatewayReference,
           });
         } else if (status === 'cancelled' || status === 'failed' || status === 'disputed') {
-          await db
-            .update(paymentTransactions)
-            .set({ status: 'failed', adminNote: `Paynow status: ${verified.status}`, updatedAt: new Date() })
-            .where(and(eq(paymentTransactions.id, txRow.id), eq(paymentTransactions.status, 'pending')));
+          await markCentralTransactionFailed({
+            transactionId: txRow.id,
+            reason: `Paynow status: ${verified.status}`,
+            gatewayReference: paynowRef || txRow.gatewayReference,
+          });
         }
 
         res.status(200).send('OK');
@@ -786,7 +801,7 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const introText = `Hi ${target.displayName}, I saw your profile on DATING WITH BOUNCER Zimbabwe Singles (${viewerProfile.displayName} from ${viewerProfile.city}) and would love to connect and get to know you.`;
+      const introText = `Hi ${target.displayName}, I saw your profile on BLUEYAD Singles (${viewerProfile.displayName} from ${viewerProfile.city}) and would love to connect and get to know you.`;
       const waDigits = target.whatsapp.replace(/^\+/, '');
       const whatsappUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(introText)}`;
 
@@ -1214,14 +1229,11 @@ export function registerDatingAndPaymentRoutes(
           return;
         }
         if (['cancelled', 'failed', 'disputed'].includes(status)) {
-          await db
-            .update(paymentTransactions)
-            .set({
-              status: 'failed',
-              gatewayReference: poll.paynowreference || txRow.gatewayReference,
-              updatedAt: new Date(),
-            })
-            .where(and(eq(paymentTransactions.id, txRow.id), eq(paymentTransactions.status, 'pending')));
+          await markCentralTransactionFailed({
+            transactionId: txRow.id,
+            reason: `Paynow status: ${poll.status}`,
+            gatewayReference: poll.paynowreference || txRow.gatewayReference,
+          });
           res.json({
             paid: false,
             status: 'failed',
@@ -1266,6 +1278,244 @@ export function registerDatingAndPaymentRoutes(
       res.status(400).json({
         paid: false,
         error: err instanceof Error ? err.message : 'Payment verification failed.',
+      });
+    }
+  });
+
+  // ============================================================================
+  // Self-Service Wallet Top-Ups
+  // ============================================================================
+  app.get('/api/wallet/topups', requireUserAuth, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const [topupRows, transactions] = await Promise.all([
+        db
+          .select({
+            topup: walletTopups,
+            txMerchantRef: paymentTransactions.merchantReference,
+            txGateway: paymentTransactions.gateway,
+            adminName: admins.fullName,
+          })
+          .from(walletTopups)
+          .leftJoin(paymentTransactions, eq(walletTopups.paymentTransactionId, paymentTransactions.id))
+          .leftJoin(admins, eq(walletTopups.reviewedByAdminId, admins.id))
+          .where(eq(walletTopups.userId, user.id))
+          .orderBy(desc(walletTopups.createdAt))
+          .limit(50),
+        db
+          .select()
+          .from(walletTransactions)
+          .where(eq(walletTransactions.userId, user.id))
+          .orderBy(desc(walletTransactions.createdAt))
+          .limit(50),
+      ]);
+
+      const topups = topupRows.map((r) => ({
+        ...r.topup,
+        gateway: r.txGateway ?? r.topup.paymentMethod,
+        merchantReference: r.txMerchantRef ?? r.topup.reference,
+        reviewedByAdminName: r.adminName ?? null,
+      }));
+
+      res.json({
+        walletBalanceUsd: user.walletBalanceUsd ?? 0,
+        topups,
+        transactions,
+        capabilities: getGatewayCapabilities(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load wallet top-up history.' });
+    }
+  });
+
+  app.post('/api/wallet/topup', requireUserAuth, walletWriteLimiter, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const rawAmount = Number(req.body?.amountUsd);
+      const amountUsd = Math.round(rawAmount * 100) / 100;
+      const paymentMethod = cleanText(req.body?.paymentMethod, 30).toLowerCase();
+      const manualRef = cleanText(req.body?.reference, 120);
+      const note = cleanText(req.body?.note, 250) || null;
+      const rawProof = req.body?.proofImageUrl;
+
+      if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 10000) {
+        res.status(400).json({ error: 'Enter a valid USD amount between $1.00 and $10,000.00.' });
+        return;
+      }
+
+      if (!['paynow', 'paypal', 'ecocash', 'innbucks', 'bank_transfer'].includes(paymentMethod)) {
+        res.status(400).json({ error: 'Select a valid payment method (Paynow, PayPal, EcoCash, InnBucks, or Bank Transfer).' });
+        return;
+      }
+
+      let proofImageUrl: string | null = null;
+      if (rawProof !== undefined && rawProof !== null && rawProof !== '') {
+        const sanitized = sanitizeImageValue(rawProof);
+        if (!sanitized) {
+          res.status(400).json({ error: 'Proof of payment must be a valid JPG, PNG, or WebP image (under 650 KB).' });
+          return;
+        }
+        proofImageUrl = sanitized;
+      }
+
+      const gateway: PaymentGateway =
+        paymentMethod === 'paynow' ? 'paynow' : paymentMethod === 'paypal' ? 'paypal' : 'manual';
+
+      const caps = getGatewayCapabilities();
+      if (gateway === 'paynow' && !caps.paynowConfigured) {
+        res.status(503).json({
+          error:
+            'Paynow Zimbabwe credentials are not configured on this server yet. Choose EcoCash, InnBucks, or Bank Transfer to submit a manual top-up for approval.',
+        });
+        return;
+      }
+      if (gateway === 'paypal' && !caps.paypalConfigured) {
+        res.status(503).json({
+          error:
+            'PayPal credentials are not configured on this server yet. Choose EcoCash, InnBucks, or Bank Transfer to submit a manual top-up for approval.',
+        });
+        return;
+      }
+
+      if (gateway === 'manual') {
+        if (manualRef.length < 3) {
+          res.status(400).json({ error: 'Enter the transaction reference number for your payment.' });
+          return;
+        }
+
+        // Prevent duplicate or fraudulent reuse of an already pending or approved payment reference
+        const [duplicate] = await db
+          .select({ id: walletTopups.id, status: walletTopups.status })
+          .from(walletTopups)
+          .where(
+            and(
+              eq(walletTopups.paymentMethod, paymentMethod),
+              sql`LOWER(${walletTopups.reference}) = LOWER(${manualRef})`,
+              inArray(walletTopups.status, ['pending', 'approved'])
+            )
+          )
+          .limit(1);
+
+        if (duplicate) {
+          res.status(409).json({
+            error:
+              duplicate.status === 'approved'
+                ? 'This payment reference has already been approved and credited.'
+                : 'A pending top-up with this payment reference already exists.',
+          });
+          return;
+        }
+      }
+
+      const merchantReference = `TOP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const baseUrl = resolveBaseUrlFromRequest(
+        req.headers.origin as string | undefined,
+        req.headers.host,
+        req.protocol
+      );
+
+      let checkoutUrl: string | null = null;
+      let pollUrl: string | null = null;
+      let gatewayReference: string | null = gateway === 'manual' ? manualRef : null;
+
+      if (gateway === 'paynow') {
+        const pn = await initiatePaynowCheckout({
+          merchantReference,
+          amountUsd,
+          title: `BLUEYAD Wallet Top-Up ($${amountUsd.toFixed(2)})`,
+          userEmail: user.email,
+          baseUrl,
+        });
+        checkoutUrl = pn.browserUrl;
+        pollUrl = pn.pollUrl;
+        gatewayReference = pn.paynowRef ?? null;
+      } else if (gateway === 'paypal') {
+        const pp = await createPayPalOrder({
+          merchantReference,
+          amountUsd,
+          description: `BLUEYAD Wallet Top-Up ($${amountUsd.toFixed(2)})`,
+          baseUrl,
+        });
+        checkoutUrl = pp.approveUrl;
+        gatewayReference = pp.orderId;
+      }
+
+      const { createdTx, createdTopup } = await db.transaction(async (tx) => {
+        const [txRecord] = await tx
+          .insert(paymentTransactions)
+          .values({
+            userId: user.id,
+            featureType: 'wallet_topup',
+            targetId: user.id,
+            targetTitle: `Wallet Top-Up (${paymentMethod.replace('_', ' ').toUpperCase()})`,
+            planOrPackageId: null,
+            gateway,
+            amountUsd,
+            currency: 'USD',
+            status: 'pending',
+            merchantReference,
+            gatewayReference,
+            pollUrl,
+            checkoutUrl,
+            metadataJson: {
+              paymentMethod,
+              manualReference: gateway === 'manual' ? manualRef : undefined,
+              hasProof: Boolean(proofImageUrl),
+            },
+          })
+          .returning();
+
+        const [topupRecord] = await tx
+          .insert(walletTopups)
+          .values({
+            userId: user.id,
+            amountUsd,
+            paymentMethod,
+            reference: gateway === 'manual' ? manualRef : merchantReference,
+            proofImageUrl,
+            note,
+            status: 'pending',
+            paymentTransactionId: txRecord.id,
+          })
+          .returning();
+
+        return { createdTx: txRecord, createdTopup: topupRecord };
+      });
+
+      if (gateway === 'manual') {
+        await notifyUser({
+          userId: user.id,
+          title: 'Wallet Top-Up Submitted',
+          message: `Your $${amountUsd.toFixed(2)} ${paymentMethod.replace('_', ' ').toUpperCase()} top-up (Ref: ${manualRef}) is pending administrator verification.`,
+          category: 'wallet',
+        });
+      }
+
+      await logAudit({
+        actorType: 'user',
+        actorId: String(user.id),
+        actorName: user.fullName,
+        action: 'wallet_topup_requested',
+        targetType: 'wallet_topup',
+        targetId: String(createdTopup.id),
+        summary: `${user.fullName} submitted $${amountUsd.toFixed(2)} wallet top-up via ${paymentMethod.toUpperCase()} (${merchantReference})`,
+      });
+
+      res.status(201).json({
+        topup: {
+          ...createdTopup,
+          gateway,
+          merchantReference,
+          reviewedByAdminName: null,
+        },
+        transaction: createdTx,
+        checkoutUrl,
+        orderId: gateway === 'paypal' ? gatewayReference : undefined,
+      });
+    } catch (err) {
+      console.error('Wallet top-up error:', err);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not create wallet top-up request.',
       });
     }
   });
@@ -1684,6 +1934,7 @@ export function registerDatingAndPaymentRoutes(
             sponsored_job: sumFeature('sponsored_job'),
             sponsored_market: sumFeature('sponsored_market'),
             sponsored_house: sumFeature('sponsored_house'),
+            wallet_topup: sumFeature('wallet_topup'),
           },
           revenueByGateway: {
             paynow: sumGateway('paynow'),
@@ -1697,6 +1948,228 @@ export function registerDatingAndPaymentRoutes(
     } catch (err) {
       console.error('Admin transactions error:', err);
       res.status(500).json({ error: 'Failed to load central payment transactions.' });
+    }
+  });
+
+  app.get('/api/admin/wallet/topups', requireAdminPerm(['manage_payments', 'manage_users']), async (req, res) => {
+    try {
+      const q = cleanText(req.query.q, 100).toLowerCase();
+      const statusFilter = cleanText(req.query.status, 30);
+
+      const rows = await db
+        .select({
+          topup: walletTopups,
+          userName: users.fullName,
+          userEmail: users.email,
+          userPhone: users.whatsapp,
+          currentWalletUsd: users.walletBalanceUsd,
+          txMerchantRef: paymentTransactions.merchantReference,
+          txGateway: paymentTransactions.gateway,
+          adminName: admins.fullName,
+        })
+        .from(walletTopups)
+        .innerJoin(users, eq(walletTopups.userId, users.id))
+        .leftJoin(paymentTransactions, eq(walletTopups.paymentTransactionId, paymentTransactions.id))
+        .leftJoin(admins, eq(walletTopups.reviewedByAdminId, admins.id))
+        .orderBy(desc(walletTopups.createdAt))
+        .limit(300);
+
+      const mapped = rows.map((r) => ({
+        ...r.topup,
+        gateway: r.txGateway ?? r.topup.paymentMethod,
+        merchantReference: r.txMerchantRef ?? r.topup.reference,
+        reviewedByAdminName: r.adminName ?? null,
+        userName: r.userName,
+        userEmail: r.userEmail,
+        userPhone: r.userPhone,
+        currentWalletUsd: r.currentWalletUsd ?? 0,
+      }));
+
+      const filtered = mapped.filter((t) => {
+        if (statusFilter && statusFilter !== 'all' && t.status !== statusFilter) return false;
+        if (q) {
+          return `${t.reference} ${t.merchantReference} ${t.paymentMethod} ${t.userName} ${t.userEmail}`
+            .toLowerCase()
+            .includes(q);
+        }
+        return true;
+      });
+
+      res.json({
+        summary: {
+          pendingCount: mapped.filter((t) => t.status === 'pending').length,
+          approvedCount: mapped.filter((t) => t.status === 'approved').length,
+          rejectedCount: mapped.filter((t) => t.status === 'rejected').length,
+          failedCount: mapped.filter((t) => t.status === 'failed').length,
+          approvedVolumeUsd: mapped
+            .filter((t) => t.status === 'approved')
+            .reduce((sum, t) => sum + t.amountUsd, 0),
+        },
+        topups: filtered,
+      });
+    } catch (err) {
+      console.error('Admin wallet topups error:', err);
+      res.status(500).json({ error: 'Failed to load wallet top-up requests.' });
+    }
+  });
+
+  app.patch('/api/admin/wallet/topups/:id', requireAdminPerm(['manage_payments', 'manage_users']), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid top-up ID.' });
+        return;
+      }
+
+      const decision = cleanText(req.body?.decision, 20);
+      const adminNote = cleanText(req.body?.adminNote, 300);
+
+      if (decision !== 'approve' && decision !== 'reject') {
+        res.status(400).json({ error: 'Decision must be approve or reject.' });
+        return;
+      }
+      if (decision === 'reject' && adminNote.length < 3) {
+        res.status(400).json({ error: 'Please provide a clear rejection reason.' });
+        return;
+      }
+
+      const outcome = await db.transaction(async (tx) => {
+        const now = new Date();
+        // Atomic pending guard: guarantees only a single request can approve/reject and prevents double credits
+        const [lockedTopup] = await tx
+          .update(walletTopups)
+          .set({
+            status: decision === 'approve' ? 'approved' : 'rejected',
+            reviewedByAdminId: admin.id,
+            adminNote: adminNote || (decision === 'approve' ? `Approved by ${admin.fullName}` : 'Rejected by administrator'),
+            reviewedAt: now,
+            updatedAt: now,
+          })
+          .where(and(eq(walletTopups.id, id), eq(walletTopups.status, 'pending')))
+          .returning();
+
+        if (!lockedTopup) {
+          const [exists] = await tx.select({ id: walletTopups.id, status: walletTopups.status }).from(walletTopups).where(eq(walletTopups.id, id)).limit(1);
+          if (!exists) return { kind: 'not_found' as const };
+          return { kind: 'already_processed' as const, status: exists.status };
+        }
+
+        let merchantReference = lockedTopup.reference;
+        if (lockedTopup.paymentTransactionId) {
+          const [linkedTx] = await tx
+            .select({ merchantReference: paymentTransactions.merchantReference })
+            .from(paymentTransactions)
+            .where(eq(paymentTransactions.id, lockedTopup.paymentTransactionId))
+            .limit(1);
+          if (linkedTx?.merchantReference) {
+            merchantReference = linkedTx.merchantReference;
+          }
+        }
+
+        let newBalanceUsd: number | null = null;
+        let targetUserName = '';
+
+        if (decision === 'approve') {
+          const [creditedUser] = await tx
+            .update(users)
+            .set({
+              walletBalanceUsd: sql`ROUND((${users.walletBalanceUsd} + ${lockedTopup.amountUsd})::numeric, 2)::double precision`,
+              updatedAt: now,
+            })
+            .where(eq(users.id, lockedTopup.userId))
+            .returning();
+
+          if (!creditedUser) {
+            throw new Error('User account no longer exists.');
+          }
+          newBalanceUsd = creditedUser.walletBalanceUsd;
+          targetUserName = creditedUser.fullName;
+
+          await tx.insert(walletTransactions).values({
+            userId: lockedTopup.userId,
+            adminId: admin.id,
+            actorName: admin.fullName,
+            type: 'credit',
+            amountUsd: lockedTopup.amountUsd,
+            balanceAfterUsd: creditedUser.walletBalanceUsd,
+            reference: merchantReference,
+            note: `Approved ${lockedTopup.paymentMethod.replace('_', ' ').toUpperCase()} top-up (Ref: ${lockedTopup.reference})`,
+          });
+
+          if (lockedTopup.paymentTransactionId) {
+            await tx
+              .update(paymentTransactions)
+              .set({
+                status: 'paid',
+                confirmedByAdminId: admin.id,
+                adminNote: adminNote || `Approved by ${admin.fullName}`,
+                paidAt: now,
+                updatedAt: now,
+              })
+              .where(eq(paymentTransactions.id, lockedTopup.paymentTransactionId));
+          }
+        } else {
+          const [targetUser] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, lockedTopup.userId)).limit(1);
+          targetUserName = targetUser?.fullName || 'User';
+
+          if (lockedTopup.paymentTransactionId) {
+            await tx
+              .update(paymentTransactions)
+              .set({
+                status: 'failed',
+                confirmedByAdminId: admin.id,
+                adminNote,
+                updatedAt: now,
+              })
+              .where(eq(paymentTransactions.id, lockedTopup.paymentTransactionId));
+          }
+        }
+
+        return { kind: 'ok' as const, topup: lockedTopup, merchantReference, newBalanceUsd, targetUserName };
+      });
+
+      if (outcome.kind === 'not_found') {
+        res.status(404).json({ error: 'Wallet top-up request not found.' });
+        return;
+      }
+      if (outcome.kind === 'already_processed') {
+        res.status(409).json({ error: `This wallet top-up was already processed (${outcome.status}). Duplicate credit blocked.` });
+        return;
+      }
+
+      const topup = outcome.topup;
+      await notifyUser({
+        userId: topup.userId,
+        title: decision === 'approve' ? 'Wallet Credited' : 'Wallet Top-Up Rejected',
+        message:
+          decision === 'approve'
+            ? `$${topup.amountUsd.toFixed(2)} USD from your ${topup.paymentMethod.replace('_', ' ').toUpperCase()} top-up (${topup.reference}) has been approved. New balance: $${(outcome.newBalanceUsd ?? 0).toFixed(2)} USD.`
+            : `Your $${topup.amountUsd.toFixed(2)} ${topup.paymentMethod.replace('_', ' ').toUpperCase()} top-up (${topup.reference}) was rejected: ${adminNote}`,
+        category: decision === 'approve' ? 'wallet' : 'payment',
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: decision === 'approve' ? 'wallet_topup_approved' : 'wallet_topup_rejected',
+        targetType: 'wallet_topup',
+        targetId: String(topup.id),
+        summary: `${admin.fullName} ${decision === 'approve' ? 'approved' : 'rejected'} $${topup.amountUsd.toFixed(2)} top-up (${outcome.merchantReference}) for ${outcome.targetUserName}`,
+      });
+
+      res.json({
+        topup: {
+          ...topup,
+          merchantReference: outcome.merchantReference,
+          reviewedByAdminName: admin.fullName,
+        },
+        walletBalanceUsd: outcome.newBalanceUsd,
+      });
+    } catch (err) {
+      console.error('Admin wallet topup decision error:', err);
+      res.status(500).json({ error: 'Failed to process wallet top-up decision.' });
     }
   });
 
@@ -1745,6 +2218,19 @@ export function registerDatingAndPaymentRoutes(
       if (!updated) {
         res.status(400).json({ error: 'Pending transaction not found.' });
         return;
+      }
+
+      if (updated.featureType === 'wallet_topup') {
+        await db
+          .update(walletTopups)
+          .set({
+            status: 'rejected',
+            reviewedByAdminId: admin.id,
+            adminNote,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(walletTopups.paymentTransactionId, updated.id), eq(walletTopups.status, 'pending')));
       }
 
       const legacyId = Number(updated.metadataJson?.legacySponsorshipPaymentId || 0);

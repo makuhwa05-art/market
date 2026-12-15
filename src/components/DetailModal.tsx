@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   Flag,
@@ -30,6 +31,9 @@ export type DetailSelection =
 interface DetailModalProps {
   selection: DetailSelection | null;
   currentUserId: number | null;
+  isSaved?: boolean;
+  onToggleSave?: () => void;
+  onViewAuthor?: (userId: number) => void;
   onClose: () => void;
   onEdit: (selection: DetailSelection) => void;
 }
@@ -41,8 +45,16 @@ const REPORT_REASONS = [
   'Inappropriate or offensive content',
 ] as const;
 
-export function DetailModal({ selection, currentUserId, onClose, onEdit }: DetailModalProps) {
-  const { authHeaders } = useAuth();
+export function DetailModal({
+  selection,
+  currentUserId,
+  isSaved = false,
+  onToggleSave,
+  onViewAuthor,
+  onClose,
+  onEdit,
+}: DetailModalProps) {
+  const { user, authHeaders } = useAuth();
   const [photoIndex, setPhotoIndex] = useState(0);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
@@ -152,6 +164,20 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
             )}
           </div>
           <div className="flex items-center gap-2">
+            {onToggleSave && (
+              <button
+                type="button"
+                onClick={onToggleSave}
+                className={`min-h-[40px] px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                  isSaved
+                    ? 'bg-[#EAF3FF] text-[#1877F2]'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-[#1877F2]' : ''}`} aria-hidden="true" />
+                {isSaved ? 'Saved' : 'Save'}
+              </button>
+            )}
             {isOwner && (
               <button
                 type="button"
@@ -212,7 +238,7 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-xl font-bold text-slate-900">{selection.item.title}</h2>
                 {selection.item.salary && (
-                  <span className="text-base font-bold text-emerald-800 tabular-nums">
+                  <span className="text-base font-bold text-[#1455B8] tabular-nums">
                     {selection.item.salary}
                   </span>
                 )}
@@ -290,7 +316,7 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                     Facilities
                   </h3>
-                  <p className="text-sm font-medium text-emerald-800">
+                  <p className="text-sm font-medium text-[#1455B8]">
                     {selection.item.facilities.join(' · ')}
                   </p>
                 </div>
@@ -309,9 +335,23 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1.5">
               <User className="w-3.5 h-3.5" aria-hidden="true" />
-              Posted by <strong className="font-semibold text-slate-700">{selection.item.authorName}</strong>
+              Posted by{' '}
+              {selection.item.userId && onViewAuthor ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onViewAuthor(selection.item.userId!);
+                  }}
+                  className="font-semibold text-[#1455B8] hover:underline"
+                >
+                  {selection.item.authorName}
+                </button>
+              ) : (
+                <strong className="font-semibold text-slate-700">{selection.item.authorName}</strong>
+              )}
               {selection.item.isVerified && (
-                <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
+                <span className="inline-flex items-center gap-0.5 text-[#1877F2] font-semibold">
                   <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />
                   Verified
                 </span>
@@ -325,7 +365,7 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
           {!isOwner && (
             <div className="pt-2">
               {reportSent ? (
-                <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <p className="text-xs text-[#1455B8] bg-[#EAF3FF] border border-[#CFE2FF] rounded-lg px-3 py-2">
                   Thank you. Your report has been sent to the administrator for review.
                 </p>
               ) : reportOpen ? (
@@ -394,7 +434,15 @@ export function DetailModal({ selection, currentUserId, onClose, onEdit }: Detai
               href={waHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold tracking-wide transition-colors"
+              onClick={() => {
+                if (selection.type === 'job' && user) {
+                  fetch(`/api/jobs/${selection.item.id}/apply-notify`, {
+                    method: 'POST',
+                    headers: { ...authHeaders() },
+                  }).catch(() => {});
+                }
+              }}
+              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold tracking-wide transition-colors"
             >
               <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
               {waLabel}

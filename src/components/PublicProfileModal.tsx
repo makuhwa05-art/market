@@ -1,0 +1,415 @@
+import { useEffect, useState } from 'react';
+import {
+  BadgeCheck,
+  Briefcase,
+  Calendar,
+  Home,
+  MapPin,
+  MessageSquare,
+  ShoppingBag,
+  Users,
+  X,
+} from 'lucide-react';
+import type { PublicUserProfileData } from '../types';
+import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
+import type { DetailSelection } from './DetailModal';
+import { ListingImage } from './ListingImage';
+
+interface PublicProfileModalProps {
+  userId: number | null;
+  onClose: () => void;
+  onOpenListing: (selection: DetailSelection) => void;
+}
+
+type PublicSectionTab = 'all' | 'posts' | 'jobs' | 'houses' | 'market';
+
+export function PublicProfileModal({
+  userId,
+  onClose,
+  onOpenListing,
+}: PublicProfileModalProps) {
+  const [data, setData] = useState<PublicUserProfileData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState<PublicSectionTab>('all');
+
+  useEffect(() => {
+    if (!userId) {
+      setData(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    setTab('all');
+    fetch(`/api/users/${userId}/public-profile`)
+      .then(async (res) => {
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Could not load public profile.');
+        return body as PublicUserProfileData;
+      })
+      .then((profileData) => {
+        if (!cancelled) setData(profileData);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to load profile.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  if (!userId) return null;
+
+  const totalCount = data
+    ? data.posts.length + data.jobs.length + data.houses.length + data.marketItems.length
+    : 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Member public profile"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden border border-[#E5EAF1]"
+      >
+        {/* Header */}
+        <div className="px-4 sm:px-6 py-3.5 border-b border-[#E5EAF1] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-[#14213D] truncate">
+              {data ? `${data.profile.fullName}'s Profile` : 'Member Profile'}
+            </h2>
+            <p className="text-[11px] text-[#64748B]">BLUEYAD Public Profile</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close public profile"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC]"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="overflow-y-auto p-4 sm:p-6 space-y-5">
+          {loading ? (
+            <div className="space-y-4 animate-pulse py-4">
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-full bg-slate-200 shrink-0" />
+                <div className="space-y-2 flex-1">
+                  <div className="h-4 bg-slate-200 rounded w-1/3" />
+                  <div className="h-3 bg-slate-100 rounded w-1/2" />
+                </div>
+              </div>
+              <div className="h-20 bg-slate-100 rounded-xl" />
+            </div>
+          ) : error ? (
+            <div className="p-6 rounded-xl bg-red-50 border border-red-200 text-center space-y-2">
+              <p className="text-sm font-semibold text-red-700">{error}</p>
+            </div>
+          ) : data ? (
+            <>
+              {/* Identity Card */}
+              <section className="p-4 sm:p-5 rounded-2xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-3">
+                <div className="flex items-start gap-4">
+                  {data.profile.avatar ? (
+                    <img
+                      src={data.profile.avatar}
+                      alt={data.profile.fullName}
+                      className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-white shadow-xs shrink-0 bg-[#EAF3FF]"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#EAF3FF] border border-[#CFE2FF] text-[#1455B8] font-extrabold text-xl flex items-center justify-center shrink-0">
+                      {(data.profile.fullName || 'B')
+                        .split(' ')
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((p) => p[0]?.toUpperCase() ?? '')
+                        .join('')}
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="text-lg font-extrabold text-[#14213D]">
+                        {data.profile.fullName}
+                      </h3>
+                      {data.profile.verificationStatus === 'verified' && (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2]">
+                          <BadgeCheck className="w-4 h-4" aria-hidden="true" />
+                          Verified
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                      {data.profile.city && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                          {data.profile.city}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                        Joined {formatShortDate(data.profile.createdAt)}
+                      </span>
+                    </div>
+
+                    {data.profile.bio ? (
+                      <p className="text-sm text-[#14213D] leading-relaxed pt-1 whitespace-pre-line">
+                        {data.profile.bio}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-[#64748B] pt-1">
+                        Member of the BLUEYAD community.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Activity summary */}
+                <div className="grid grid-cols-4 gap-2 pt-3 border-t border-[#E5EAF1] text-center">
+                  <div className="bg-white rounded-xl p-2 border border-[#E5EAF1]">
+                    <p className="text-sm font-extrabold text-[#1877F2] tabular-nums">
+                      {data.posts.length}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#64748B]">Posts</p>
+                  </div>
+                  <div className="bg-white rounded-xl p-2 border border-[#E5EAF1]">
+                    <p className="text-sm font-extrabold text-[#1877F2] tabular-nums">
+                      {data.jobs.length}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#64748B]">Jobs</p>
+                  </div>
+                  <div className="bg-white rounded-xl p-2 border border-[#E5EAF1]">
+                    <p className="text-sm font-extrabold text-[#1877F2] tabular-nums">
+                      {data.houses.length}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#64748B]">Houses</p>
+                  </div>
+                  <div className="bg-white rounded-xl p-2 border border-[#E5EAF1]">
+                    <p className="text-sm font-extrabold text-[#1877F2] tabular-nums">
+                      {data.marketItems.length}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#64748B]">Market</p>
+                  </div>
+                </div>
+              </section>
+
+              {/* Filter Tabs */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { id: 'all', label: `All (${totalCount})` },
+                    { id: 'posts', label: `Posts (${data.posts.length})` },
+                    { id: 'jobs', label: `Jobs (${data.jobs.length})` },
+                    { id: 'houses', label: `Houses (${data.houses.length})` },
+                    { id: 'market', label: `Market (${data.marketItems.length})` },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTab(t.id)}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                      tab === t.id
+                        ? 'bg-[#1877F2] text-white'
+                        : 'bg-[#F7F9FC] text-[#64748B] hover:text-[#14213D]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {totalCount === 0 ? (
+                <div className="p-8 text-center rounded-xl border border-[#E5EAF1] bg-[#F7F9FC]">
+                  <p className="text-sm font-semibold text-[#14213D]">No public posts or listings yet</p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Approved listings and public community posts by {data.profile.fullName} will appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Social Posts */}
+                  {(tab === 'all' || tab === 'posts') && data.posts.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-[#1877F2]" />
+                        Public Social Posts
+                      </h4>
+                      {data.posts.map((post) => (
+                        <div
+                          key={post.id}
+                          className="p-4 rounded-xl border border-[#E5EAF1] bg-white space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                            <span className="font-semibold text-[#1877F2]">
+                              {post.categoryLabel} · {post.location}
+                            </span>
+                            <span>
+                              {formatTimeAgo(post.createdAt)}
+                              {post.editedAt ? ` · Edited ${formatTimeAgo(post.editedAt)}` : ''}
+                            </span>
+                          </div>
+                          {post.content && (
+                            <p className="text-sm text-[#14213D] whitespace-pre-line leading-relaxed">
+                              {post.content}
+                            </p>
+                          )}
+                          {post.images?.[0] && (
+                            <img
+                              src={post.images[0]}
+                              alt="Social post"
+                              className="w-full max-h-60 object-cover rounded-lg border border-[#E5EAF1]"
+                            />
+                          )}
+                          <div className="flex items-center gap-4 text-xs text-[#64748B] pt-1">
+                            <span className="tabular-nums">{post.likesCount} likes</span>
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              {post.commentsCount} comments
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Jobs */}
+                  {(tab === 'all' || tab === 'jobs') && data.jobs.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1.5">
+                        <Briefcase className="w-3.5 h-3.5 text-[#1877F2]" />
+                        Public Jobs
+                      </h4>
+                      {data.jobs.map((job) => (
+                        <button
+                          key={job.id}
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenListing({ type: 'job', item: job });
+                          }}
+                          className="w-full text-left p-4 rounded-xl border border-[#E5EAF1] hover:border-[#1877F2] bg-white transition-colors space-y-1"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <p className="text-sm font-bold text-[#14213D]">{job.title}</p>
+                            {job.salary && (
+                              <span className="text-xs font-bold text-[#1455B8] tabular-nums whitespace-nowrap">
+                                {job.salary}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#64748B]">
+                            {job.employer} · {job.employmentType} · {job.location}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Houses */}
+                  {(tab === 'all' || tab === 'houses') && data.houses.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1.5">
+                        <Home className="w-3.5 h-3.5 text-[#1877F2]" />
+                        Public Houses &amp; Rentals
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {data.houses.map((house) => (
+                          <button
+                            key={house.id}
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenListing({ type: 'house', item: house });
+                            }}
+                            className="text-left rounded-xl border border-[#E5EAF1] hover:border-[#1877F2] overflow-hidden bg-white transition-colors"
+                          >
+                            <ListingImage
+                              src={house.photos[0]}
+                              alt={house.title}
+                              variant="house"
+                            />
+                            <div className="p-3 space-y-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <p className="text-sm font-bold text-[#14213D] truncate">
+                                  {house.title}
+                                </p>
+                                <span className="text-xs font-extrabold text-[#1877F2] tabular-nums whitespace-nowrap">
+                                  ${house.price.toLocaleString()}/mo
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#64748B] truncate">
+                                {house.suburb}, {house.city} · {house.propertyType}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Marketplace */}
+                  {(tab === 'all' || tab === 'market') && data.marketItems.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1.5">
+                        <ShoppingBag className="w-3.5 h-3.5 text-[#1877F2]" />
+                        Public Marketplace Items
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {data.marketItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenListing({ type: 'market', item });
+                            }}
+                            className="text-left rounded-xl border border-[#E5EAF1] hover:border-[#1877F2] overflow-hidden bg-white transition-colors"
+                          >
+                            <ListingImage
+                              src={item.photos[0]}
+                              alt={item.title}
+                              variant="market"
+                            />
+                            <div className="p-3 space-y-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <p className="text-sm font-bold text-[#14213D] truncate">
+                                  {item.title}
+                                </p>
+                                <span className="text-xs font-extrabold text-[#1877F2] tabular-nums whitespace-nowrap">
+                                  {item.currency === 'ZiG'
+                                    ? `ZiG ${item.price.toLocaleString()}`
+                                    : `$${item.price.toLocaleString()}`}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#64748B] truncate">
+                                {item.category} · {item.location}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,13 +1,32 @@
 import crypto from 'node:crypto';
 
-const RAW_SECRET = process.env.ADMIN_TOKEN_SECRET || process.env.SESSION_SECRET;
+const RAW_SECRET = (
+  process.env.AUTH_TOKEN_SECRET ||
+  process.env.ADMIN_TOKEN_SECRET ||
+  process.env.SESSION_SECRET ||
+  ''
+).trim();
+
+if (process.env.NODE_ENV === 'production' && RAW_SECRET.length < 16) {
+  throw new Error(
+    'AUTH_TOKEN_SECRET (minimum 16 characters) is required when running in production.'
+  );
+}
+
 const SESSION_SECRET =
-  RAW_SECRET && RAW_SECRET.length >= 16
-    ? RAW_SECRET
-    : crypto.randomBytes(32).toString('hex');
+  RAW_SECRET.length >= 16 ? RAW_SECRET : crypto.randomBytes(32).toString('hex');
 
 const ADMIN_TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const USER_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+export function generateResetToken(): { rawToken: string; tokenHash: string } {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  return { rawToken, tokenHash: hashResetToken(rawToken) };
+}
+
+export function hashResetToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -46,6 +65,7 @@ export interface UserTokenPayload {
   userId: number;
   uid: string;
   email: string;
+  tokenVersion?: number;
 }
 
 export function signUserToken(payloadData: UserTokenPayload): string {
@@ -55,6 +75,7 @@ export function signUserToken(payloadData: UserTokenPayload): string {
       userId: payloadData.userId,
       uid: payloadData.uid,
       email: payloadData.email,
+      tokenVersion: payloadData.tokenVersion ?? 1,
       exp: Date.now() + USER_TOKEN_TTL_MS,
     })
   ).toString('base64url');
@@ -87,6 +108,7 @@ export function verifyUserToken(token: string): UserTokenPayload | null {
       userId?: unknown;
       uid?: unknown;
       email?: unknown;
+      tokenVersion?: unknown;
       exp?: unknown;
     };
     if (
@@ -105,6 +127,7 @@ export function verifyUserToken(token: string): UserTokenPayload | null {
       userId: decoded.userId,
       uid: decoded.uid,
       email: decoded.email,
+      tokenVersion: typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 1,
     };
   } catch {
     return null;

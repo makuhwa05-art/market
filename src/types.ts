@@ -1,4 +1,58 @@
-export type TabType = 'jobs' | 'market' | 'houses' | 'singles';
+export type TabType = 'social' | 'singles' | 'jobs' | 'houses' | 'market';
+export type SocialItemType = 'social' | 'house' | 'single' | 'job' | 'market';
+export type SocialCategoryFilter = 'all' | 'general' | 'houses' | 'singles' | 'jobs' | 'market';
+
+export interface SocialFeedItem {
+  id: string;
+  itemType: SocialItemType;
+  targetId: number;
+  authorId: number;
+  authorName: string;
+  authorAvatar: string | null;
+  authorVerified: boolean;
+  location: string;
+  categoryLabel: string;
+  title: string;
+  content: string;
+  images: string[];
+  createdAt: string;
+  editedAt?: string | null;
+  isSponsored: boolean;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  likedByMe: boolean;
+  savedByMe?: boolean;
+  meta: {
+    price?: number;
+    currency?: string;
+    propertyType?: string;
+    bedrooms?: number;
+    employer?: string;
+    salary?: string;
+    employmentType?: string;
+    age?: number;
+    gender?: string;
+    intention?: string;
+    childrenCount?: number | null;
+    suburb?: string;
+    city?: string;
+    lifecycleStatus?: string;
+  };
+  rawItem?: JobListing | MarketListing | HouseListing;
+}
+
+export interface SocialComment {
+  id: number;
+  targetType: SocialItemType;
+  targetId: number;
+  userId: number;
+  authorName: string;
+  authorAvatar: string | null;
+  authorVerified?: boolean;
+  content: string;
+  createdAt: string;
+}
 
 export const ZIMBABWE_LOCATIONS = [
   'Harare',
@@ -112,6 +166,7 @@ export interface UserProfile {
   phone: string;
   whatsapp: string;
   city: string;
+  bio?: string | null;
   avatar: string | null;
   datingOptIn?: 'unset' | 'yes' | 'no';
   verificationStatus: VerificationStatus;
@@ -132,6 +187,77 @@ export interface WalletTransaction {
   balanceAfterUsd: number;
   reference: string;
   note: string;
+  createdAt: string;
+}
+
+export type WalletTopupMethod = 'paynow' | 'paypal' | 'ecocash' | 'innbucks' | 'bank_transfer';
+
+export interface WalletTopupItem {
+  id: number;
+  userId: number;
+  amountUsd: number;
+  paymentMethod: WalletTopupMethod | string;
+  gateway: 'paynow' | 'paypal' | 'manual' | string;
+  reference: string;
+  merchantReference: string;
+  proofImageUrl: string | null;
+  note: string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'failed';
+  paymentTransactionId: number | null;
+  reviewedByAdminId: number | null;
+  reviewedByAdminName: string | null;
+  adminNote: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  userName?: string;
+  userEmail?: string;
+  userPhone?: string;
+  currentWalletUsd?: number;
+}
+
+export interface SavedListingItem {
+  id: number;
+  targetType: 'job' | 'house' | 'market' | 'social';
+  targetId: number;
+  savedAt: string;
+  title: string;
+  subtitle: string;
+  priceLabel: string;
+  imageUrl: string | null;
+  item: JobListing | HouseListing | MarketListing | SocialFeedItem;
+}
+
+export interface PublicUserProfileData {
+  profile: {
+    id: number;
+    fullName: string;
+    city: string;
+    bio: string | null;
+    avatar: string | null;
+    isVerified: boolean;
+    verificationStatus: VerificationStatus;
+    createdAt: string;
+  };
+  posts: SocialFeedItem[];
+  jobs: JobListing[];
+  houses: HouseListing[];
+  marketItems: MarketListing[];
+}
+
+export interface NotificationDeliveryLogItem {
+  id: number;
+  notificationId: number | null;
+  userId: number;
+  userName?: string;
+  userEmail?: string;
+  title?: string | null;
+  channel: 'in_app' | 'email' | 'whatsapp' | string;
+  recipient: string;
+  status: 'delivered' | 'skipped_not_configured' | 'skipped' | 'failed' | string;
+  provider: string;
+  detail: string;
+  providerResponse?: string | null;
   createdAt: string;
 }
 
@@ -354,7 +480,7 @@ export interface PaymentTransaction {
   userName?: string;
   userEmail?: string;
   userPhone?: string;
-  featureType: 'dating_package' | 'sponsored_job' | 'sponsored_market' | 'sponsored_house';
+  featureType: 'dating_package' | 'sponsored_job' | 'sponsored_market' | 'sponsored_house' | 'wallet_topup';
   targetId: number;
   targetTitle: string;
   planOrPackageId: number | null;
@@ -377,6 +503,8 @@ export interface PaymentTransaction {
 
 export interface PlatformMeta {
   siteName?: string;
+  siteTagline?: string;
+  siteDescription?: string;
   siteLogo?: string | null;
   siteFavicon?: string | null;
   categories: {

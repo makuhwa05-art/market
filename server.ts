@@ -16,10 +16,14 @@ import {
   houses,
   jobs,
   marketItems,
+  notificationDeliveryLogs,
   notifications,
+  passwordResetTokens,
   paymentTransactions,
   platformSettings,
   reports,
+  socialComments,
+  socialPosts,
   sponsorshipPayments,
   sponsorshipPlans,
   users,
@@ -27,7 +31,9 @@ import {
 } from './src/db/schema.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
+  generateResetToken,
   hashPassword,
+  hashResetToken,
   signAdminToken,
   signUserToken,
   verifyAdminToken,
@@ -35,7 +41,8 @@ import {
   verifyUserToken,
 } from './server/auth.ts';
 import { registerDatingAndPaymentRoutes } from './server/datingAndPaymentsRoutes.ts';
-import { getGatewayCapabilities } from './server/payments.ts';
+import { registerSocialRoutes } from './server/socialRoutes.ts';
+import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
 import {
   isValidZimbabwePhone,
   normalizeZimbabwePhone,
@@ -46,6 +53,7 @@ import {
 import {
   ALL_PERMISSIONS,
   DEFAULT_EXPIRY_DAYS,
+  dispatchExternalEmail,
   ensureSeeded,
   expireStaleDatingSubscriptions,
   expireStaleSponsorships,
@@ -58,6 +66,13 @@ import {
   upsertUserFromFirebase,
   type AdminPermission,
 } from './server/repository.ts';
+import {
+  checkLoginLockout,
+  clearFailedLoginAttempts,
+  createRateLimiter,
+  getClientIp,
+  recordFailedLoginAttempt,
+} from './server/security.ts';
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = typeof admins.$inferSelect;
@@ -92,7 +107,7 @@ function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T): O
   return safeUser;
 }
 
-async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null> {
+async function resolveUserInternal(req: express.Request): Promise<DbUser | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
@@ -106,7 +121,11 @@ async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null>
       .from(users)
       .where(eq(users.id, verifiedUser.userId))
       .limit(1);
-    return userRow ?? null;
+    if (!userRow) return null;
+    if (verifiedUser.tokenVersion !== undefined && userRow.tokenVersion !== verifiedUser.tokenVersion) {
+      return null;
+    }
+    return userRow;
   }
 
   // 2. Fallback to Firebase Auth ID token (Continue with Google)
@@ -125,6 +144,15 @@ async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null>
   }
 }
 
+async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null> {
+  const userRow = await resolveUserInternal(req);
+  if (!userRow) return null;
+  if (userRow.accountStatus === 'suspended' || userRow.verificationStatus === 'suspended') {
+    return null;
+  }
+  return userRow;
+}
+
 async function requireUserAuth(
   req: AuthedUserRequest,
   res: express.Response,
@@ -132,7 +160,7 @@ async function requireUserAuth(
 ) {
   try {
     await ensureSeeded();
-    const userRow = await resolveFirebaseUser(req);
+    const userRow = await resolveUserInternal(req);
     if (!userRow) {
       res.status(401).json({ error: 'Please sign in to continue.' });
       return;
@@ -209,7 +237,37 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '6mb' }));
+
+  const authRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 30,
+    keyPrefix: 'auth',
+    message: 'Too many authentication attempts. Please wait a few minutes and try again.',
+  });
+
+  const recoveryRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 10,
+    keyPrefix: 'recovery',
+    message: 'Too many password recovery attempts. Please wait before trying again.',
+  });
+
+  const apiWriteRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 80,
+    keyPrefix: 'api-write',
+    message: 'You are sending requests too quickly. Please slow down briefly.',
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      apiWriteRateLimiter(req, res, next);
+      return;
+    }
+    next();
+  });
 
   // ============================================================================
   // Public Metadata & Feed Routes
@@ -249,13 +307,15 @@ async function startServer() {
         ),
         getSettingValue('dating_enabled', 'true'),
         getSettingValue('dating_allow_hiv_disclosure', 'true'),
-        getSettingValue('site_name', 'DATING WITH BOUNCER'),
+        getSettingValue('site_name', 'BLUEYAD'),
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
       ]);
 
       res.json({
-        siteName: siteName || 'DATING WITH BOUNCER',
+        siteName: siteName || 'BLUEYAD',
+        siteTagline: 'CONNECT. DISCOVER. GROW.',
+        siteDescription: 'Your world. Your people. Your opportunities.',
         siteLogo: siteLogo || null,
         siteFavicon: siteFavicon || null,
         categories: {
@@ -335,7 +395,7 @@ async function startServer() {
       const reason = cleanText(req.body?.reason, 100);
       const details = cleanText(req.body?.details, 500) || null;
 
-      if (!['job', 'market', 'house', 'dating'].includes(listingType) || !Number.isInteger(listingId) || !reason) {
+      if (!['job', 'market', 'house', 'dating', 'social'].includes(listingType) || !Number.isInteger(listingId) || !reason) {
         res.status(400).json({ error: 'Please select a reason for this report.' });
         return;
       }
@@ -354,6 +414,13 @@ async function startServer() {
       } else if (listingType === 'house') {
         const [row] = await db.select({ title: houses.title }).from(houses).where(eq(houses.id, listingId)).limit(1);
         listingTitle = row?.title ?? '';
+      } else if (listingType === 'social') {
+        const [row] = await db
+          .select({ authorName: socialPosts.authorName, content: socialPosts.content })
+          .from(socialPosts)
+          .where(eq(socialPosts.id, listingId))
+          .limit(1);
+        listingTitle = row ? `Social by ${row.authorName}: ${row.content.slice(0, 45)}` : '';
       } else {
         const [row] = await db
           .select({ name: datingProfiles.displayName })
@@ -403,10 +470,13 @@ async function startServer() {
   // ============================================================================
   // User Sign Up, Sign In & Profile Onboarding
   // ============================================================================
-  app.post('/api/auth/register', async (req, res) => {
+  app.post('/api/auth/register', authRateLimiter, async (req, res) => {
     try {
       await ensureSeeded();
-      const fullName = cleanText(req.body?.fullName, 80);
+      const firstName = cleanText(req.body?.firstName, 40);
+      const surname = cleanText(req.body?.surname, 40);
+      const combinedName = [firstName, surname].filter(Boolean).join(' ').trim();
+      const fullName = cleanText(req.body?.fullName, 80) || combinedName;
       const email = cleanText(req.body?.email, 120).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const rawPhone = cleanText(req.body?.phone, 30);
@@ -416,7 +486,7 @@ async function startServer() {
       const datingOptIn = ['yes', 'no', 'unset'].includes(rawDatingOptIn) ? rawDatingOptIn : 'unset';
 
       if (fullName.length < 2) {
-        res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+        res.status(400).json({ error: 'Please enter your name and surname.' });
         return;
       }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -469,6 +539,7 @@ async function startServer() {
         userId: created.id,
         uid: created.uid,
         email: created.email,
+        tokenVersion: created.tokenVersion,
       });
 
       await logAudit({
@@ -493,7 +564,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
     try {
       await ensureSeeded();
       const identifier = cleanText(req.body?.identifier ?? req.body?.email, 120);
@@ -501,6 +572,15 @@ async function startServer() {
 
       if (!identifier || !password) {
         res.status(400).json({ error: 'Email or phone number and password are required.' });
+        return;
+      }
+
+      const lockKey = `${getClientIp(req)}:${identifier.toLowerCase()}`;
+      const lockCheck = checkLoginLockout(lockKey);
+      if (lockCheck.locked) {
+        res.status(429).json({
+          error: `Too many failed sign-in attempts. Please wait ${Math.ceil(lockCheck.retryAfterSec / 60)} minute(s) or use Forgot Password.`,
+        });
         return;
       }
 
@@ -523,6 +603,7 @@ async function startServer() {
       }
 
       if (!userRow || !userRow.passwordHash || !verifyPassword(password, userRow.passwordHash)) {
+        recordFailedLoginAttempt(lockKey);
         res.status(401).json({
           error:
             'Invalid email, phone number, or password. If you created your account with Google, tap Continue with Google.',
@@ -534,6 +615,8 @@ async function startServer() {
         res.status(403).json({ error: 'Your account has been suspended by an administrator.' });
         return;
       }
+
+      clearFailedLoginAttempts(lockKey);
 
       const [userNotifs, userWalletTxs] = await Promise.all([
         db
@@ -554,6 +637,7 @@ async function startServer() {
         userId: userRow.id,
         uid: userRow.uid,
         email: userRow.email,
+        tokenVersion: userRow.tokenVersion,
       });
 
       res.json({
@@ -566,6 +650,190 @@ async function startServer() {
     } catch (err) {
       console.error('Login error:', err);
       res.status(500).json({ error: 'Failed to sign in.' });
+    }
+  });
+
+  // Forgot Password & Account Recovery (never discloses whether an email exists)
+  app.post('/api/auth/forgot-password', recoveryRateLimiter, async (req, res) => {
+    const genericMessage =
+      'If an account matching that email address exists, password recovery instructions have been issued.';
+    try {
+      await ensureSeeded();
+      const email = cleanText(req.body?.email, 120).toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      const [userRow] = await db
+        .select()
+        .from(users)
+        .where(eq(sql`LOWER(${users.email})`, email))
+        .limit(1);
+
+      if (!userRow || userRow.accountStatus === 'suspended') {
+        res.json({ ok: true, message: genericMessage });
+        return;
+      }
+
+      const { rawToken, tokenHash } = generateResetToken();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 30); // 30 minutes
+
+      await db.transaction(async (tx) => {
+        // Invalidate any prior unused reset tokens for this user
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: now })
+          .where(and(eq(passwordResetTokens.userId, userRow.id), sql`${passwordResetTokens.usedAt} IS NULL`));
+
+        await tx.insert(passwordResetTokens).values({
+          userId: userRow.id,
+          email: userRow.email,
+          tokenHash,
+          expiresAt,
+        });
+      });
+
+      const baseUrl = resolveBaseUrlFromRequest(
+        req.headers.origin as string | undefined,
+        req.headers.host,
+        req.protocol
+      );
+
+      const emailResult = await dispatchExternalEmail({
+        to: userRow.email,
+        subject: 'BLUEYAD Password Recovery',
+        text: `Hi ${userRow.fullName},\n\nUse this one-time password recovery code on BLUEYAD (valid for 30 minutes):\n\n${rawToken}\n\nOr open: ${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}\n\nIf you did not request this, you can safely ignore this message.`,
+      });
+
+      await db.insert(notificationDeliveryLogs).values({
+        notificationId: null,
+        userId: userRow.id,
+        channel: 'email',
+        recipient: userRow.email,
+        status: emailResult.status,
+        provider: emailResult.provider,
+        detail: `Password recovery: ${emailResult.detail}`,
+      });
+
+      await logAudit({
+        actorType: 'user',
+        actorId: String(userRow.id),
+        actorName: userRow.fullName,
+        action: 'password_recovery_requested',
+        targetType: 'user',
+        targetId: String(userRow.id),
+        summary: `Password recovery requested for ${userRow.email} (email channel: ${emailResult.status})`,
+      });
+
+      res.json({
+        ok: true,
+        message: genericMessage,
+        emailConfigured: emailResult.status === 'delivered',
+      });
+    } catch (err) {
+      console.error('Forgot password error:', err);
+      res.status(500).json({ error: 'Unable to process recovery request right now.' });
+    }
+  });
+
+  app.post('/api/auth/reset-password', recoveryRateLimiter, async (req, res) => {
+    try {
+      await ensureSeeded();
+      const rawToken = cleanText(req.body?.token, 200);
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (!rawToken || rawToken.length < 16) {
+        res.status(400).json({ error: 'Enter a valid password recovery token.' });
+        return;
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+        return;
+      }
+
+      const tokenHash = hashResetToken(rawToken);
+      const now = new Date();
+
+      const resetOutcome = await db.transaction(async (tx) => {
+        const [tokenRow] = await tx
+          .select()
+          .from(passwordResetTokens)
+          .where(eq(passwordResetTokens.tokenHash, tokenHash))
+          .limit(1);
+
+        if (!tokenRow || tokenRow.usedAt !== null || tokenRow.expiresAt <= now) {
+          return { valid: false as const };
+        }
+
+        const [targetUser] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.id, tokenRow.userId))
+          .limit(1);
+
+        if (!targetUser || targetUser.accountStatus === 'suspended') {
+          return { valid: false as const };
+        }
+
+        // Mark token used atomically (prevents reuse under concurrent calls)
+        const [consumed] = await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: now })
+          .where(and(eq(passwordResetTokens.id, tokenRow.id), sql`${passwordResetTokens.usedAt} IS NULL`))
+          .returning();
+
+        if (!consumed) {
+          return { valid: false as const };
+        }
+
+        const passwordHash = hashPassword(newPassword);
+        const [updatedUser] = await tx
+          .update(users)
+          .set({
+            passwordHash,
+            tokenVersion: sql`${users.tokenVersion} + 1`,
+            updatedAt: now,
+          })
+          .where(eq(users.id, targetUser.id))
+          .returning();
+
+        return { valid: true as const, user: updatedUser };
+      });
+
+      if (!resetOutcome.valid || !resetOutcome.user) {
+        res.status(400).json({
+          error: 'This recovery token is invalid, expired, or has already been used. Please request a new one.',
+        });
+        return;
+      }
+
+      await notifyUser({
+        userId: resetOutcome.user.id,
+        title: 'Password Updated',
+        message:
+          'Your BLUEYAD password was reset and previous active sessions were signed out for your security.',
+        category: 'account',
+      });
+
+      await logAudit({
+        actorType: 'user',
+        actorId: String(resetOutcome.user.id),
+        actorName: resetOutcome.user.fullName,
+        action: 'password_reset_completed',
+        targetType: 'user',
+        targetId: String(resetOutcome.user.id),
+        summary: `${resetOutcome.user.fullName} completed password recovery and rotated active sessions`,
+      });
+
+      res.json({
+        ok: true,
+        message: 'Your password has been updated. All previous sessions have been signed out—please sign in with your new password.',
+      });
+    } catch (err) {
+      console.error('Reset password error:', err);
+      res.status(500).json({ error: 'Could not reset password right now.' });
     }
   });
 
@@ -608,8 +876,21 @@ async function startServer() {
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
       const city = cleanText(req.body?.city, 60);
+      const rawBio = req.body?.bio;
+      const bio =
+        rawBio !== undefined ? (cleanText(rawBio, 400) || null) : user.bio ?? null;
       const avatarInput = req.body?.avatar;
-      const avatar = avatarInput === null ? null : sanitizeImageValue(avatarInput) ?? user.avatar;
+      let avatar = user.avatar;
+      if (avatarInput === null || avatarInput === '') {
+        avatar = null;
+      } else if (avatarInput !== undefined) {
+        const validated = sanitizeImageValue(avatarInput);
+        if (!validated) {
+          res.status(400).json({ error: 'Invalid or oversized profile image. Use a compressed JPG, PNG, or WebP.' });
+          return;
+        }
+        avatar = validated;
+      }
 
       if (fullName.length < 2) {
         res.status(400).json({ error: 'Full name is required.' });
@@ -638,6 +919,7 @@ async function startServer() {
           phone,
           whatsapp,
           city,
+          bio,
           avatar,
           datingOptIn,
           updatedAt: new Date(),
@@ -649,6 +931,14 @@ async function startServer() {
         db.update(jobs).set({ authorName: fullName }).where(eq(jobs.userId, user.id)),
         db.update(marketItems).set({ authorName: fullName }).where(eq(marketItems.userId, user.id)),
         db.update(houses).set({ authorName: fullName }).where(eq(houses.userId, user.id)),
+        db
+          .update(socialPosts)
+          .set({ authorName: fullName, authorAvatar: avatar })
+          .where(eq(socialPosts.userId, user.id)),
+        db
+          .update(socialComments)
+          .set({ authorName: fullName, authorAvatar: avatar })
+          .where(eq(socialComments.userId, user.id)),
       ]);
 
       await logAudit({
@@ -913,6 +1203,34 @@ async function startServer() {
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete job listing.' });
+    }
+  });
+
+  app.post('/api/jobs/:id/apply-notify', requireUserAuth, apiWriteRateLimiter, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid job ID.' });
+        return;
+      }
+      const [job] = await db.select().from(jobs).where(eq(jobs.id, id)).limit(1);
+      if (!job) {
+        res.status(404).json({ error: 'Job listing not found.' });
+        return;
+      }
+      if (job.userId && job.userId !== user.id) {
+        await notifyUser({
+          userId: job.userId,
+          title: 'New Job Application Interest',
+          message: `${user.fullName} clicked Apply on your job "${job.title}".`,
+          category: 'social',
+          sendExternal: false,
+        });
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to record job application.' });
     }
   });
 
@@ -1619,7 +1937,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/login', async (req, res) => {
+  app.post('/api/admin/login', authRateLimiter, async (req, res) => {
     try {
       await ensureSeeded();
       const rawIdentifier = cleanText(req.body?.identifier ?? req.body?.username, 120).toLowerCase();
@@ -1951,7 +2269,7 @@ async function startServer() {
     try {
       const admin = req.currentAdmin!;
       const fullName = cleanText(req.body?.fullName, 80);
-      const email = cleanText(req.body?.email, 120) || `manual-${Date.now()}@datingwithbouncer.co.zw`;
+      const email = cleanText(req.body?.email, 120) || `manual-${Date.now()}@blueyad.co.zw`;
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
       const city = cleanText(req.body?.city, 60) || 'Harare';
@@ -2083,11 +2401,19 @@ async function startServer() {
         .where(eq(users.id, id))
         .returning();
 
-      if (fullName !== existing.fullName) {
+      if (fullName !== existing.fullName || nextAvatar !== existing.avatar) {
         await Promise.all([
           db.update(jobs).set({ authorName: fullName }).where(eq(jobs.userId, id)),
           db.update(marketItems).set({ authorName: fullName }).where(eq(marketItems.userId, id)),
           db.update(houses).set({ authorName: fullName }).where(eq(houses.userId, id)),
+          db
+            .update(socialPosts)
+            .set({ authorName: fullName, authorAvatar: nextAvatar })
+            .where(eq(socialPosts.userId, id)),
+          db
+            .update(socialComments)
+            .set({ authorName: fullName, authorAvatar: nextAvatar })
+            .where(eq(socialComments.userId, id)),
         ]);
       }
 
@@ -2194,7 +2520,7 @@ async function startServer() {
         title: type === 'credit' ? 'Wallet Credited' : 'Wallet Adjusted',
         message:
           type === 'credit'
-            ? `$${amount.toFixed(2)} USD was added to your DATING WITH BOUNCER wallet (${note}). Available balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)} USD.`
+            ? `$${amount.toFixed(2)} USD was added to your BLUEYAD wallet (${note}). Available balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)} USD.`
             : `$${amount.toFixed(2)} USD was debited from your wallet (${note}). Remaining balance: $${txRes.updatedUser.walletBalanceUsd.toFixed(2)} USD.`,
         category: 'payment',
       });
@@ -2246,6 +2572,7 @@ async function startServer() {
         .set({
           accountStatus,
           verificationStatus: nextVerificationStatus,
+          ...(accountStatus === 'suspended' ? { tokenVersion: sql`${users.tokenVersion} + 1` } : {}),
           updatedAt: new Date(),
         })
         .where(eq(users.id, id))
@@ -2299,6 +2626,9 @@ async function startServer() {
           verificationStatus,
           verificationNote,
           accountStatus: verificationStatus === 'suspended' ? 'suspended' : 'active',
+          ...(verificationStatus === 'suspended'
+            ? { tokenVersion: sql`${users.tokenVersion} + 1` }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(users.id, id))
@@ -2616,7 +2946,7 @@ async function startServer() {
         return;
       }
 
-      let updatedRow: { id: number } | undefined;
+      let updatedRow: { id: number; userId: number | null; title: string } | undefined;
       if (type === 'job') {
         [updatedRow] = await db
           .update(jobs)
@@ -2628,7 +2958,7 @@ async function startServer() {
             updatedAt: new Date(),
           })
           .where(eq(jobs.id, id))
-          .returning({ id: jobs.id });
+          .returning({ id: jobs.id, userId: jobs.userId, title: jobs.title });
       } else if (type === 'market') {
         [updatedRow] = await db
           .update(marketItems)
@@ -2640,7 +2970,7 @@ async function startServer() {
             updatedAt: new Date(),
           })
           .where(eq(marketItems.id, id))
-          .returning({ id: marketItems.id });
+          .returning({ id: marketItems.id, userId: marketItems.userId, title: marketItems.title });
       } else if (type === 'house') {
         [updatedRow] = await db
           .update(houses)
@@ -2652,7 +2982,7 @@ async function startServer() {
             updatedAt: new Date(),
           })
           .where(eq(houses.id, id))
-          .returning({ id: houses.id });
+          .returning({ id: houses.id, userId: houses.userId, title: houses.title });
       } else {
         res.status(400).json({ error: 'Invalid listing type.' });
         return;
@@ -2661,6 +2991,16 @@ async function startServer() {
       if (!updatedRow) {
         res.status(404).json({ error: 'Listing not found.' });
         return;
+      }
+
+      if (updatedRow.userId) {
+        await notifyUser({
+          userId: updatedRow.userId,
+          title: 'Listing Updated',
+          message: `An administrator updated your ${type} listing "${updatedRow.title}"${lifecycleStatus ? ` (Status: ${lifecycleStatus})` : ''}.`,
+          category: 'approval',
+          sendExternal: false,
+        });
       }
 
       await logAudit({
@@ -3367,13 +3707,131 @@ async function startServer() {
     }
   });
 
+  // Notification Delivery Status Logs (In-App, Email, WhatsApp)
+  app.get('/api/admin/notification-logs', requireAdminPerm('view_logs'), async (req, res) => {
+    try {
+      const channel = cleanText(req.query.channel, 20);
+      const rows = await db
+        .select({
+          log: notificationDeliveryLogs,
+          userName: users.fullName,
+          userEmail: users.email,
+          notificationTitle: notifications.title,
+        })
+        .from(notificationDeliveryLogs)
+        .leftJoin(users, eq(notificationDeliveryLogs.userId, users.id))
+        .leftJoin(notifications, eq(notificationDeliveryLogs.notificationId, notifications.id))
+        .where(channel && channel !== 'all' ? eq(notificationDeliveryLogs.channel, channel) : undefined)
+        .orderBy(desc(notificationDeliveryLogs.createdAt))
+        .limit(150);
+
+      res.json({
+        logs: rows.map((r) => ({
+          ...r.log,
+          userName: r.userName ?? 'Member',
+          userEmail: r.userEmail ?? r.log.recipient,
+          title: r.notificationTitle ?? null,
+        })),
+        integrations: {
+          emailConfigured: Boolean(
+            (process.env.RESEND_API_KEY ?? '').trim() && (process.env.EMAIL_FROM ?? '').trim()
+          ),
+          whatsappConfigured: Boolean(
+            (process.env.WHATSAPP_CLOUD_TOKEN ?? '').trim() &&
+              (process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim()
+          ),
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load notification delivery logs.' });
+    }
+  });
+
+  // Admin Account Recovery Support (Generate one-time recovery token for verified helpdesk request)
+  app.get('/api/admin/recovery', requireAdminPerm('manage_users'), async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: passwordResetTokens.id,
+          userId: passwordResetTokens.userId,
+          email: passwordResetTokens.email,
+          expiresAt: passwordResetTokens.expiresAt,
+          usedAt: passwordResetTokens.usedAt,
+          createdByAdminId: passwordResetTokens.createdByAdminId,
+          createdAt: passwordResetTokens.createdAt,
+          userName: users.fullName,
+        })
+        .from(passwordResetTokens)
+        .leftJoin(users, eq(passwordResetTokens.userId, users.id))
+        .orderBy(desc(passwordResetTokens.createdAt))
+        .limit(80);
+      res.json({ requests: rows });
+    } catch {
+      res.status(500).json({ error: 'Failed to load recovery requests.' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/recovery-token', requireAdminPerm('manage_users'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid user ID.' });
+        return;
+      }
+
+      const [targetUser] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!targetUser) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      const { rawToken, tokenHash } = generateResetToken();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 60); // 1 hour
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: now })
+          .where(and(eq(passwordResetTokens.userId, targetUser.id), sql`${passwordResetTokens.usedAt} IS NULL`));
+
+        await tx.insert(passwordResetTokens).values({
+          userId: targetUser.id,
+          email: targetUser.email,
+          tokenHash,
+          expiresAt,
+          createdByAdminId: admin.id,
+        });
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'admin_recovery_token_issued',
+        targetType: 'user',
+        targetId: String(targetUser.id),
+        summary: `${admin.fullName} issued a one-time recovery token for ${targetUser.fullName} (${targetUser.email})`,
+      });
+
+      res.json({
+        recoveryToken: rawToken,
+        expiresAt: expiresAt.toISOString(),
+        email: targetUser.email,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to generate recovery token.' });
+    }
+  });
+
   // Settings & Data Export Backup
   app.get('/api/admin/settings', requireAdminPerm('manage_settings'), async (_req, res) => {
     try {
       const [paymentInstructions, listingExpiryDays, siteName, siteLogo, siteFavicon, adminEmail] = await Promise.all([
         getSettingValue('payment_instructions', ''),
         getSettingValue('listing_expiry_days', '30'),
-        getSettingValue('site_name', 'DATING WITH BOUNCER'),
+        getSettingValue('site_name', 'BLUEYAD'),
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
         getSettingValue('admin_email', 'makuhwa05@gmail.com'),
@@ -3381,7 +3839,7 @@ async function startServer() {
       res.json({
         paymentInstructions,
         listingExpiryDays: Number(listingExpiryDays) || 30,
-        siteName: siteName || 'DATING WITH BOUNCER',
+        siteName: siteName || 'BLUEYAD',
         siteLogo: siteLogo || null,
         siteFavicon: siteFavicon || null,
         adminEmail: adminEmail || 'makuhwa05@gmail.com',
@@ -3396,7 +3854,7 @@ async function startServer() {
       const admin = req.currentAdmin!;
       const paymentInstructions = cleanText(req.body?.paymentInstructions, 500);
       const listingExpiryDays = Math.max(1, Math.min(365, Number(req.body?.listingExpiryDays) || 30));
-      const siteName = cleanText(req.body?.siteName, 60) || 'DATING WITH BOUNCER';
+      const siteName = cleanText(req.body?.siteName, 60) || 'BLUEYAD';
       const adminEmailProvided = req.body?.adminEmail !== undefined;
       const adminEmail = adminEmailProvided ? cleanText(req.body.adminEmail, 120).toLowerCase() : '';
 
@@ -3510,7 +3968,7 @@ async function startServer() {
         summary: `${admin.fullName} exported full PostgreSQL JSON backup snapshot`,
       });
 
-      res.setHeader('Content-Disposition', `attachment; filename="dating_with_bouncer_backup_${Date.now()}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="blueyad_backup_${Date.now()}.json"`);
       res.json({
         exportedAt: new Date().toISOString(),
         users: allUsers.map(toPublicUser),
@@ -3530,7 +3988,13 @@ async function startServer() {
     }
   });
 
-  // Register Dating/Singles & Central Payment System Routes
+  // Register Social Feed, Dating/Singles & Central Payment System Routes
+  registerSocialRoutes(app, {
+    resolveUser: resolveFirebaseUser,
+    requireUserAuth: requireUserAuth as express.RequestHandler,
+    requireAdminPerm: (perm) => requireAdminPerm(perm) as express.RequestHandler,
+  });
+
   registerDatingAndPaymentRoutes(app, {
     requireUserAuth: requireUserAuth as express.RequestHandler,
     requireAdminPerm: (perm) => requireAdminPerm(perm) as express.RequestHandler,
@@ -3551,7 +4015,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DATING WITH BOUNCER server running on http://0.0.0.0:${PORT}`);
+    console.log(`BLUEYAD server running on http://0.0.0.0:${PORT}`);
   });
 }
 

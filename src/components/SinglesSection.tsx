@@ -382,10 +382,10 @@ export function SinglesSection({
 
   if (!datingEnabled) {
     return (
-      <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center space-y-2">
-        <Heart className="w-8 h-8 text-rose-900 mx-auto" />
-        <h2 className="text-lg font-bold text-slate-900">Singles Section Temporarily Closed</h2>
-        <p className="text-sm text-slate-500">
+      <div className="bg-white border border-[#E5EAF1] rounded-2xl p-8 text-center space-y-2">
+        <Heart className="w-8 h-8 text-[#1877F2] mx-auto" />
+        <h2 className="text-lg font-bold text-[#14213D]">Singles Section Temporarily Closed</h2>
+        <p className="text-sm text-[#64748B]">
           An administrator has temporarily paused Singles visibility.
         </p>
       </div>
@@ -396,23 +396,23 @@ export function SinglesSection({
   if (!user) {
     return (
       <div className="space-y-6">
-        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="bg-[#EAF3FF]/70 border border-[#C5DCFD] rounded-2xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2.5 max-w-xl">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-900">
-              <Heart className="w-3.5 h-3.5 fill-rose-900" />
-              Adults 18+ · Respectful Zimbabwe Singles
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#1455B8]">
+              <Heart className="w-3.5 h-3.5 fill-[#1877F2] text-[#1877F2]" />
+              Adults 18+ · BLUEYAD Singles
             </span>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#14213D] tracking-tight">
               Meet Genuine Singles Across Zimbabwe
             </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
+            <p className="text-sm text-[#64748B] leading-relaxed">
               Optional private dating directory. Women connect with men and men connect with women. WhatsApp numbers stay private until you choose a connection with an active pass.
             </p>
           </div>
           <button
             type="button"
             onClick={onRequireAuth}
-            className="min-h-[48px] px-6 rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-sm font-semibold whitespace-nowrap shrink-0"
+            className="min-h-[48px] px-6 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold whitespace-nowrap shrink-0"
           >
             Sign In to Join Singles
           </button>
@@ -422,23 +422,23 @@ export function SinglesSection({
           {datingPackages.map((pkg) => (
             <div
               key={pkg.id}
-              className="bg-white border border-rose-200 rounded-2xl p-5 flex flex-col justify-between gap-4"
+              className="bg-white border border-[#E5EAF1] rounded-2xl p-5 flex flex-col justify-between gap-4"
             >
               <div className="space-y-1.5">
-                <p className="text-xs font-bold uppercase tracking-wider text-rose-900">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#1877F2]">
                   {pkg.isUnlimited ? '30-Day Subscription' : 'Profile Selection Pack'}
                 </p>
-                <h3 className="text-base font-bold text-slate-900">{pkg.name}</h3>
-                <p className="text-sm text-slate-600">{pkg.description}</p>
+                <h3 className="text-base font-bold text-[#14213D]">{pkg.name}</h3>
+                <p className="text-sm text-[#64748B]">{pkg.description}</p>
               </div>
-              <div className="pt-3 border-t border-rose-100 flex items-baseline justify-between">
-                <span className="text-2xl font-extrabold text-rose-900 tabular-nums">
+              <div className="pt-3 border-t border-[#E5EAF1] flex items-baseline justify-between">
+                <span className="text-2xl font-extrabold text-[#1455B8] tabular-nums">
                   ${pkg.priceUsd} USD
                 </span>
                 <button
                   type="button"
                   onClick={onRequireAuth}
-                  className="min-h-[40px] px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 text-xs font-bold"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-bold"
                 >
                   Sign In to Start
                 </button>
@@ -453,22 +453,22 @@ export function SinglesSection({
   // Signed in but opted out or has not completed dating profile yet
   if ((!myProfile && !editingProfile) || optedInChoice === 'no') {
     return (
-      <div className="bg-rose-50/60 border border-rose-200 rounded-2xl p-6 sm:p-8 max-w-2xl mx-auto space-y-5">
+      <div className="bg-white border border-[#E5EAF1] rounded-2xl p-6 sm:p-8 max-w-2xl mx-auto space-y-5">
         <div className="space-y-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-900">
-            <Heart className="w-3.5 h-3.5 fill-rose-900" />
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#1877F2]">
+            <Heart className="w-3.5 h-3.5 fill-[#1877F2]" />
             Optional Singles Section (18+ Only)
           </span>
-          <h2 className="text-xl font-bold text-slate-900">
+          <h2 className="text-xl font-bold text-[#14213D]">
             Would you also like to join the Dating section and meet singles?
           </h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
+          <p className="text-sm text-[#64748B] leading-relaxed">
             Participation is completely optional. Female members view male profiles and male members view female profiles. WhatsApp contacts stay hidden from public visitors.
           </p>
         </div>
 
         {notice && (
-          <p className="text-sm text-rose-900 bg-white border border-rose-200 rounded-xl px-4 py-2.5">
+          <p className="text-sm text-[#1455B8] bg-[#EAF3FF] border border-[#C5DCFD] rounded-xl px-4 py-2.5">
             {notice}
           </p>
         )}
@@ -477,16 +477,16 @@ export function SinglesSection({
           <button
             type="button"
             onClick={() => handleOptInDecision('yes')}
-            className="min-h-[46px] px-6 rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-sm font-semibold"
+            className="min-h-[46px] px-6 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold"
           >
             Yes, Create My 18+ Singles Profile
           </button>
           <button
             type="button"
             onClick={() => handleOptInDecision('no')}
-            className="min-h-[46px] px-5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold"
+            className="min-h-[46px] px-5 rounded-xl bg-white border border-[#E5EAF1] hover:bg-[#F7F9FC] text-slate-700 text-sm font-semibold"
           >
-            No, Just Jobs, Market &amp; Houses
+            No, Keep Social, Jobs &amp; Houses Only
           </button>
         </div>
       </div>
@@ -497,9 +497,9 @@ export function SinglesSection({
     <div className="space-y-5">
       {/* Alerts */}
       {notice && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-rose-950">
+        <div className="bg-[#EAF3FF] border border-[#C5DCFD] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#14213D]">
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice('')} className="text-xs font-bold hover:underline">
+          <button type="button" onClick={() => setNotice('')} className="text-xs font-bold text-[#1455B8] hover:underline">
             Dismiss
           </button>
         </div>
@@ -512,15 +512,15 @@ export function SinglesSection({
 
       {/* WhatsApp Connection Banner immediately after CHOOSE */}
       {lastChosenResult && (
-        <div className="bg-white border-2 border-rose-900 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-white border-2 border-[#1877F2] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <p className="text-xs font-bold uppercase tracking-wider text-rose-900">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#1877F2]">
               Connection Recorded
             </p>
-            <h3 className="text-base font-bold text-slate-900">
+            <h3 className="text-base font-bold text-[#14213D]">
               Say hello to {lastChosenResult.name} on WhatsApp
             </h3>
-            <p className="text-xs text-slate-500 tabular-nums">
+            <p className="text-xs text-[#64748B] tabular-nums">
               WhatsApp unlocked: {lastChosenResult.whatsapp}
             </p>
           </div>
@@ -529,7 +529,7 @@ export function SinglesSection({
               href={lastChosenResult.whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[44px] px-5 rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
+              className="min-h-[44px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
             >
               <MessageCircle className="w-4 h-4" />
               Open WhatsApp Chat
@@ -537,7 +537,7 @@ export function SinglesSection({
             <button
               type="button"
               onClick={() => setLastChosenResult(null)}
-              className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 flex items-center justify-center text-slate-500"
+              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E5EAF1] flex items-center justify-center text-slate-500"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
@@ -550,14 +550,14 @@ export function SinglesSection({
       {(editingProfile || !myProfile) && (
         <form
           onSubmit={handleSaveProfile}
-          className="bg-white border border-rose-200 rounded-2xl p-5 sm:p-6 space-y-4"
+          className="bg-white border border-[#E5EAF1] rounded-2xl p-5 sm:p-6 space-y-4"
         >
-          <div className="flex items-center justify-between border-b border-rose-100 pb-3">
+          <div className="flex items-center justify-between border-b border-[#E5EAF1] pb-3">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-[#14213D]">
                 {myProfile ? 'Edit Your Singles Profile' : 'Create Your 18+ Singles Profile'}
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[#64748B]">
                 Required photo &amp; respectful bio · WhatsApp stays private until chosen
               </p>
             </div>
@@ -565,7 +565,7 @@ export function SinglesSection({
               <button
                 type="button"
                 onClick={() => setEditingProfile(false)}
-                className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600"
+                className="min-h-[38px] px-3 rounded-lg border border-[#E5EAF1] text-xs font-semibold text-slate-600"
               >
                 Cancel
               </button>
@@ -573,7 +573,7 @@ export function SinglesSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
-            <div className="w-20 h-20 rounded-2xl overflow-hidden bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+            <div className="w-20 h-20 rounded-2xl overflow-hidden bg-[#EAF3FF] border border-[#C5DCFD] flex items-center justify-center shrink-0">
               {photo ? (
                 <img
                   src={resolveAssetUrl(photo)}
@@ -581,16 +581,16 @@ export function SinglesSection({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <UserIcon className="w-8 h-8 text-rose-300" />
+                <UserIcon className="w-8 h-8 text-[#1877F2]/60" />
               )}
             </div>
             <div className="space-y-1.5">
-              <label className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-xs font-bold text-rose-900 cursor-pointer">
+              <label className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#EAF3FF] hover:bg-[#d8e8ff] border border-[#C5DCFD] text-xs font-bold text-[#1455B8] cursor-pointer">
                 <Camera className="w-4 h-4" />
                 {photo ? 'Change Profile Photo' : 'Upload Required Photo'}
                 <input type="file" accept="image/*" onChange={handlePhotoUpload} className="sr-only" />
               </label>
-              <p className="text-xs text-slate-500">Compressed automatically for low mobile data.</p>
+              <p className="text-xs text-[#64748B]">Compressed automatically for low mobile data.</p>
             </div>
           </div>
 
@@ -733,7 +733,7 @@ export function SinglesSection({
           </div>
 
           {allowHivDisclosure && (
-            <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200 space-y-2">
+            <div className="p-3.5 rounded-xl bg-[#EAF3FF]/60 border border-[#C5DCFD] space-y-2">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -757,7 +757,7 @@ export function SinglesSection({
                       type="checkbox"
                       checked={shareHivWithSubscribers}
                       onChange={(e) => setShareHivWithSubscribers(e.target.checked)}
-                      className="mt-0.5 rounded border-slate-300 text-rose-900"
+                      className="mt-0.5 rounded border-slate-300 text-[#1877F2]"
                     />
                     <span>
                       Allow <strong>paid dating subscribers</strong> of opposite gender to see my HIV status on my card. (Never shown publicly.)
@@ -788,7 +788,7 @@ export function SinglesSection({
               required
               checked={termsAccepted}
               onChange={(e) => setTermsAccepted(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-rose-900"
+              className="mt-0.5 rounded border-slate-300 text-[#1877F2]"
             />
             <span>
               I confirm that I am <strong>18 years or older</strong>, accept the Singles Safety &amp; Respect Terms, and consent to my profile appearing only to verified opposite-gender members.
@@ -798,7 +798,7 @@ export function SinglesSection({
           <button
             type="submit"
             disabled={savingProfile}
-            className="w-full min-h-[46px] rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-sm font-semibold disabled:opacity-60"
+            className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold disabled:opacity-60"
           >
             {savingProfile ? 'Saving Profile...' : 'Save Dating Profile'}
           </button>
@@ -807,7 +807,7 @@ export function SinglesSection({
 
       {/* Member Status & Active Package Bar */}
       {myProfile && !editingProfile && (
-        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="bg-[#EAF3FF]/70 border border-[#C5DCFD] rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <img
               src={resolveAssetUrl(myProfile.photo)}
@@ -816,13 +816,13 @@ export function SinglesSection({
             />
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900 truncate">
+                <h2 className="text-base font-bold text-[#14213D] truncate">
                   {myProfile.displayName}, {myProfile.age}
                 </h2>
                 <span
                   className={`text-[11px] font-bold uppercase px-2 py-0.5 rounded-md ${
                     myProfile.approvalStatus === 'approved'
-                      ? 'bg-white text-rose-900 border border-rose-200'
+                      ? 'bg-white text-[#1455B8] border border-[#C5DCFD]'
                       : myProfile.approvalStatus === 'rejected'
                         ? 'bg-red-100 text-red-800'
                         : 'bg-amber-100 text-amber-900'
@@ -831,9 +831,9 @@ export function SinglesSection({
                   {myProfile.approvalStatus}
                 </span>
               </div>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-[#64748B]">
                 {myProfile.suburb}, {myProfile.city}, {myProfile.country} · Viewing{' '}
-                <strong>{myProfile.gender === 'male' ? 'Female' : 'Male'}</strong> singles
+                <strong className="text-[#14213D]">{myProfile.gender === 'male' ? 'Female' : 'Male'}</strong> singles
               </p>
               {myProfile.moderationReason && (
                 <p className="text-xs text-red-700">{myProfile.moderationReason}</p>
@@ -843,12 +843,12 @@ export function SinglesSection({
 
           <div className="flex flex-wrap items-center gap-2">
             {activeSubscription ? (
-              <div className="px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-xs">
-                <span className="font-bold text-rose-900 inline-flex items-center gap-1">
-                  <Crown className="w-3.5 h-3.5" />
+              <div className="px-3.5 py-2 rounded-xl bg-white border border-[#C5DCFD] text-xs">
+                <span className="font-bold text-[#1455B8] inline-flex items-center gap-1">
+                  <Crown className="w-3.5 h-3.5 text-[#1877F2]" />
                   {activeSubscription.packageName}
                 </span>
-                <span className="text-slate-600 ml-2 tabular-nums">
+                <span className="text-[#64748B] ml-2 tabular-nums">
                   {activeSubscription.isUnlimited
                     ? `Expires ${formatShortDate(activeSubscription.expiresAt)}`
                     : `${activeSubscription.remainingSelections} choice(s) left`}
@@ -858,7 +858,7 @@ export function SinglesSection({
               <button
                 type="button"
                 onClick={() => setShowPackages((p) => !p)}
-                className="min-h-[40px] px-4 rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <Crown className="w-3.5 h-3.5" />
                 Choose Dating Package
@@ -868,7 +868,7 @@ export function SinglesSection({
             <button
               type="button"
               onClick={() => setShowChosenList((p) => !p)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-100/50 text-xs font-semibold text-rose-900"
+              className="min-h-[40px] px-3.5 rounded-xl bg-white border border-[#C5DCFD] hover:bg-[#EAF3FF] text-xs font-semibold text-[#1455B8]"
             >
               Chosen ({mySelections.length})
             </button>
@@ -876,7 +876,7 @@ export function SinglesSection({
             <button
               type="button"
               onClick={() => setShowPackages((p) => !p)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              className="min-h-[40px] px-3.5 rounded-xl bg-white border border-[#E5EAF1] hover:bg-[#F7F9FC] text-xs font-semibold text-slate-700"
             >
               Packages
             </button>
@@ -884,7 +884,7 @@ export function SinglesSection({
             <button
               type="button"
               onClick={() => setEditingProfile(true)}
-              className="min-h-[40px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
+              className="min-h-[40px] px-3 rounded-xl bg-white border border-[#E5EAF1] hover:bg-[#F7F9FC] text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
             >
               <Pencil className="w-3.5 h-3.5" />
               Edit
@@ -894,7 +894,7 @@ export function SinglesSection({
               type="button"
               onClick={() => handleOptInDecision('no')}
               title="Leave Singles section"
-              className="min-h-[40px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center gap-1"
+              className="min-h-[40px] px-3 rounded-xl bg-white border border-[#E5EAF1] hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center gap-1"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Leave
@@ -905,13 +905,13 @@ export function SinglesSection({
 
       {/* Dating Packages Pricing Section */}
       {myProfile && (!activeSubscription || showPackages) && (
-        <section className="bg-white border border-rose-200 rounded-2xl p-5 space-y-3">
+        <section className="bg-white border border-[#E5EAF1] rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-base font-bold text-[#14213D]">
                 Singles Access Packages (USD)
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[#64748B]">
                 Pay via Paynow Zimbabwe, PayPal, or EcoCash/InnBucks reference to unlock WhatsApp introductions.
               </p>
             </div>
@@ -932,28 +932,28 @@ export function SinglesSection({
                 key={pkg.id}
                 className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
                   pkg.isUnlimited
-                    ? 'border-rose-900 bg-rose-50/40'
-                    : 'border-slate-200 bg-slate-50/50'
+                    ? 'border-[#1877F2] bg-[#EAF3FF]/50'
+                    : 'border-[#E5EAF1] bg-[#F7F9FC]'
                 }`}
               >
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-rose-900">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
                       {pkg.isUnlimited
                         ? '30-Day Subscription'
                         : `${pkg.minSelections}–${pkg.maxSelections} Singles`}
                     </span>
-                    <span className="text-lg font-extrabold text-rose-900 tabular-nums">
+                    <span className="text-lg font-extrabold text-[#1455B8] tabular-nums">
                       ${pkg.priceUsd}
                     </span>
                   </div>
-                  <h4 className="text-sm font-bold text-slate-900">{pkg.name}</h4>
-                  <p className="text-xs text-slate-600">{pkg.description}</p>
+                  <h4 className="text-sm font-bold text-[#14213D]">{pkg.name}</h4>
+                  <p className="text-xs text-[#64748B]">{pkg.description}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCheckoutPkg(pkg)}
-                  className="w-full min-h-[42px] rounded-xl bg-rose-900 hover:bg-rose-950 text-white text-xs font-semibold"
+                  className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
                 >
                   Select ${pkg.priceUsd} Package
                 </button>
@@ -965,9 +965,9 @@ export function SinglesSection({
 
       {/* My Chosen Singles Drawer */}
       {showChosenList && mySelections.length > 0 && (
-        <section className="bg-white border border-rose-200 rounded-2xl p-5 space-y-3">
+        <section className="bg-white border border-[#E5EAF1] rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">Your Selected Singles</h3>
+            <h3 className="text-sm font-bold text-[#14213D]">Your Selected Singles</h3>
             <button
               type="button"
               onClick={() => setShowChosenList(false)}
@@ -978,11 +978,11 @@ export function SinglesSection({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {mySelections.map((sel) => {
-              const msg = `Hi ${sel.displayName}, I saw your profile on DATING WITH BOUNCER Zimbabwe Singles (${myProfile?.displayName || 'Member'}) and would love to connect.`;
+              const msg = `Hi ${sel.displayName}, I saw your profile on BLUEYAD Singles (${myProfile?.displayName || 'Member'}) and would love to connect.`;
               return (
                 <div
                   key={sel.id}
-                  className="p-3 rounded-xl border border-rose-100 bg-rose-50/40 flex items-center justify-between gap-3"
+                  className="p-3 rounded-xl border border-[#C5DCFD] bg-[#EAF3FF]/40 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <img
@@ -991,10 +991,10 @@ export function SinglesSection({
                       className="w-11 h-11 rounded-full object-cover shrink-0"
                     />
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">
+                      <p className="text-sm font-bold text-[#14213D] truncate">
                         {sel.displayName}, {sel.age}
                       </p>
-                      <p className="text-xs text-slate-500 truncate">
+                      <p className="text-xs text-[#64748B] truncate">
                         {sel.city} · {sel.whatsapp}
                       </p>
                     </div>
@@ -1003,7 +1003,7 @@ export function SinglesSection({
                     href={buildDirectWhatsAppUrl(sel.whatsapp, msg)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[38px] px-3 rounded-lg bg-rose-900 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                    className="min-h-[38px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     Chat
@@ -1079,18 +1079,18 @@ export function SinglesSection({
             {[1, 2, 3].map((n) => (
               <div
                 key={n}
-                className="bg-white border border-rose-100 rounded-2xl p-4 space-y-3 animate-pulse"
+                className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-3 animate-pulse"
               >
-                <div className="aspect-[4/4] bg-rose-50 rounded-xl" />
+                <div className="aspect-[4/4] bg-[#EAF3FF] rounded-xl" />
                 <div className="h-5 bg-slate-100 rounded w-1/2" />
                 <div className="h-10 bg-slate-100 rounded w-full" />
               </div>
             ))}
           </div>
         ) : profiles.length === 0 ? (
-          <div className="bg-white border border-rose-200 rounded-2xl p-10 text-center space-y-2">
-            <p className="text-base font-bold text-slate-900">No matching profiles found</p>
-            <p className="text-sm text-slate-500">
+          <div className="bg-white border border-[#E5EAF1] rounded-2xl p-10 text-center space-y-2">
+            <p className="text-base font-bold text-[#14213D]">No matching profiles found</p>
+            <p className="text-sm text-[#64748B]">
               Try widening your country, city, or suburb filter.
             </p>
           </div>
@@ -1099,11 +1099,11 @@ export function SinglesSection({
             {profiles.map((p) => (
               <article
                 key={p.id}
-                className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col justify-between"
+                className="bg-white border border-[#E5EAF1] rounded-2xl overflow-hidden flex flex-col justify-between"
               >
                 <div>
                   <div className="p-3.5 pb-0">
-                    <div className="relative aspect-[4/4] rounded-2xl overflow-hidden bg-rose-50">
+                    <div className="relative aspect-[4/4] rounded-2xl overflow-hidden bg-[#EAF3FF]">
                       <img
                         src={resolveAssetUrl(p.photo)}
                         alt={p.displayName}
@@ -1117,17 +1117,17 @@ export function SinglesSection({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-1.5">
-                          <h3 className="text-lg font-bold text-slate-900">
+                          <h3 className="text-lg font-bold text-[#14213D]">
                             {p.displayName}, {p.age}
                           </h3>
                           {p.isVerified && (
                             <BadgeCheck
-                              className="w-4 h-4 text-rose-900 shrink-0"
+                              className="w-4 h-4 text-[#1877F2] shrink-0"
                               aria-label="Verified Member"
                             />
                           )}
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
+                        <p className="text-xs text-[#64748B] mt-0.5">
                           {p.suburb}, {p.city} · {p.country}
                         </p>
                       </div>
@@ -1154,7 +1154,7 @@ export function SinglesSection({
                       </div>
                     </div>
 
-                    <p className="text-xs font-semibold text-rose-900">
+                    <p className="text-xs font-semibold text-[#1455B8]">
                       {INTENTION_LABEL[p.intention] ?? p.intention}
                       {p.childrenCount !== null &&
                         ` · ${
@@ -1173,8 +1173,8 @@ export function SinglesSection({
 
                 <div className="p-4 pt-0 space-y-2">
                   {!activeSubscription && (
-                    <p className="text-[11px] text-slate-500 flex items-center gap-1">
-                      <Lock className="w-3 h-3 text-rose-900" />
+                    <p className="text-[11px] text-[#64748B] flex items-center gap-1">
+                      <Lock className="w-3 h-3 text-[#1877F2]" />
                       WhatsApp protected · Requires active Dating Package
                     </p>
                   )}
@@ -1184,8 +1184,8 @@ export function SinglesSection({
                     onClick={() => handleChooseSingle(p)}
                     className={`w-full min-h-[44px] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
                       p.alreadyChosen
-                        ? 'bg-rose-50 border border-rose-200 text-rose-900 hover:bg-rose-100'
-                        : 'bg-rose-900 hover:bg-rose-950 text-white'
+                        ? 'bg-[#EAF3FF] border border-[#C5DCFD] text-[#1455B8] hover:bg-[#d8e8ff]'
+                        : 'bg-[#1877F2] hover:bg-[#1455B8] text-white'
                     }`}
                   >
                     {p.alreadyChosen ? (
@@ -1210,8 +1210,8 @@ export function SinglesSection({
       )}
 
       {/* Safety Footer Note */}
-      <div className="flex items-center gap-2 text-xs text-slate-500 pt-2">
-        <ShieldCheck className="w-4 h-4 text-rose-900 shrink-0" />
+      <div className="flex items-center gap-2 text-xs text-[#64748B] pt-2">
+        <ShieldCheck className="w-4 h-4 text-[#1877F2] shrink-0" />
         <span>
           18+ only · WhatsApp contacts and sensitive health preferences are strictly protected and never shown publicly.
         </span>
@@ -1229,7 +1229,7 @@ export function SinglesSection({
           subtitle={checkoutPkg.description}
           capabilities={paymentCapabilities}
           paymentInstructions={paymentInstructions}
-          accent="burgundy"
+          accent="emerald"
           onClose={() => setCheckoutPkg(null)}
           onSuccess={(msg) => {
             setNotice(msg);

@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   BadgeCheck,
   Ban,
+  Bell,
   Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Download,
   Eye,
@@ -13,6 +15,7 @@ import {
   FolderTree,
   Heart,
   Image as ImageIcon,
+  KeyRound,
   LayoutDashboard,
   Layers,
   Lock,
@@ -42,11 +45,13 @@ import type {
   HouseListing,
   JobListing,
   MarketListing,
+  NotificationDeliveryLogItem,
   PaymentCapabilities,
   PaymentTransaction,
   SponsorshipPayment,
   SponsorshipPlan,
   UserProfile,
+  WalletTopupItem,
   WalletTransaction,
 } from '../types';
 import { ZIMBABWE_LOCATIONS } from '../types';
@@ -61,6 +66,7 @@ type AdminSection =
   | 'verification'
   | 'listings'
   | 'dating'
+  | 'topups'
   | 'transactions'
   | 'sponsorships'
   | 'reports'
@@ -116,7 +122,7 @@ interface AdminListingItem {
 
 interface AdminReportItem {
   id: number;
-  listingType: 'job' | 'market' | 'house' | 'dating';
+  listingType: 'job' | 'market' | 'house' | 'dating' | 'social';
   listingId: number;
   listingTitle: string;
   reporterName: string;
@@ -124,6 +130,17 @@ interface AdminReportItem {
   details: string | null;
   status: 'open' | 'resolved' | 'dismissed';
   resolutionNote: string | null;
+  createdAt: string;
+}
+
+interface RecoveryRequestRow {
+  id: number;
+  userId: number;
+  email: string;
+  userName: string | null;
+  expiresAt: string;
+  usedAt: string | null;
+  createdByAdminId: number | null;
   createdAt: string;
 }
 
@@ -313,7 +330,7 @@ export function AdminDashboard({
 
   // Logs & Settings state
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
-  const [siteName, setSiteName] = useState('DATING WITH BOUNCER');
+  const [siteName, setSiteName] = useState('BLUEYAD');
   const [adminEmail, setAdminEmail] = useState('makuhwa05@gmail.com');
   const [siteLogo, setSiteLogo] = useState<string | null>(null);
   const [siteFavicon, setSiteFavicon] = useState<string | null>(null);
@@ -381,6 +398,7 @@ export function AdminDashboard({
         sponsored_job: number;
         sponsored_market: number;
         sponsored_house: number;
+        wallet_topup?: number;
       };
       revenueByGateway: {
         paynow: number;
@@ -395,6 +413,44 @@ export function AdminDashboard({
   const [refundDialog, setRefundDialog] = useState<{
     tx: PaymentTransaction;
     reason: string;
+  } | null>(null);
+
+  // Wallet Top-Ups Approval Queue state
+  const [topupSearch, setTopupSearch] = useState('');
+  const [topupStatusFilter, setTopupStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'failed'>('pending');
+  const [topupData, setTopupData] = useState<{
+    summary: {
+      pendingCount: number;
+      approvedCount: number;
+      rejectedCount: number;
+      failedCount: number;
+      approvedVolumeUsd: number;
+    };
+    topups: WalletTopupItem[];
+  } | null>(null);
+  const [topupNoteById, setTopupNoteById] = useState<Record<number, string>>({});
+  const [topupRejectDialog, setTopupRejectDialog] = useState<{
+    topup: WalletTopupItem;
+    reason: string;
+  } | null>(null);
+  const [topupProofPreview, setTopupProofPreview] = useState<string | null>(null);
+
+  // Account Recovery Support state
+  const [recoveryRequests, setRecoveryRequests] = useState<RecoveryRequestRow[]>([]);
+  const [issuedRecovery, setIssuedRecovery] = useState<{
+    email: string;
+    token: string;
+    expiresAt: string;
+  } | null>(null);
+
+  // Notification Delivery Status Logs state
+  const [notificationChannelFilter, setNotificationChannelFilter] = useState<'all' | 'in_app' | 'email' | 'whatsapp'>('all');
+  const [notificationLogsData, setNotificationLogsData] = useState<{
+    logs: NotificationDeliveryLogItem[];
+    integrations: {
+      emailConfigured: boolean;
+      whatsappConfigured: boolean;
+    };
   } | null>(null);
 
   useEffect(() => {
@@ -420,7 +476,7 @@ export function AdminDashboard({
   }, []);
 
   useEffect(() => {
-    const label = siteName || 'DATING WITH BOUNCER';
+    const label = siteName || 'BLUEYAD';
     document.title = `${label} — Admin`;
     if (siteFavicon) {
       let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -466,10 +522,22 @@ export function AdminDashboard({
               : userVerificationFilter
             : 'all';
         if (verFilter !== 'all') params.set('verification', verFilter);
-        const res = await fetch(`/api/admin/users?${params.toString()}`, { headers: adminHeaders() });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load users');
+        const reqs: Promise<Response>[] = [
+          fetch(`/api/admin/users?${params.toString()}`, { headers: adminHeaders() }),
+        ];
+        if (section === 'users' && hasPerm('manage_users')) {
+          reqs.push(fetch('/api/admin/recovery', { headers: adminHeaders() }));
+        }
+        const results = await Promise.all(reqs);
+        const data = await results[0].json();
+        if (!results[0].ok) throw new Error(data.error || 'Failed to load users');
         setUsers(data.users ?? []);
+        if (results[1]) {
+          const recData = await results[1].json().catch(() => ({}));
+          if (results[1].ok) {
+            setRecoveryRequests(recData.requests ?? []);
+          }
+        }
       } else if (section === 'listings') {
         const params = new URLSearchParams({
           type: listingTypeFilter,
@@ -520,6 +588,17 @@ export function AdminDashboard({
           priceMap[p.id] = String(p.priceUsd);
         }
         setDatingPackagePrices(priceMap);
+      } else if (section === 'topups') {
+        const params = new URLSearchParams({
+          status: topupStatusFilter,
+        });
+        if (topupSearch.trim()) params.set('q', topupSearch.trim());
+        const res = await fetch(`/api/admin/wallet/topups?${params.toString()}`, {
+          headers: adminHeaders(),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load wallet top-ups');
+        setTopupData(data);
       } else if (section === 'transactions') {
         const params = new URLSearchParams({
           featureType: txFeatureFilter,
@@ -537,17 +616,26 @@ export function AdminDashboard({
         const reqs: Promise<Response>[] = [];
         const canLogs = hasPerm('view_logs');
         const canSettings = hasPerm('manage_settings');
-        if (canLogs) reqs.push(fetch('/api/admin/logs', { headers: adminHeaders() }));
+        if (canLogs) {
+          reqs.push(fetch('/api/admin/logs', { headers: adminHeaders() }));
+          reqs.push(
+            fetch(`/api/admin/notification-logs?channel=${encodeURIComponent(notificationChannelFilter)}`, {
+              headers: adminHeaders(),
+            })
+          );
+        }
         if (canSettings) reqs.push(fetch('/api/admin/settings', { headers: adminHeaders() }));
         const results = await Promise.all(reqs);
         let idx = 0;
         if (canLogs) {
           const d = await results[idx++].json();
           setLogs(d.logs ?? []);
+          const nl = await results[idx++].json();
+          setNotificationLogsData(nl);
         }
         if (canSettings) {
           const d = await results[idx++].json();
-          setSiteName(d.siteName || 'DATING WITH BOUNCER');
+          setSiteName(d.siteName || 'BLUEYAD');
           setAdminEmail(d.adminEmail || 'makuhwa05@gmail.com');
           setSiteLogo(d.siteLogo || null);
           setSiteFavicon(d.siteFavicon || null);
@@ -573,10 +661,13 @@ export function AdminDashboard({
     datingApprovalFilter,
     datingCountryFilter,
     datingCityFilter,
+    topupSearch,
+    topupStatusFilter,
     txSearch,
     txFeatureFilter,
     txGatewayFilter,
     txStatusFilter,
+    notificationChannelFilter,
     adminHeaders,
     hasPerm,
   ]);
@@ -1206,7 +1297,7 @@ export function AdminDashboard({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
       body: JSON.stringify({
-        siteName: siteName.trim() || 'DATING WITH BOUNCER',
+        siteName: siteName.trim() || 'BLUEYAD',
         adminEmail: adminEmail.trim().toLowerCase(),
         siteLogo: siteLogo || '',
         siteFavicon: siteFavicon || '',
@@ -1229,7 +1320,7 @@ export function AdminDashboard({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `market_jobs_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `blueyad_backup_${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1383,6 +1474,69 @@ export function AdminDashboard({
     loadSectionData();
   };
 
+  // Wallet Top-Up Approval Handlers
+  const handleProcessWalletTopup = async (
+    topup: WalletTopupItem,
+    decision: 'approve' | 'reject',
+    reason?: string
+  ) => {
+    setError('');
+    const adminNote = (reason ?? topupNoteById[topup.id] ?? '').trim();
+    const res = await fetch(`/api/admin/wallet/topups/${topup.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ decision, adminNote }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data.error || 'Could not process wallet top-up.');
+      return;
+    }
+    setTopupRejectDialog(null);
+    setNotice(
+      decision === 'approve'
+        ? `Approved $${topup.amountUsd.toFixed(2)} USD top-up for ${topup.userName}. New balance: $${Number(data.walletBalanceUsd ?? data.newBalanceUsd ?? 0).toFixed(2)} USD.`
+        : `Rejected wallet top-up request (${topup.reference}).`
+    );
+    loadSectionData();
+  };
+
+  // Account Recovery Support Handler
+  const handleIssueRecoveryToken = async (targetUser: UserProfile) => {
+    setError('');
+    const res = await fetch(`/api/admin/users/${targetUser.id}/recovery-token`, {
+      method: 'POST',
+      headers: adminHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data.error || 'Could not generate recovery token.');
+      return;
+    }
+    setIssuedRecovery({
+      email: data.email || targetUser.email,
+      token: data.recoveryToken,
+      expiresAt: data.expiresAt,
+    });
+    setNotice(`Generated one-time recovery token for ${targetUser.fullName}.`);
+    loadSectionData();
+  };
+
+  // Social Content Report Moderation Handler
+  const handleDeleteSocialPost = async (postId: number) => {
+    const res = await fetch(`/api/admin/social/${postId}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    if (res.ok) {
+      setNotice('Reported Social post removed.');
+      loadSectionData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || 'Could not remove Social post.');
+    }
+  };
+
   // Unauthenticated / First-run Super Admin Bootstrap Gate
   if (!adminToken || !currentAdmin) {
     return (
@@ -1390,12 +1544,12 @@ export function AdminDashboard({
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 space-y-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center">
+              <div className="w-9 h-9 rounded-lg bg-[#14213D] text-white flex items-center justify-center">
                 <Lock className="w-4 h-4" aria-hidden="true" />
               </div>
               <div>
-                <h1 className="text-base font-bold text-slate-900">Administrator Console</h1>
-                <p className="text-xs text-slate-500">{siteName || 'DATING WITH BOUNCER'} Zimbabwe Control</p>
+                <h1 className="text-base font-bold text-[#14213D]">Administrator Console</h1>
+                <p className="text-xs text-[#64748B]">{siteName || 'BLUEYAD'} · CONNECT. DISCOVER. GROW.</p>
               </div>
             </div>
             <button
@@ -1550,9 +1704,9 @@ export function AdminDashboard({
                 type="button"
                 disabled={authSubmitting}
                 onClick={handleGoogleAdminLogin}
-                className="w-full min-h-[44px] px-4 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                className="w-full min-h-[44px] px-4 rounded-lg border border-[#E5EAF1] hover:bg-[#EAF3FF] text-[#14213D] text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                <ShieldCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
                 Continue with Google Admin Email
               </button>
             </div>
@@ -1587,6 +1741,12 @@ export function AdminDashboard({
       label: 'Dating / Singles',
       icon: <Heart className="w-4 h-4" />,
       visible: hasPerm('manage_dating'),
+    },
+    {
+      id: 'topups',
+      label: 'Wallet Top-Ups',
+      icon: <Wallet className="w-4 h-4" />,
+      visible: hasPerm('manage_payments') || hasPerm('manage_users'),
     },
     {
       id: 'transactions',
@@ -1630,27 +1790,27 @@ export function AdminDashboard({
   const sectionTitle = visibleNav.find((n) => n.id === section)?.label ?? 'Overview';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#F7F9FC] text-[#14213D] flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200">
-        <div className="h-14 px-5 flex items-center gap-2 border-b border-slate-200">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E5EAF1]">
+        <div className="h-14 px-5 flex items-center gap-2 border-b border-[#E5EAF1]">
           {siteLogo && (
             <img
               src={siteLogo}
-              alt={siteName || 'DATING WITH BOUNCER'}
+              alt={siteName || 'BLUEYAD'}
               className="h-7 w-auto max-w-[90px] object-contain shrink-0 rounded"
             />
           )}
-          <span className="font-display text-xs font-extrabold tracking-tight text-slate-900 truncate">
-            {siteName || 'DATING WITH BOUNCER'} Admin
+          <span className="font-display text-xs font-extrabold tracking-tight text-[#14213D] truncate">
+            {siteName || 'BLUEYAD'} Admin
           </span>
         </div>
-        <div className="px-4 py-3 border-b border-slate-100">
-          <p className="text-xs font-bold text-slate-900 truncate">{currentAdmin.fullName}</p>
+        <div className="px-4 py-3 border-b border-[#E5EAF1]">
+          <p className="text-xs font-bold text-[#14213D] truncate">{currentAdmin.fullName}</p>
           {currentAdmin.email && (
-            <p className="text-[11px] text-slate-500 truncate">{currentAdmin.email}</p>
+            <p className="text-[11px] text-[#64748B] truncate">{currentAdmin.email}</p>
           )}
-          <p className="text-[11px] text-emerald-700 font-semibold uppercase tracking-wider mt-0.5">
+          <p className="text-[11px] text-[#1877F2] font-semibold uppercase tracking-wider mt-0.5">
             {currentAdmin.role.replace('_', ' ')}
           </p>
         </div>
@@ -1668,8 +1828,8 @@ export function AdminDashboard({
                 }}
                 className={`w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2.5 text-sm font-medium transition-colors ${
                   active
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    ? 'bg-[#1877F2] text-white'
+                    : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#EAF3FF]/60'
                 }`}
               >
                 {item.icon}
@@ -1678,11 +1838,11 @@ export function AdminDashboard({
             );
           })}
         </nav>
-        <div className="p-3 border-t border-slate-200 space-y-1.5">
+        <div className="p-3 border-t border-[#E5EAF1] space-y-1.5">
           <button
             type="button"
             onClick={onExitAdmin}
-            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition-colors"
+            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] hover:bg-[#d8e8ff] transition-colors"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             Switch to Front Site
@@ -1700,18 +1860,18 @@ export function AdminDashboard({
 
       {/* Main Column */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="sticky top-0 z-20 h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-14 bg-white border-b border-[#E5EAF1] px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-sm min-w-0">
-            <span className="text-slate-400 font-medium hidden sm:inline">Admin</span>
+            <span className="text-[#64748B] font-medium hidden sm:inline">Admin</span>
             <span className="text-slate-300 hidden sm:inline">/</span>
-            <span className="font-bold text-slate-900 truncate">{sectionTitle}</span>
+            <span className="font-bold text-[#14213D] truncate">{sectionTitle}</span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onExitAdmin}
-              className="min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[38px] px-3 rounded-lg border border-[#C5DCFD] bg-[#EAF3FF] hover:bg-[#d8e8ff] text-xs font-semibold text-[#1455B8] whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               Front Site
@@ -1719,7 +1879,7 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={onAdminSignOut}
-              className="lg:hidden min-h-[38px] px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold whitespace-nowrap"
+              className="lg:hidden min-h-[38px] px-3 rounded-lg bg-[#14213D] text-white text-xs font-semibold whitespace-nowrap"
             >
               Sign Out
             </button>
@@ -1727,14 +1887,14 @@ export function AdminDashboard({
         </header>
 
         {/* Mobile Nav */}
-        <div className="lg:hidden bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
+        <div className="lg:hidden bg-white border-b border-[#E5EAF1] px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
           {visibleNav.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
               className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                section === item.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
+                section === item.id ? 'bg-[#1877F2] text-white' : 'bg-[#F7F9FC] text-[#64748B]'
               }`}
             >
               {item.icon}
@@ -1745,12 +1905,12 @@ export function AdminDashboard({
 
         <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto space-y-5">
           {notice && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-sm text-emerald-900">
+            <div className="bg-[#EAF3FF] border border-[#C5DCFD] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-sm text-[#14213D]">
               <span>{notice}</span>
               <button
                 type="button"
                 onClick={() => setNotice('')}
-                className="text-xs font-semibold text-emerald-800 hover:underline shrink-0"
+                className="text-xs font-semibold text-[#1455B8] hover:underline shrink-0"
               >
                 Dismiss
               </button>
@@ -1767,69 +1927,69 @@ export function AdminDashboard({
           {section === 'overview' && overview && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Users</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Users</p>
+                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
                     {overview.stats.totalUsers}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.verifiedUsers} verified · {overview.stats.suspendedUsers} suspended
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Listings Breakdown</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Listings Breakdown</p>
+                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
                     {overview.stats.totalJobs + overview.stats.totalMarket + overview.stats.totalHouses}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.totalJobs} Jobs · {overview.stats.totalMarket} Market · {overview.stats.totalHouses} Houses
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Approval Queue</p>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Approval Queue</p>
                   <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
                     {overview.stats.pendingListings} pending
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.approvedListings} approved · {overview.stats.rejectedListings} rejected
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Sponsorship Revenue</p>
-                  <p className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Sponsorship Revenue</p>
+                  <p className="text-2xl font-bold text-[#1877F2] mt-1 tabular-nums">
                     ${overview.stats.sponsorshipRevenueUsd.toLocaleString()}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.activeSponsorships} active · {overview.stats.pendingPayments} pending pay
                   </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Pending Verification Requests</p>
-                  <p className="text-xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Pending Verification Requests</p>
+                  <p className="text-xl font-bold text-[#14213D] mt-1 tabular-nums">
                     {overview.stats.pendingVerificationUsers}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Dating / Singles Members</p>
-                  <p className="text-xl font-bold text-rose-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Dating / Singles Members</p>
+                  <p className="text-xl font-bold text-[#1877F2] mt-1 tabular-nums">
                     {overview.stats.datingMembers}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.pendingDatingProfiles} pending · {overview.stats.activeDatingSubscriptions} active passes
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Central Payments Total</p>
-                  <p className="text-xl font-bold text-emerald-700 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Central Payments Total</p>
+                  <p className="text-xl font-bold text-[#1455B8] mt-1 tabular-nums">
                     ${overview.stats.centralRevenueUsd.toLocaleString()} USD
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {overview.stats.confirmedPayments} active / {overview.stats.expiredSponsorships} expired sponsors
                   </p>
                 </div>
@@ -1928,17 +2088,17 @@ export function AdminDashboard({
                   </select>
                   <button
                     type="submit"
-                    className="min-h-[40px] px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                    className="min-h-[40px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
                   >
                     Create Profile
                   </button>
                 </form>
               )}
 
-              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
+                    <tr className="border-b border-[#E5EAF1] text-xs font-semibold text-[#64748B]">
                       <th className="py-3 px-4">User</th>
                       <th className="py-3 px-4">WhatsApp</th>
                       <th className="py-3 px-4">City</th>
@@ -1950,21 +2110,21 @@ export function AdminDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {users.map((u) => (
-                      <tr key={u.id} className="hover:bg-slate-50/75">
+                      <tr key={u.id} className="hover:bg-[#F7F9FC]">
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2.5">
                             {u.avatar && (
                               <img
                                 src={u.avatar}
                                 alt={u.fullName}
-                                className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                                className="w-8 h-8 rounded-full object-cover border border-[#E5EAF1] shrink-0"
                               />
                             )}
                             <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 flex items-center gap-1">
+                              <div className="font-semibold text-[#14213D] flex items-center gap-1">
                                 <span>{u.fullName}</span>
                                 {u.verificationStatus === 'verified' && (
-                                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-label="Verified" />
+                                  <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2] shrink-0" aria-label="Verified" />
                                 )}
                               </div>
                               <div className="text-xs text-slate-400 truncate max-w-[200px]">{u.email}</div>
@@ -1976,7 +2136,7 @@ export function AdminDashboard({
                         </td>
                         <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{u.city || '—'}</td>
                         <td className="py-3 px-4 whitespace-nowrap tabular-nums">
-                          <span className="text-xs font-bold text-emerald-800">
+                          <span className="text-xs font-bold text-[#1455B8]">
                             ${Number(u.walletBalanceUsd ?? 0).toFixed(2)}
                           </span>
                         </td>
@@ -1984,7 +2144,7 @@ export function AdminDashboard({
                           <span
                             className={
                               u.verificationStatus === 'verified'
-                                ? 'text-emerald-700'
+                                ? 'text-[#1877F2]'
                                 : u.verificationStatus === 'pending'
                                   ? 'text-amber-700'
                                   : u.verificationStatus === 'suspended'
@@ -1998,7 +2158,7 @@ export function AdminDashboard({
                         <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
                           <span
                             className={
-                              u.accountStatus === 'suspended' ? 'text-red-600' : 'text-emerald-700'
+                              u.accountStatus === 'suspended' ? 'text-red-600' : 'text-[#1455B8]'
                             }
                           >
                             {u.accountStatus === 'suspended' ? 'Suspended' : 'Active'}
@@ -2026,7 +2186,7 @@ export function AdminDashboard({
                               <button
                                 type="button"
                                 onClick={() => openWalletModal(u)}
-                                className="min-h-[34px] px-2.5 rounded-md bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1"
+                                className="min-h-[34px] px-2.5 rounded-md bg-[#EAF3FF] border border-[#C5DCFD] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1"
                               >
                                 <Wallet className="w-3.5 h-3.5" />
                                 Wallet
@@ -2037,7 +2197,7 @@ export function AdminDashboard({
                                 <button
                                   type="button"
                                   onClick={() => handleChangeVerification(u, 'verified')}
-                                  className="min-h-[34px] px-2.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                                  className="min-h-[34px] px-2.5 rounded-md bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                                 >
                                   <BadgeCheck className="w-3.5 h-3.5" />
                                   Verify
@@ -2055,12 +2215,21 @@ export function AdminDashboard({
                               <>
                                 <button
                                   type="button"
+                                  onClick={() => handleIssueRecoveryToken(u)}
+                                  title="Generate one-time password recovery token"
+                                  className="min-h-[34px] px-2.5 rounded-md border border-[#C5DCFD] bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                  Recovery
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => handleToggleUserStatus(u)}
                                   className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium inline-flex items-center gap-1"
                                 >
                                   {u.accountStatus === 'suspended' ? (
                                     <>
-                                      <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                                      <UserCheck className="w-3.5 h-3.5 text-[#1877F2]" />
                                       Reactivate
                                     </>
                                   ) : (
@@ -2096,6 +2265,96 @@ export function AdminDashboard({
                   </tbody>
                 </table>
               </div>
+
+              {/* Account Recovery Support Panel */}
+              {hasPerm('manage_users') && (
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-[#1877F2]" />
+                      <h3 className="text-sm font-bold text-[#14213D]">Account Recovery Support</h3>
+                    </div>
+                    <span className="text-xs text-[#64748B] tabular-nums">
+                      Recent reset requests ({recoveryRequests.length})
+                    </span>
+                  </div>
+
+                  {issuedRecovery && (
+                    <div className="p-3.5 rounded-xl bg-[#EAF3FF] border border-[#C5DCFD] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-[#1455B8]">
+                          One-Time Recovery Link Generated for {issuedRecovery.email}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setIssuedRecovery(null)}
+                          className="text-xs text-[#1455B8] hover:underline"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                      <p className="text-[11px] font-mono bg-white border border-[#C5DCFD] rounded-lg px-2.5 py-2 break-all text-[#14213D]">
+                        {`${window.location.origin}/?resetToken=${encodeURIComponent(issuedRecovery.token)}`}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                        <span>Expires {formatDateTime(issuedRecovery.expiresAt)} (single use)</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(
+                              `${window.location.origin}/?resetToken=${encodeURIComponent(issuedRecovery.token)}`
+                            );
+                            setNotice('Copied recovery reset link to clipboard.');
+                          }}
+                          className="min-h-[30px] px-2.5 rounded-md bg-[#1877F2] text-white font-semibold inline-flex items-center gap-1"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Copy Link
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {recoveryRequests.length === 0 ? (
+                    <p className="text-xs text-[#64748B]">No password recovery requests logged yet.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                      {recoveryRequests.map((reqRow) => {
+                        const isUsed = Boolean(reqRow.usedAt);
+                        const isExpired = !isUsed && new Date(reqRow.expiresAt).getTime() < Date.now();
+                        return (
+                          <div
+                            key={reqRow.id}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div>
+                              <p className="font-semibold text-[#14213D]">
+                                {reqRow.userName || 'Member'} ({reqRow.email})
+                              </p>
+                              <p className="text-[11px] text-[#64748B] tabular-nums">
+                                Requested {formatDateTime(reqRow.createdAt)} · Expires{' '}
+                                {formatDateTime(reqRow.expiresAt)}
+                                {reqRow.createdByAdminId ? ' · Admin Support' : ' · Self-Service'}
+                              </p>
+                            </div>
+                            <span
+                              className={`font-bold uppercase text-[11px] ${
+                                isUsed
+                                  ? 'text-[#1455B8]'
+                                  : isExpired
+                                    ? 'text-slate-400'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {isUsed ? 'Completed' : isExpired ? 'Expired' : 'Active Token'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2127,12 +2386,12 @@ export function AdminDashboard({
                     <div key={u.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-slate-900">{u.fullName}</span>
-                          <span className="text-xs font-semibold capitalize text-emerald-700">
+                          <span className="text-sm font-bold text-[#14213D]">{u.fullName}</span>
+                          <span className="text-xs font-semibold capitalize text-[#1877F2]">
                             ({u.verificationStatus})
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 tabular-nums">
+                        <p className="text-xs text-[#64748B] tabular-nums">
                           {u.email} · {formatZimbabwePhoneDisplay(u.whatsapp || u.phone)} · {u.city || 'No city'}
                         </p>
                       </div>
@@ -2151,7 +2410,7 @@ export function AdminDashboard({
                           <button
                             type="button"
                             onClick={() => handleChangeVerification(u, 'verified')}
-                            className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                            className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                           >
                             <BadgeCheck className="w-3.5 h-3.5" />
                             Verify
@@ -2243,7 +2502,7 @@ export function AdminDashboard({
                           <span
                             className={`font-semibold uppercase ${
                               item.approvalStatus === 'approved'
-                                ? 'text-emerald-700'
+                                ? 'text-[#1455B8]'
                                 : item.approvalStatus === 'rejected'
                                   ? 'text-red-600'
                                   : 'text-amber-700'
@@ -2283,7 +2542,7 @@ export function AdminDashboard({
                           <button
                             type="button"
                             onClick={() => handleModerateListing(item, 'approve')}
-                            className="min-h-[34px] px-2.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                            className="min-h-[34px] px-2.5 rounded-md bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                           >
                             <Check className="w-3.5 h-3.5" />
                             Approve
@@ -2350,46 +2609,46 @@ export function AdminDashboard({
           {section === 'dating' && datingData && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Singles Profiles</p>
-                  <p className="text-2xl font-bold text-rose-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Singles Profiles</p>
+                  <p className="text-2xl font-bold text-[#1877F2] mt-1 tabular-nums">
                     {datingData.summary.totalMembers}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {datingData.summary.femaleCount} female · {datingData.summary.maleCount} male
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Pending Approval</p>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Pending Approval</p>
                   <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
                     {datingData.summary.pendingApproval}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {datingData.summary.openDatingReports} open dating reports
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Paid Packages</p>
-                  <p className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Paid Packages</p>
+                  <p className="text-2xl font-bold text-[#1455B8] mt-1 tabular-nums">
                     {datingData.summary.activeSubscriptions} active
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {datingData.summary.expiredSubscriptions} expired/exhausted
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Recorded Selections</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Recorded Selections</p>
+                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
                     {datingData.summary.totalSelections}
                   </p>
                 </div>
               </div>
 
               {/* Privacy & Visibility Controls */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900">Singles Section Privacy &amp; Controls</h2>
-                  <p className="text-xs text-slate-500">
+                  <h2 className="text-sm font-bold text-[#14213D]">Singles Section Privacy &amp; Controls</h2>
+                  <p className="text-xs text-[#64748B]">
                     Opposite-gender visibility &amp; WhatsApp hiding are always enforced server-side.
                   </p>
                 </div>
@@ -2401,7 +2660,7 @@ export function AdminDashboard({
                     }
                     className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
                       datingData.settings.datingEnabled
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        ? 'bg-[#EAF3FF] border-[#C5DCFD] text-[#1455B8]'
                         : 'bg-red-50 border-red-200 text-red-700'
                     }`}
                   >
@@ -2416,8 +2675,8 @@ export function AdminDashboard({
                     }
                     className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
                       datingData.settings.datingRequireApproval
-                        ? 'bg-slate-900 border-slate-900 text-white'
-                        : 'bg-white border-slate-200 text-slate-700'
+                        ? 'bg-[#14213D] border-[#14213D] text-white'
+                        : 'bg-white border-[#E5EAF1] text-slate-700'
                     }`}
                   >
                     Require Approval: {datingData.settings.datingRequireApproval ? 'Yes' : 'Auto'}
@@ -2431,7 +2690,7 @@ export function AdminDashboard({
                     }
                     className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
                       datingData.settings.datingAllowHivDisclosure
-                        ? 'bg-rose-50 border-rose-200 text-rose-900'
+                        ? 'bg-[#EAF3FF] border-[#C5DCFD] text-[#1455B8]'
                         : 'bg-slate-100 border-slate-200 text-slate-600'
                     }`}
                   >
@@ -2442,18 +2701,18 @@ export function AdminDashboard({
               </div>
 
               {/* Package Pricing Editor */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                <h2 className="text-sm font-bold text-slate-900">Dating Package Pricing (USD)</h2>
+              <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
+                <h2 className="text-sm font-bold text-[#14213D]">Dating Package Pricing (USD)</h2>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {datingData.packages.map((pkg) => (
                     <div
                       key={pkg.id}
-                      className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5"
+                      className="p-3.5 rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="text-sm font-bold text-slate-900">{pkg.name}</p>
-                          <p className="text-xs text-slate-500">
+                          <p className="text-sm font-bold text-[#14213D]">{pkg.name}</p>
+                          <p className="text-xs text-[#64748B]">
                             {pkg.isUnlimited
                               ? `${pkg.durationDays || 30}-day unlimited`
                               : `${pkg.minSelections}–${pkg.maxSelections} selections`}
@@ -2464,7 +2723,7 @@ export function AdminDashboard({
                           onClick={() => handleToggleDatingPackageActive(pkg)}
                           className={`min-h-[28px] px-2 rounded text-[11px] font-semibold border ${
                             pkg.isActive
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              ? 'bg-[#EAF3FF] text-[#1455B8] border-[#C5DCFD]'
                               : 'bg-slate-100 text-slate-500 border-slate-200'
                           }`}
                         >
@@ -2568,11 +2827,11 @@ export function AdminDashboard({
                               <span className="font-bold text-slate-900 text-sm">
                                 {p.displayName}, {p.age}
                               </span>
-                              <span className="uppercase font-semibold text-rose-900">{p.gender}</span>
+                              <span className="uppercase font-semibold text-[#1877F2]">{p.gender}</span>
                               <span
                                 className={`font-bold uppercase ${
                                   p.approvalStatus === 'approved'
-                                    ? 'text-emerald-700'
+                                    ? 'text-[#1455B8]'
                                     : p.approvalStatus === 'rejected'
                                       ? 'text-red-600'
                                       : 'text-amber-700'
@@ -2598,7 +2857,7 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={() => handleModerateDatingProfile(p, 'approve')}
-                              className="min-h-[34px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                              className="min-h-[34px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                             >
                               <Check className="w-3.5 h-3.5" />
                               Approve
@@ -2672,7 +2931,7 @@ export function AdminDashboard({
                           <span
                             className={`font-bold uppercase ${
                               sub.status === 'active'
-                                ? 'text-emerald-700'
+                                ? 'text-[#1455B8]'
                                 : sub.status === 'refunded'
                                   ? 'text-red-600'
                                   : 'text-slate-500'
@@ -2713,28 +2972,204 @@ export function AdminDashboard({
             </div>
           )}
 
+          {/* WALLET TOP-UPS APPROVAL QUEUE */}
+          {section === 'topups' && topupData && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Pending Review</p>
+                  <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
+                    {topupData.summary.pendingCount}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Approved Top-Ups</p>
+                  <p className="text-2xl font-bold text-[#1877F2] mt-1 tabular-nums">
+                    {topupData.summary.approvedCount}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Approved Volume</p>
+                  <p className="text-2xl font-bold text-[#1455B8] mt-1 tabular-nums">
+                    ${topupData.summary.approvedVolumeUsd.toFixed(2)} USD
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Rejected / Failed</p>
+                  <p className="text-2xl font-bold text-red-600 mt-1 tabular-nums">
+                    {topupData.summary.rejectedCount + topupData.summary.failedCount}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={topupSearch}
+                    onChange={(e) => setTopupSearch(e.target.value)}
+                    placeholder="Search reference, user, email, or method..."
+                    className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-white border border-slate-200 text-sm"
+                  />
+                </div>
+                <select
+                  value={topupStatusFilter}
+                  onChange={(e) =>
+                    setTopupStatusFilter(
+                      e.target.value as 'all' | 'pending' | 'approved' | 'rejected' | 'failed'
+                    )
+                  }
+                  className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="failed">Failed</option>
+                </select>
+              </div>
+
+              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100">
+                {topupData.topups.length === 0 ? (
+                  <p className="p-8 text-center text-sm text-slate-500">
+                    No wallet top-up requests match your filters.
+                  </p>
+                ) : (
+                  topupData.topups.map((topup) => (
+                    <div
+                      key={topup.id}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        {topup.proofImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setTopupProofPreview(topup.proofImageUrl)}
+                            className="w-16 h-16 rounded-xl border border-[#E5EAF1] overflow-hidden shrink-0 hover:ring-2 hover:ring-[#1877F2]"
+                            title="View proof of payment"
+                          >
+                            <img
+                              src={topup.proofImageUrl}
+                              alt="Proof of payment"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`font-bold uppercase ${
+                                topup.status === 'approved'
+                                  ? 'text-[#1455B8]'
+                                  : topup.status === 'rejected' || topup.status === 'failed'
+                                    ? 'text-red-600'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {topup.status}
+                            </span>
+                            <span>·</span>
+                            <span className="font-bold text-[#14213D] tabular-nums">
+                              ${topup.amountUsd.toFixed(2)} USD
+                            </span>
+                            <span>·</span>
+                            <span className="uppercase font-semibold text-[#1877F2]">
+                              {topup.paymentMethod.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <p className="text-sm font-bold text-[#14213D]">
+                            {topup.userName}{' '}
+                            <span className="text-xs font-normal text-[#64748B]">
+                              ({topup.userEmail})
+                            </span>
+                          </p>
+                          <p className="text-xs text-[#64748B] tabular-nums">
+                            Tx Ref: <strong className="text-[#14213D] font-mono">{topup.reference}</strong> ·
+                            Order: <span className="font-mono">{topup.merchantReference}</span> · Wallet Now: $
+                            {Number(topup.currentWalletUsd ?? 0).toFixed(2)} ·{' '}
+                            {formatDateTime(topup.createdAt)}
+                          </p>
+                          {topup.adminNote && (
+                            <p className="text-xs text-[#64748B]">
+                              Note: {topup.adminNote}
+                              {topup.reviewedByAdminName ? ` (by ${topup.reviewedByAdminName})` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {topup.status === 'pending' && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            value={topupNoteById[topup.id] ?? ''}
+                            onChange={(e) =>
+                              setTopupNoteById((prev) => ({ ...prev, [topup.id]: e.target.value }))
+                            }
+                            placeholder="Optional admin note..."
+                            className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs w-40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleProcessWalletTopup(topup, 'approve')}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Approve Credit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTopupRejectDialog({
+                                topup,
+                                reason: topupNoteById[topup.id] ?? '',
+                              })
+                            }
+                            className="min-h-[36px] px-3 rounded-lg border border-red-200 hover:bg-red-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           {/* CENTRAL PAYMENTS & REVENUE */}
           {section === 'transactions' && txData && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Total Verified Revenue</p>
-                  <p className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Total Verified Revenue</p>
+                  <p className="text-2xl font-bold text-[#1455B8] mt-1 tabular-nums">
                     ${txData.summary.totalRevenueUsd.toLocaleString()} USD
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     {txData.summary.paidCount} paid · {txData.summary.pendingCount} pending
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Dating / Singles Revenue</p>
-                  <p className="text-2xl font-bold text-rose-900 mt-1 tabular-nums">
-                    ${txData.summary.revenueByFeature.dating_package.toLocaleString()}
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Wallet Top-Ups &amp; Singles</p>
+                  <p className="text-2xl font-bold text-[#1877F2] mt-1 tabular-nums">
+                    $
+                    {(
+                      (txData.summary.revenueByFeature.wallet_topup ?? 0) +
+                      txData.summary.revenueByFeature.dating_package
+                    ).toLocaleString()}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
+                    Top-Ups ${txData.summary.revenueByFeature.wallet_topup ?? 0} · Singles $
+                    {txData.summary.revenueByFeature.dating_package}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Sponsored Ads Revenue</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Sponsored Ads Revenue</p>
+                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
                     $
                     {(
                       txData.summary.revenueByFeature.sponsored_job +
@@ -2742,18 +3177,18 @@ export function AdminDashboard({
                       txData.summary.revenueByFeature.sponsored_house
                     ).toLocaleString()}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     Jobs ${txData.summary.revenueByFeature.sponsored_job} · Mkt $
                     {txData.summary.revenueByFeature.sponsored_market} · Hse $
                     {txData.summary.revenueByFeature.sponsored_house}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Refunds &amp; Gateways</p>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Refunds &amp; Gateways</p>
                   <p className="text-2xl font-bold text-red-600 mt-1 tabular-nums">
                     ${txData.summary.refundedRevenueUsd.toLocaleString()}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
                     PN ${txData.summary.revenueByGateway.paynow} · PP $
                     {txData.summary.revenueByGateway.paypal} · Man $
                     {txData.summary.revenueByGateway.manual} · Wlt $
@@ -2763,24 +3198,24 @@ export function AdminDashboard({
               </div>
 
               {/* Gateway Configuration Banner */}
-              <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="font-bold text-slate-700">Gateway Integrations:</span>
                   <span
                     className={`font-semibold ${
-                      txData.capabilities.paynowConfigured ? 'text-emerald-700' : 'text-amber-700'
+                      txData.capabilities.paynowConfigured ? 'text-[#1455B8]' : 'text-amber-700'
                     }`}
                   >
                     Paynow Zimbabwe ({txData.capabilities.paynowConfigured ? 'Configured' : 'Env Required'})
                   </span>
                   <span
                     className={`font-semibold ${
-                      txData.capabilities.paypalConfigured ? 'text-emerald-700' : 'text-amber-700'
+                      txData.capabilities.paypalConfigured ? 'text-[#1455B8]' : 'text-amber-700'
                     }`}
                   >
                     PayPal ({txData.capabilities.paypalConfigured ? `Configured · ${txData.capabilities.paypalMode}` : 'Env Required'})
                   </span>
-                  <span className="font-semibold text-emerald-700">
+                  <span className="font-semibold text-[#1455B8]">
                     Manual Reference &amp; User Wallets (Active)
                   </span>
                 </div>
@@ -2804,6 +3239,7 @@ export function AdminDashboard({
                   className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
                 >
                   <option value="all">All Features</option>
+                  <option value="wallet_topup">Wallet Top-Ups</option>
                   <option value="dating_package">Dating Packages</option>
                   <option value="sponsored_job">Sponsored Jobs</option>
                   <option value="sponsored_market">Sponsored Market</option>
@@ -2833,7 +3269,7 @@ export function AdminDashboard({
                 </select>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100">
                 {txData.transactions.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">
                     No payment transactions match your filters.
@@ -2849,7 +3285,7 @@ export function AdminDashboard({
                           <span
                             className={`font-bold uppercase ${
                               tx.status === 'paid'
-                                ? 'text-emerald-700'
+                                ? 'text-[#1455B8]'
                                 : tx.status === 'refunded' || tx.status === 'failed'
                                   ? 'text-red-600'
                                   : 'text-amber-700'
@@ -2895,7 +3331,7 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={() => handleConfirmCentralTx(tx)}
-                              className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                              className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Confirm Paid
@@ -2932,33 +3368,33 @@ export function AdminDashboard({
           {section === 'sponsorships' && sponsorshipData && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Pending Payments</p>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Pending Payments</p>
                   <p className="text-xl font-bold text-amber-700 mt-1 tabular-nums">
                     {sponsorshipData.summary.pendingPayments}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Confirmed</p>
-                  <p className="text-xl font-bold text-emerald-700 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Confirmed</p>
+                  <p className="text-xl font-bold text-[#1877F2] mt-1 tabular-nums">
                     {sponsorshipData.summary.confirmedPayments}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Active Sponsored</p>
-                  <p className="text-xl font-bold text-slate-900 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Active Sponsored</p>
+                  <p className="text-xl font-bold text-[#14213D] mt-1 tabular-nums">
                     {sponsorshipData.summary.activeSponsoredPosts}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Expired</p>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">Expired</p>
                   <p className="text-xl font-bold text-slate-500 mt-1 tabular-nums">
                     {sponsorshipData.summary.expiredSponsorships}
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
-                  <p className="text-xs font-semibold text-slate-500">Total Revenue</p>
-                  <p className="text-xl font-bold text-emerald-800 mt-1 tabular-nums">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 col-span-2 lg:col-span-1">
+                  <p className="text-xs font-semibold text-[#64748B]">Total Revenue</p>
+                  <p className="text-xl font-bold text-[#1455B8] mt-1 tabular-nums">
                     ${sponsorshipData.summary.totalRevenueUsd.toLocaleString()}
                   </p>
                 </div>
@@ -2966,8 +3402,8 @@ export function AdminDashboard({
 
               {/* Sponsorship Plans Manager */}
               {hasPerm('manage_sponsorships') && (
-                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
-                  <h2 className="text-sm font-bold text-slate-900">Sponsorship Pricing &amp; Durations</h2>
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-4">
+                  <h2 className="text-sm font-bold text-[#14213D]">Sponsorship Pricing &amp; Durations</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {sponsorshipData.plans.map((plan) => (
                       <div
@@ -2985,7 +3421,7 @@ export function AdminDashboard({
                           onClick={() => handleTogglePlan(plan)}
                           className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold ${
                             plan.isActive
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              ? 'bg-[#EAF3FF] text-[#1455B8] border border-[#C5DCFD]'
                               : 'bg-slate-100 text-slate-500'
                           }`}
                         >
@@ -3024,7 +3460,7 @@ export function AdminDashboard({
                     />
                     <button
                       type="submit"
-                      className="min-h-[40px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                      className="min-h-[40px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold"
                     >
                       Add Plan
                     </button>
@@ -3033,9 +3469,9 @@ export function AdminDashboard({
               )}
 
               {/* Sponsorship Payments Verification Table */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-200">
-                  <h2 className="text-sm font-bold text-slate-900">Sponsorship Payments Queue</h2>
+                  <h2 className="text-sm font-bold text-[#14213D]">Sponsorship Payments Queue</h2>
                 </div>
                 <div className="divide-y divide-slate-100">
                   {sponsorshipData.payments.length === 0 ? (
@@ -3051,7 +3487,7 @@ export function AdminDashboard({
                             <span
                               className={`font-bold uppercase ${
                                 pay.status === 'confirmed'
-                                  ? 'text-emerald-700'
+                                  ? 'text-[#1455B8]'
                                   : pay.status === 'rejected'
                                     ? 'text-red-600'
                                     : pay.status === 'expired'
@@ -3093,7 +3529,7 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={() => handleProcessPayment(pay, 'confirm')}
-                              className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                              className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Confirm &amp; Activate
@@ -3153,7 +3589,7 @@ export function AdminDashboard({
                             rep.status === 'open'
                               ? 'text-red-600'
                               : rep.status === 'resolved'
-                                ? 'text-emerald-700'
+                                ? 'text-[#1455B8]'
                                 : 'text-slate-500'
                           }`}
                         >
@@ -3182,7 +3618,16 @@ export function AdminDashboard({
                               Delete Profile
                             </button>
                           )}
-                          {rep.listingType !== 'dating' && hasPerm('moderate_ads') && (
+                          {rep.listingType === 'social' && hasPerm('moderate_ads') && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSocialPost(rep.listingId)}
+                              className="min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                            >
+                              Remove Social Post
+                            </button>
+                          )}
+                          {rep.listingType !== 'dating' && rep.listingType !== 'social' && hasPerm('moderate_ads') && (
                             <button
                               type="button"
                               onClick={() => handleDeleteListing(rep.listingType, rep.listingId)}
@@ -3194,7 +3639,7 @@ export function AdminDashboard({
                           <button
                             type="button"
                             onClick={() => handleReportStatus(rep.id, 'resolved')}
-                            className="min-h-[36px] px-3 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold"
+                            className="min-h-[36px] px-3 rounded-lg border border-[#C5DCFD] bg-[#EAF3FF] text-[#1455B8] text-xs font-semibold"
                           >
                             Resolve
                           </button>
@@ -3367,19 +3812,19 @@ export function AdminDashboard({
 
                   <button
                     type="submit"
-                    className="min-h-[42px] px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                    className="min-h-[42px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
                   >
                     Create Admin Account
                   </button>
                 </form>
               )}
 
-              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100">
                 {adminAccounts.map((acc) => (
                   <div key={acc.id} className="p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="text-sm font-bold text-slate-900">
+                        <p className="text-sm font-bold text-[#14213D]">
                           {acc.fullName}{' '}
                           <span className="text-xs font-normal text-slate-500">(@{acc.username})</span>
                         </p>
@@ -3389,7 +3834,7 @@ export function AdminDashboard({
                             {acc.email || 'Not set'}
                           </span>
                         </p>
-                        <p className="text-xs font-semibold uppercase text-emerald-700 mt-0.5">
+                        <p className="text-xs font-semibold uppercase text-[#1877F2] mt-0.5">
                           {acc.role.replace('_', ' ')} · {acc.isActive ? 'Active' : 'Inactive'}
                         </p>
                       </div>
@@ -3435,7 +3880,7 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={() => handleSaveAdminEmail(acc)}
-                          className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                          className="min-h-[38px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
                         >
                           Save Email
                         </button>
@@ -3462,7 +3907,7 @@ export function AdminDashboard({
                             onClick={() => handleToggleAdminPermission(acc, perm)}
                             className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
                               enabled
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                ? 'bg-[#EAF3FF] text-[#1455B8] border-[#C5DCFD]'
                                 : 'bg-slate-50 text-slate-400 border-slate-200'
                             }`}
                           >
@@ -3481,18 +3926,18 @@ export function AdminDashboard({
           {section === 'logs' && (
             <div className="space-y-5">
               {hasPerm('manage_settings') && (
-                <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-sm font-bold text-slate-900">Platform Settings &amp; Backup</h2>
-                      <p className="text-xs text-slate-500">
+                      <h2 className="text-sm font-bold text-[#14213D]">Platform Settings &amp; Backup</h2>
+                      <p className="text-xs text-[#64748B]">
                         Configure sponsorship payment instructions, default listing expiry, or export a JSON snapshot.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={handleDownloadBackup}
-                      className="min-h-[40px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="min-h-[40px] px-3.5 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <Download className="w-4 h-4" />
                       Export JSON Backup
@@ -3510,7 +3955,7 @@ export function AdminDashboard({
                           maxLength={60}
                           value={siteName}
                           onChange={(e) => setSiteName(e.target.value)}
-                          placeholder="DATING WITH BOUNCER"
+                          placeholder="BLUEYAD"
                           className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
                         />
                       </div>
@@ -3564,7 +4009,7 @@ export function AdminDashboard({
                             </button>
                           )}
                         </div>
-                        {logoStatus && <p className="text-[11px] text-emerald-700 mt-1">{logoStatus}</p>}
+                        {logoStatus && <p className="text-[11px] text-[#1455B8] mt-1">{logoStatus}</p>}
                       </div>
 
                       <div>
@@ -3602,7 +4047,7 @@ export function AdminDashboard({
                             </button>
                           )}
                         </div>
-                        {faviconStatus && <p className="text-[11px] text-emerald-700 mt-1">{faviconStatus}</p>}
+                        {faviconStatus && <p className="text-[11px] text-[#1455B8] mt-1">{faviconStatus}</p>}
                       </div>
                     </div>
 
@@ -3633,7 +4078,7 @@ export function AdminDashboard({
                       </div>
                       <button
                         type="submit"
-                        className="min-h-[40px] px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                        className="min-h-[40px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
                       >
                         Save Settings
                       </button>
@@ -3643,27 +4088,128 @@ export function AdminDashboard({
               )}
 
               {hasPerm('view_logs') && (
-                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-slate-500" />
-                    <h2 className="text-sm font-bold text-slate-900">Security &amp; Audit Log</h2>
-                  </div>
-                  <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
-                    {logs.map((log) => (
-                      <div key={log.id} className="px-4 py-3 flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-sm text-slate-800">{log.summary}</p>
-                          <p className="text-xs text-slate-400">
-                            {log.actorType.toUpperCase()} · {log.actorName} · {log.action}
-                          </p>
-                        </div>
-                        <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                          {formatDateTime(log.createdAt)}
-                        </span>
+                <>
+                  {/* Notification Delivery Status */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Bell className="w-4 h-4 text-[#1877F2]" />
+                        <h2 className="text-sm font-bold text-[#14213D]">
+                          Notification Delivery Status
+                        </h2>
                       </div>
-                    ))}
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="font-semibold text-[#1455B8]">In-App: Active</span>
+                        <span
+                          className={`font-semibold ${
+                            notificationLogsData?.integrations.emailConfigured
+                              ? 'text-[#1455B8]'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          Email (Resend):{' '}
+                          {notificationLogsData?.integrations.emailConfigured
+                            ? 'Configured'
+                            : 'Credentials Needed'}
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            notificationLogsData?.integrations.whatsappConfigured
+                              ? 'text-[#1455B8]'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          WhatsApp Cloud:{' '}
+                          {notificationLogsData?.integrations.whatsappConfigured
+                            ? 'Configured'
+                            : 'Credentials Needed'}
+                        </span>
+                        <select
+                          value={notificationChannelFilter}
+                          onChange={(e) =>
+                            setNotificationChannelFilter(
+                              e.target.value as 'all' | 'in_app' | 'email' | 'whatsapp'
+                            )
+                          }
+                          className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                        >
+                          <option value="all">All Channels</option>
+                          <option value="in_app">In-App</option>
+                          <option value="email">Email</option>
+                          <option value="whatsapp">WhatsApp</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                      {!notificationLogsData || notificationLogsData.logs.length === 0 ? (
+                        <p className="p-6 text-center text-xs text-slate-500">
+                          No notification delivery records yet.
+                        </p>
+                      ) : (
+                        notificationLogsData.logs.map((nl) => (
+                          <div
+                            key={nl.id}
+                            className="px-4 py-2.5 flex items-start justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold uppercase text-[#1877F2]">
+                                  {nl.channel}
+                                </span>
+                                <span
+                                  className={`font-bold uppercase ${
+                                    nl.status === 'delivered'
+                                      ? 'text-[#1455B8]'
+                                      : nl.status === 'failed'
+                                        ? 'text-red-600'
+                                        : 'text-slate-500'
+                                  }`}
+                                >
+                                  {nl.status}
+                                </span>
+                                <span className="font-semibold text-[#14213D]">
+                                  {nl.userName} ({nl.recipient})
+                                </span>
+                              </div>
+                              <p className="text-slate-700 font-medium mt-0.5 truncate">
+                                {nl.title || `${nl.provider} delivery`}
+                              </p>
+                              {nl.detail && (
+                                <p className="text-[11px] text-slate-500 truncate">{nl.detail}</p>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                              {formatDateTime(nl.createdAt)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
-                </div>
+
+                  {/* Audit Log */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-slate-500" />
+                      <h2 className="text-sm font-bold text-slate-900">Security &amp; Audit Log</h2>
+                    </div>
+                    <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+                      {logs.map((log) => (
+                        <div key={log.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                          <div>
+                            <p className="text-sm text-slate-800">{log.summary}</p>
+                            <p className="text-xs text-slate-400">
+                              {log.actorType.toUpperCase()} · {log.actorName} · {log.action}
+                            </p>
+                          </div>
+                          <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                            {formatDateTime(log.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -3701,10 +4247,10 @@ export function AdminDashboard({
                     />
                   )}
                   <div className="min-w-0">
-                    <p className="font-bold text-slate-900 text-base flex items-center gap-1.5">
+                    <p className="font-bold text-[#14213D] text-base flex items-center gap-1.5">
                       <span>{inspectedUser.user.fullName}</span>
                       {inspectedUser.user.verificationStatus === 'verified' && (
-                        <BadgeCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" />
                       )}
                     </p>
                     <p className="text-xs text-slate-500">
@@ -3713,7 +4259,7 @@ export function AdminDashboard({
                       {inspectedUser.user.city}
                     </p>
                     <p className="text-xs font-semibold mt-1 capitalize">
-                      Verification: <span className="text-emerald-700">{inspectedUser.user.verificationStatus}</span> ·
+                      Verification: <span className="text-[#1877F2]">{inspectedUser.user.verificationStatus}</span> ·
                       Account: <span className="text-slate-700">{inspectedUser.user.accountStatus}</span>
                     </p>
                   </div>
@@ -3721,10 +4267,10 @@ export function AdminDashboard({
               </div>
 
               {/* Quick Super Admin / Manager Action Bar */}
-              <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1]">
                 <div className="mr-auto">
-                  <p className="text-[11px] font-semibold uppercase text-slate-500">Wallet Balance</p>
-                  <p className="text-lg font-extrabold text-emerald-800 tabular-nums">
+                  <p className="text-[11px] font-semibold uppercase text-[#64748B]">Wallet Balance</p>
+                  <p className="text-lg font-extrabold text-[#1455B8] tabular-nums">
                     ${Number(inspectedUser.user.walletBalanceUsd ?? 0).toFixed(2)} USD
                   </p>
                 </div>
@@ -3732,7 +4278,7 @@ export function AdminDashboard({
                   <button
                     type="button"
                     onClick={() => openWalletModal(inspectedUser.user)}
-                    className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                    className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                   >
                     <Wallet className="w-3.5 h-3.5" />
                     Add / Adjust Funds
@@ -3753,7 +4299,7 @@ export function AdminDashboard({
                     <button
                       type="button"
                       onClick={() => handleChangeVerification(inspectedUser.user, 'verified')}
-                      className="min-h-[36px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                      className="min-h-[36px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold inline-flex items-center gap-1"
                     >
                       <BadgeCheck className="w-3.5 h-3.5" />
                       Verify User
@@ -3771,8 +4317,8 @@ export function AdminDashboard({
 
               {inspectedUser.datingProfile && (
                 <div className="space-y-1.5 border-t border-slate-100 pt-3">
-                  <p className="text-xs font-bold uppercase text-rose-900">Singles Dating Profile</p>
-                  <div className="p-2.5 rounded-lg bg-rose-50/50 border border-rose-200 flex items-center justify-between gap-2 text-xs">
+                  <p className="text-xs font-bold uppercase text-[#1877F2]">Singles Dating Profile</p>
+                  <div className="p-2.5 rounded-lg bg-[#EAF3FF]/60 border border-[#C5DCFD] flex items-center justify-between gap-2 text-xs">
                     <div>
                       <strong>{inspectedUser.datingProfile.displayName}</strong> ({inspectedUser.datingProfile.age} ·{' '}
                       {inspectedUser.datingProfile.gender} · {inspectedUser.datingProfile.city}) —{' '}
@@ -3782,7 +4328,7 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => handleApproveDatingFromInspect(inspectedUser.datingProfile!.id)}
-                        className="min-h-[30px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                        className="min-h-[30px] px-2.5 rounded bg-[#1877F2] hover:bg-[#1455B8] text-white text-[11px] font-semibold shrink-0"
                       >
                         Approve Profile
                       </button>
@@ -3807,7 +4353,7 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => handleApproveFromInspect('job', j.id, j.title)}
-                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                        className="min-h-[28px] px-2.5 rounded bg-[#1877F2] hover:bg-[#1455B8] text-white text-[11px] font-semibold shrink-0"
                       >
                         Approve Ad
                       </button>
@@ -3826,7 +4372,7 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => handleApproveFromInspect('market', m.id, m.title)}
-                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                        className="min-h-[28px] px-2.5 rounded bg-[#1877F2] hover:bg-[#1455B8] text-white text-[11px] font-semibold shrink-0"
                       >
                         Approve Ad
                       </button>
@@ -3845,7 +4391,7 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => handleApproveFromInspect('house', h.id, h.title)}
-                        className="min-h-[28px] px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold shrink-0"
+                        className="min-h-[28px] px-2.5 rounded bg-[#1877F2] hover:bg-[#1455B8] text-white text-[11px] font-semibold shrink-0"
                       >
                         Approve Ad
                       </button>
@@ -3871,7 +4417,7 @@ export function AdminDashboard({
                         </div>
                         <span
                           className={`font-bold tabular-nums shrink-0 ${
-                            wt.type === 'debit' ? 'text-red-600' : 'text-emerald-700'
+                            wt.type === 'debit' ? 'text-red-600' : 'text-[#1455B8]'
                           }`}
                         >
                           {wt.type === 'debit' ? '-' : '+'}${wt.amountUsd.toFixed(2)}
@@ -4045,10 +4591,10 @@ export function AdminDashboard({
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Manage User Wallet</h3>
-                <p className="text-xs text-slate-500">
+                <h3 className="text-base font-bold text-[#14213D]">Manage User Wallet</h3>
+                <p className="text-xs text-[#64748B]">
                   {walletModalUser.fullName} · Current Balance:{' '}
-                  <strong className="text-emerald-800 tabular-nums">
+                  <strong className="text-[#1455B8] tabular-nums">
                     ${Number(walletModalUser.walletBalanceUsd ?? 0).toFixed(2)} USD
                   </strong>
                 </p>
@@ -4064,7 +4610,7 @@ export function AdminDashboard({
                 onClick={() => setWalletTxType('credit')}
                 className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
                   walletTxType === 'credit'
-                    ? 'bg-emerald-700 text-white'
+                    ? 'bg-[#1877F2] text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -4093,7 +4639,7 @@ export function AdminDashboard({
                     onClick={() => setWalletAmount(preset)}
                     className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold tabular-nums ${
                       walletAmount === preset
-                        ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                        ? 'border-[#1877F2] bg-[#EAF3FF] text-[#1455B8]'
                         : 'border-slate-200 hover:bg-slate-50 text-slate-700'
                     }`}
                   >
@@ -4129,7 +4675,7 @@ export function AdminDashboard({
               disabled={walletSubmitting}
               className={`w-full min-h-[44px] rounded-lg text-white text-sm font-semibold disabled:opacity-60 ${
                 walletTxType === 'credit'
-                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  ? 'bg-[#1877F2] hover:bg-[#1455B8]'
                   : 'bg-red-600 hover:bg-red-700'
               }`}
             >
@@ -4198,7 +4744,7 @@ export function AdminDashboard({
                   handleModerateListing(previewListing, 'approve');
                   setPreviewListing(null);
                 }}
-                className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold"
+                className="min-h-[38px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
               >
                 Approve Listing
               </button>
@@ -4394,6 +4940,84 @@ export function AdminDashboard({
               Confirm Refund &amp; Revoke Access
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Reject Wallet Top-Up Modal */}
+      {topupRejectDialog && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => setTopupRejectDialog(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleProcessWalletTopup(
+                topupRejectDialog.topup,
+                'reject',
+                topupRejectDialog.reason
+              );
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#14213D]">Reject Wallet Top-Up</h3>
+              <button type="button" onClick={() => setTopupRejectDialog(null)}>
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+            <p className="text-xs text-[#64748B]">
+              Provide a clear reason for rejecting{' '}
+              <strong>${topupRejectDialog.topup.amountUsd.toFixed(2)} USD</strong> (Ref:{' '}
+              {topupRejectDialog.topup.reference}) from{' '}
+              <strong>{topupRejectDialog.topup.userName}</strong>.
+            </p>
+            <textarea
+              required
+              minLength={3}
+              rows={3}
+              value={topupRejectDialog.reason}
+              onChange={(e) =>
+                setTopupRejectDialog((prev) =>
+                  prev ? { ...prev, reason: e.target.value } : null
+                )
+              }
+              placeholder="e.g. Transaction reference not found or proof mismatch..."
+              className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[42px] rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold"
+            >
+              Reject &amp; Notify User
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Proof of Payment Lightbox */}
+      {topupProofPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4"
+          onClick={() => setTopupProofPreview(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl p-3 max-w-lg w-full space-y-3"
+          >
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-bold text-[#14213D]">Proof of Payment</span>
+              <button type="button" onClick={() => setTopupProofPreview(null)}>
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+            <img
+              src={topupProofPreview}
+              alt="Proof of payment enlarged"
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-50"
+            />
+          </div>
         </div>
       )}
     </div>

@@ -10,9 +10,11 @@ import {
   houses,
   jobs,
   marketItems,
+  notificationDeliveryLogs,
   notifications,
   platformSettings,
   reports,
+  socialPosts,
   sponsorshipPayments,
   sponsorshipPlans,
   users,
@@ -587,6 +589,61 @@ async function runInitialSeed(): Promise<void> {
       await db.insert(datingProfiles).values(profilesToInsert).onConflictDoNothing();
     }
   }
+
+  // 7. Seed initial BLUEYAD community social posts if empty
+  const existingSocial = await db.select({ value: count() }).from(socialPosts);
+  if ((existingSocial[0]?.value ?? 0) === 0) {
+    let [seedUser] = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, 'community-seed-zim'))
+      .limit(1);
+
+    if (!seedUser) {
+      const [insertedSeed] = await db
+        .insert(users)
+        .values({
+          uid: 'community-seed-zim',
+          email: 'community@blueyad.co.zw',
+          fullName: 'Kudakwashe Moyo',
+          phone: '+263772410885',
+          whatsapp: '+263772410885',
+          city: 'Harare',
+          verificationStatus: 'verified',
+          accountStatus: 'active',
+        })
+        .onConflictDoNothing()
+        .returning();
+      seedUser = insertedSeed;
+    }
+
+    if (seedUser) {
+      await db.insert(socialPosts).values([
+        {
+          userId: seedUser.id,
+          authorName: seedUser.fullName,
+          authorAvatar: seedUser.avatar,
+          location: 'Harare',
+          category: 'Community',
+          content:
+            'Welcome to BLUEYAD — Connect, discover, and grow! Share updates with your community, explore verified job openings, houses to rent, marketplace deals, and meet genuine singles across Zimbabwe.',
+          isApproved: true,
+          createdAt: new Date(now - Math.round(hour * 0.5)),
+        },
+        {
+          userId: seedUser.id,
+          authorName: seedUser.fullName,
+          authorAvatar: seedUser.avatar,
+          location: 'Bulawayo',
+          category: 'Opportunities',
+          content:
+            'Tip for job seekers & landlords on BLUEYAD: verify your account from your profile menu so members can trust your listings right away.',
+          isApproved: true,
+          createdAt: new Date(now - hour * 7),
+        },
+      ]);
+    }
+  }
 }
 
 export async function expireStaleSponsorships(): Promise<void> {
@@ -677,19 +734,195 @@ export async function logAudit(params: {
   }
 }
 
+export async function dispatchExternalEmail(params: {
+  to: string;
+  subject: string;
+  text: string;
+}): Promise<{ status: 'delivered' | 'skipped_not_configured' | 'failed'; provider: string; detail: string }> {
+  const apiKey = (process.env.RESEND_API_KEY ?? '').trim();
+  const from = (process.env.EMAIL_FROM ?? '').trim();
+  if (!apiKey || !from) {
+    return {
+      status: 'skipped_not_configured',
+      provider: 'resend',
+      detail: 'Email credentials (RESEND_API_KEY / EMAIL_FROM) are not configured.',
+    };
+  }
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        subject: params.subject,
+        text: params.text,
+      }),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      return {
+        status: 'failed',
+        provider: 'resend',
+        detail: `HTTP ${resp.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+    return { status: 'delivered', provider: 'resend', detail: 'Email sent via Resend' };
+  } catch (err) {
+    return {
+      status: 'failed',
+      provider: 'resend',
+      detail: err instanceof Error ? err.message : 'Email request failed',
+    };
+  }
+}
+
+export async function dispatchExternalWhatsApp(params: {
+  toPhone: string;
+  message: string;
+}): Promise<{ status: 'delivered' | 'skipped_not_configured' | 'failed'; provider: string; detail: string }> {
+  const token = (process.env.WHATSAPP_CLOUD_TOKEN ?? '').trim();
+  const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim();
+  if (!token || !phoneNumberId) {
+    return {
+      status: 'skipped_not_configured',
+      provider: 'whatsapp_cloud',
+      detail: 'WhatsApp credentials (WHATSAPP_CLOUD_TOKEN / WHATSAPP_PHONE_NUMBER_ID) are not configured.',
+    };
+  }
+  const cleanDigits = params.toPhone.replace(/[^\d]/g, '');
+  if (cleanDigits.length < 9) {
+    return {
+      status: 'failed',
+      provider: 'whatsapp_cloud',
+      detail: 'Recipient has no valid WhatsApp phone number.',
+    };
+  }
+  try {
+    const resp = await fetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: cleanDigits,
+        type: 'text',
+        text: { body: params.message.slice(0, 1000) },
+      }),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      return {
+        status: 'failed',
+        provider: 'whatsapp_cloud',
+        detail: `HTTP ${resp.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+    return {
+      status: 'delivered',
+      provider: 'whatsapp_cloud',
+      detail: 'Message sent via WhatsApp Cloud API',
+    };
+  } catch (err) {
+    return {
+      status: 'failed',
+      provider: 'whatsapp_cloud',
+      detail: err instanceof Error ? err.message : 'WhatsApp delivery error',
+    };
+  }
+}
+
 export async function notifyUser(params: {
   userId: number;
   title: string;
   message: string;
-  category: 'approval' | 'verification' | 'sponsorship' | 'account' | 'dating' | 'payment';
+  category:
+    | 'approval'
+    | 'verification'
+    | 'sponsorship'
+    | 'account'
+    | 'dating'
+    | 'payment'
+    | 'social'
+    | 'wallet';
+  sendExternal?: boolean;
 }): Promise<void> {
   try {
-    await db.insert(notifications).values({
-      userId: params.userId,
-      title: params.title,
-      message: params.message,
-      category: params.category,
-    });
+    const [inserted] = await db
+      .insert(notifications)
+      .values({
+        userId: params.userId,
+        title: params.title,
+        message: params.message,
+        category: params.category,
+      })
+      .returning();
+
+    const [targetUser] = await db
+      .select({ email: users.email, whatsapp: users.whatsapp, phone: users.phone })
+      .from(users)
+      .where(eq(users.id, params.userId))
+      .limit(1);
+
+    const logRows: Array<typeof notificationDeliveryLogs.$inferInsert> = [
+      {
+        notificationId: inserted?.id ?? null,
+        userId: params.userId,
+        channel: 'in_app',
+        recipient: targetUser?.email ?? `user:${params.userId}`,
+        status: 'delivered',
+        provider: 'internal',
+        detail: params.title,
+      },
+    ];
+
+    const shouldTryExternal =
+      params.sendExternal !== false &&
+      ['approval', 'verification', 'payment', 'wallet', 'account', 'sponsorship'].includes(
+        params.category
+      );
+
+    if (shouldTryExternal && targetUser) {
+      if (targetUser.email && !targetUser.email.endsWith('@firebase.user')) {
+        const emailRes = await dispatchExternalEmail({
+          to: targetUser.email,
+          subject: `BLUEYAD: ${params.title}`,
+          text: `${params.title}\n\n${params.message}\n\n— BLUEYAD (CONNECT. DISCOVER. GROW.)`,
+        });
+        logRows.push({
+          notificationId: inserted?.id ?? null,
+          userId: params.userId,
+          channel: 'email',
+          recipient: targetUser.email,
+          status: emailRes.status,
+          provider: emailRes.provider,
+          detail: emailRes.detail,
+        });
+      }
+      const waTarget = targetUser.whatsapp || targetUser.phone;
+      if (waTarget) {
+        const waRes = await dispatchExternalWhatsApp({
+          toPhone: waTarget,
+          message: `BLUEYAD — ${params.title}: ${params.message}`,
+        });
+        logRows.push({
+          notificationId: inserted?.id ?? null,
+          userId: params.userId,
+          channel: 'whatsapp',
+          recipient: waTarget,
+          status: waRes.status,
+          provider: waRes.provider,
+          detail: waRes.detail,
+        });
+      }
+    }
+
+    await db.insert(notificationDeliveryLogs).values(logRows);
   } catch (error) {
     console.error('Failed to write notification:', error);
   }

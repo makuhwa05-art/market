@@ -1,10 +1,35 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import type { NotificationItem, UserProfile, WalletTransaction } from '../types';
 
+const USER_TOKEN_KEY = 'blueyad_user_token';
+
+function readStoredUserToken(): string | null {
+  try {
+    const val = window.localStorage.getItem(USER_TOKEN_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredUserToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(USER_TOKEN_KEY, token);
+    } else {
+      window.localStorage.removeItem(USER_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 export interface RegisterPayload {
   fullName: string;
+  firstName?: string;
+  surname?: string;
   email: string;
   password: string;
   phone: string;
@@ -35,8 +60,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  // Held strictly in React memory for session security
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => readStoredUserToken());
   const [user, setUser] = useState<UserProfile | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
@@ -52,6 +76,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        writeStoredUserToken(null);
+      }
       throw new Error(data.error || 'Could not load your account profile.');
     }
     setToken(idToken);
@@ -64,17 +91,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    let active = true;
+    const unsubscribe = onIdTokenChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+
       if (!firebaseUser) {
-        if (authMethodRef.current !== 'credentials') {
-          authMethodRef.current = null;
-          setAuthMethod(null);
-          setToken(null);
-          setUser(null);
-          setNotifications([]);
-          setWalletTransactions([]);
-          setUnreadCount(0);
+        if (authMethodRef.current === 'credentials') {
+          setLoading(false);
+          return;
         }
+        const storedToken = readStoredUserToken();
+        if (storedToken) {
+          try {
+            authMethodRef.current = 'credentials';
+            setAuthMethod('credentials');
+            await syncWithBackend(storedToken);
+          } catch {
+            if (!active) return;
+            writeStoredUserToken(null);
+            authMethodRef.current = null;
+            setAuthMethod(null);
+            setToken(null);
+            setUser(null);
+            setNotifications([]);
+            setWalletTransactions([]);
+            setUnreadCount(0);
+          } finally {
+            if (active) setLoading(false);
+          }
+          return;
+        }
+
+        authMethodRef.current = null;
+        setAuthMethod(null);
+        setToken(null);
+        setUser(null);
+        setNotifications([]);
+        setWalletTransactions([]);
+        setUnreadCount(0);
         setLoading(false);
         return;
       }
@@ -82,20 +136,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         authMethodRef.current = 'firebase';
         setAuthMethod('firebase');
+        writeStoredUserToken(null);
         const idToken = await firebaseUser.getIdToken();
+        if (!active) return;
         await syncWithBackend(idToken);
       } catch (err) {
+        if (!active) return;
         authMethodRef.current = null;
         setAuthMethod(null);
         setAuthError(err instanceof Error ? err.message : 'Account sign-in failed.');
         setToken(null);
         setUser(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [syncWithBackend]);
 
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
@@ -104,6 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       authMethodRef.current = 'firebase';
       setAuthMethod('firebase');
+      writeStoredUserToken(null);
       const idToken = await cred.user.getIdToken();
       return await syncWithBackend(idToken);
     } catch (err) {
@@ -126,17 +187,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(message);
       throw new Error(message);
     }
-    if (auth.currentUser) {
-      await signOut(auth).catch(() => {});
-    }
     authMethodRef.current = 'credentials';
     setAuthMethod('credentials');
+    writeStoredUserToken(data.token);
     setToken(data.token);
     setUser(data.user);
     setNotifications(data.notifications ?? []);
     setWalletTransactions([]);
     setUnreadCount(Number(data.unreadCount ?? 0));
     setAuthError('');
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
     return data.user as UserProfile;
   }, []);
 
@@ -154,17 +216,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthError(message);
         throw new Error(message);
       }
-      if (auth.currentUser) {
-        await signOut(auth).catch(() => {});
-      }
       authMethodRef.current = 'credentials';
       setAuthMethod('credentials');
+      writeStoredUserToken(data.token);
       setToken(data.token);
       setUser(data.user);
       setNotifications(data.notifications ?? []);
       setWalletTransactions(data.walletTransactions ?? []);
       setUnreadCount(Number(data.unreadCount ?? 0));
       setAuthError('');
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
+      }
       return data.user as UserProfile;
     },
     []
@@ -186,8 +249,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await syncWithBackend(idToken);
       return;
     }
-    if (token) {
-      await syncWithBackend(token);
+    const activeToken = token || readStoredUserToken();
+    if (activeToken) {
+      await syncWithBackend(activeToken);
     }
   }, [syncWithBackend, token]);
 
@@ -196,10 +260,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const markNotificationsRead = useCallback(async () => {
-    if (!token) return;
+    const activeToken = token || readStoredUserToken();
+    if (!activeToken) return;
     const res = await fetch('/api/auth/notifications/read', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${activeToken}` },
     });
     if (res.ok) {
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
@@ -210,6 +275,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     authMethodRef.current = null;
     setAuthMethod(null);
+    writeStoredUserToken(null);
     if (auth.currentUser) {
       await signOut(auth);
     }
@@ -222,8 +288,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const authHeaders = useCallback((): Record<string, string> => {
-    if (!token) return {};
-    return { Authorization: `Bearer ${token}` };
+    const activeToken = token || (authMethodRef.current === 'credentials' ? readStoredUserToken() : null);
+    if (!activeToken) return {};
+    return { Authorization: `Bearer ${activeToken}` };
   }, [token]);
 
   return (

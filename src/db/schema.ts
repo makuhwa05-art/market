@@ -20,11 +20,13 @@ export const users = pgTable('users', {
   phone: text('phone').notNull().default(''),
   whatsapp: text('whatsapp').notNull().default(''),
   city: text('city').notNull().default('Harare'),
+  bio: text('bio'),
   avatar: text('avatar'),
   datingOptIn: text('dating_opt_in').notNull().default('unset'), // 'unset' | 'yes' | 'no'
   verificationStatus: text('verification_status').notNull().default('unverified'),
   verificationNote: text('verification_note'),
   accountStatus: text('account_status').notNull().default('active'),
+  tokenVersion: integer('token_version').notNull().default(1),
   walletBalanceUsd: doublePrecision('wallet_balance_usd').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -335,10 +337,126 @@ export const platformSettings = pgTable('platform_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const socialPosts = pgTable('social_posts', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  authorName: text('author_name').notNull(),
+  authorAvatar: text('author_avatar'),
+  location: text('location').notNull().default('Harare'),
+  category: text('category').notNull().default('general'), // 'general' | 'community' | 'update'
+  content: text('content').notNull(),
+  imageUrl: text('image_url'),
+  likesCount: integer('likes_count').notNull().default(0),
+  commentsCount: integer('comments_count').notNull().default(0),
+  sharesCount: integer('shares_count').notNull().default(0),
+  isApproved: boolean('is_approved').notNull().default(true),
+  editedAt: timestamp('edited_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const socialLikes = pgTable(
+  'social_likes',
+  {
+    id: serial('id').primaryKey(),
+    targetType: text('target_type').notNull(), // 'social' | 'job' | 'market' | 'house' | 'single'
+    targetId: integer('target_id').notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('social_likes_target_user_idx').on(table.targetType, table.targetId, table.userId)]
+);
+
+export const socialComments = pgTable('social_comments', {
+  id: serial('id').primaryKey(),
+  targetType: text('target_type').notNull(), // 'social' | 'job' | 'market' | 'house' | 'single'
+  targetId: integer('target_id').notNull(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  authorName: text('author_name').notNull(),
+  authorAvatar: text('author_avatar'),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const socialShares = pgTable('social_shares', {
+  id: serial('id').primaryKey(),
+  targetType: text('target_type').notNull(),
+  targetId: integer('target_id').notNull(),
+  userId: integer('user_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const walletTopups = pgTable('wallet_topups', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  amountUsd: doublePrecision('amount_usd').notNull(),
+  paymentMethod: text('payment_method').notNull(), // 'paynow' | 'paypal' | 'ecocash' | 'innbucks' | 'bank_transfer'
+  reference: text('reference').notNull(),
+  proofImageUrl: text('proof_image_url'),
+  status: text('status').notNull().default('pending'), // 'pending' | 'approved' | 'failed' | 'rejected'
+  paymentTransactionId: integer('payment_transaction_id').references(() => paymentTransactions.id),
+  note: text('note'),
+  adminNote: text('admin_note'),
+  reviewedByAdminId: integer('reviewed_by_admin_id'),
+  reviewedAt: timestamp('reviewed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const passwordResetTokens = pgTable('password_reset_tokens', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  email: text('email').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
+  createdByAdminId: integer('created_by_admin_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const savedListings = pgTable(
+  'saved_listings',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    targetType: text('target_type').notNull(), // 'job' | 'house' | 'market' | 'social'
+    targetId: integer('target_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('saved_listings_user_target_idx').on(table.userId, table.targetType, table.targetId)]
+);
+
+export const notificationDeliveryLogs = pgTable('notification_delivery_logs', {
+  id: serial('id').primaryKey(),
+  notificationId: integer('notification_id').references(() => notifications.id, { onDelete: 'set null' }),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  channel: text('channel').notNull(), // 'in_app' | 'email' | 'whatsapp'
+  recipient: text('recipient').notNull().default(''),
+  status: text('status').notNull(), // 'delivered' | 'skipped_not_configured' | 'failed'
+  provider: text('provider').notNull().default('internal'),
+  detail: text('detail').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many, one }) => ({
   jobs: many(jobs),
   marketItems: many(marketItems),
   houses: many(houses),
+  socialPosts: many(socialPosts),
   sponsorshipPayments: many(sponsorshipPayments),
   paymentTransactions: many(paymentTransactions),
   walletTransactions: many(walletTransactions),
@@ -348,6 +466,27 @@ export const usersRelations = relations(users, ({ many, one }) => ({
     references: [datingProfiles.userId],
   }),
   notifications: many(notifications),
+}));
+
+export const socialPostsRelations = relations(socialPosts, ({ one }) => ({
+  author: one(users, {
+    fields: [socialPosts.userId],
+    references: [users.id],
+  }),
+}));
+
+export const socialLikesRelations = relations(socialLikes, ({ one }) => ({
+  user: one(users, {
+    fields: [socialLikes.userId],
+    references: [users.id],
+  }),
+}));
+
+export const socialCommentsRelations = relations(socialComments, ({ one }) => ({
+  user: one(users, {
+    fields: [socialComments.userId],
+    references: [users.id],
+  }),
 }));
 
 export const jobsRelations = relations(jobs, ({ one }) => ({
@@ -411,6 +550,20 @@ export const notificationsRelations = relations(notifications, ({ one }) => ({
 export const walletTransactionsRelations = relations(walletTransactions, ({ one }) => ({
   user: one(users, {
     fields: [walletTransactions.userId],
+    references: [users.id],
+  }),
+}));
+
+export const walletTopupsRelations = relations(walletTopups, ({ one }) => ({
+  user: one(users, {
+    fields: [walletTopups.userId],
+    references: [users.id],
+  }),
+}));
+
+export const savedListingsRelations = relations(savedListings, ({ one }) => ({
+  user: one(users, {
+    fields: [savedListings.userId],
     references: [users.id],
   }),
 }));

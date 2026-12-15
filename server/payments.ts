@@ -11,6 +11,7 @@ import {
   sponsorshipPayments,
   sponsorshipPlans,
   users,
+  walletTopups,
   walletTransactions,
 } from '../src/db/schema.ts';
 import { logAudit, notifyUser } from './repository.ts';
@@ -20,7 +21,8 @@ export type PaymentFeatureType =
   | 'dating_package'
   | 'sponsored_job'
   | 'sponsored_market'
-  | 'sponsored_house';
+  | 'sponsored_house'
+  | 'wallet_topup';
 
 export function getGatewayCapabilities() {
   const paynowConfigured = Boolean(
@@ -246,7 +248,7 @@ export async function createPayPalOrder(params: {
         },
       ],
       application_context: {
-        brand_name: 'DATING WITH BOUNCER Zimbabwe',
+        brand_name: 'BLUEYAD',
         user_action: 'PAY_NOW',
         return_url: returnUrl,
         cancel_url: cancelUrl,
@@ -367,7 +369,7 @@ export async function executePayPalRefund(params: {
           currency_code: 'USD',
           value: params.amountUsd.toFixed(2),
         },
-        note_to_payer: (params.note || 'Refund processed by DATING WITH BOUNCER Zimbabwe').slice(0, 200),
+        note_to_payer: (params.note || 'Refund processed by BLUEYAD').slice(0, 200),
       }),
     }
   );
@@ -531,6 +533,41 @@ export async function fulfillPaidTransaction(params: {
           confirmedByAdminId: params.adminId ?? null,
         });
       }
+    } else if (existing.featureType === 'wallet_topup') {
+      const [creditedUser] = await tx
+        .update(users)
+        .set({
+          walletBalanceUsd: sql`ROUND((${users.walletBalanceUsd} + ${existing.amountUsd})::numeric, 2)::double precision`,
+          updatedAt: now,
+        })
+        .where(eq(users.id, existing.userId))
+        .returning();
+
+      if (!creditedUser) {
+        throw new Error('User account linked to wallet top-up no longer exists.');
+      }
+
+      await tx
+        .update(walletTopups)
+        .set({
+          status: 'approved',
+          reviewedByAdminId: params.adminId ?? null,
+          adminNote: params.adminNote ?? `Verified via ${existing.gateway.toUpperCase()}`,
+          reviewedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(walletTopups.paymentTransactionId, existing.id));
+
+      await tx.insert(walletTransactions).values({
+        userId: existing.userId,
+        adminId: params.adminId ?? null,
+        actorName: params.adminName || `${existing.gateway.toUpperCase()} Gateway`,
+        type: 'credit',
+        amountUsd: existing.amountUsd,
+        balanceAfterUsd: creditedUser.walletBalanceUsd,
+        reference: existing.merchantReference,
+        note: `Wallet top-up via ${existing.gateway.toUpperCase()}`,
+      });
     }
 
     return { alreadyPaid: false, transaction: updatedTx };
@@ -543,12 +580,21 @@ export async function fulfillPaidTransaction(params: {
       title:
         txRow.featureType === 'dating_package'
           ? 'Dating Package Activated'
-          : 'Sponsorship Payment Confirmed',
+          : txRow.featureType === 'wallet_topup'
+            ? 'Wallet Credited'
+            : 'Sponsorship Payment Confirmed',
       message:
         txRow.featureType === 'dating_package'
-          ? `Your $${txRow.amountUsd} payment for "${txRow.targetTitle}" is confirmed. You can now choose singles on the Singles tab.`
-          : `Your $${txRow.amountUsd} payment for "${txRow.targetTitle}" is confirmed and sponsorship is now active.`,
-      category: txRow.featureType === 'dating_package' ? 'dating' : 'payment',
+          ? `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed. You can now choose singles on the Singles tab.`
+          : txRow.featureType === 'wallet_topup'
+            ? `$${txRow.amountUsd.toFixed(2)} USD from your ${txRow.gateway.toUpperCase()} top-up (${txRow.merchantReference}) has been credited to your BLUEYAD Wallet.`
+            : `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed and sponsorship is now active.`,
+      category:
+        txRow.featureType === 'dating_package'
+          ? 'dating'
+          : txRow.featureType === 'wallet_topup'
+            ? 'wallet'
+            : 'payment',
     });
 
     await logAudit({
@@ -563,6 +609,47 @@ export async function fulfillPaidTransaction(params: {
   }
 
   return result;
+}
+
+export async function markCentralTransactionFailed(params: {
+  transactionId: number;
+  reason: string;
+  gatewayReference?: string | null;
+}) {
+  const now = new Date();
+  const [updated] = await db
+    .update(paymentTransactions)
+    .set({
+      status: 'failed',
+      adminNote: params.reason,
+      ...(params.gatewayReference ? { gatewayReference: params.gatewayReference } : {}),
+      updatedAt: now,
+    })
+    .where(and(eq(paymentTransactions.id, params.transactionId), eq(paymentTransactions.status, 'pending')))
+    .returning();
+
+  if (!updated) return null;
+
+  if (updated.featureType === 'wallet_topup') {
+    await db
+      .update(walletTopups)
+      .set({
+        status: 'failed',
+        adminNote: params.reason,
+        reviewedAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(walletTopups.paymentTransactionId, updated.id), eq(walletTopups.status, 'pending')));
+  }
+
+  await notifyUser({
+    userId: updated.userId,
+    title: 'Payment Failed',
+    message: `Your $${updated.amountUsd.toFixed(2)} payment (${updated.merchantReference}) did not complete: ${params.reason}`,
+    category: 'payment',
+  });
+
+  return updated;
 }
 
 export async function payWithUserWallet(params: {

@@ -58,10 +58,7 @@ export function PaymentCheckoutModal({
 
   if (!isOpen) return null;
 
-  const isBurgundy = accent === 'burgundy';
-  const primaryBtn = isBurgundy
-    ? 'bg-rose-900 hover:bg-rose-950 text-white'
-    : 'bg-emerald-700 hover:bg-emerald-800 text-white';
+  const primaryBtn = 'bg-[#1877F2] hover:bg-[#1455B8] text-white';
 
   const handleInitiate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,8 +170,8 @@ export function PaymentCheckoutModal({
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Secure USD Checkout</h2>
-            <p className="text-xs text-slate-500">Server-verified payment · DATING WITH BOUNCER</p>
+            <h2 className="text-base font-bold text-[#14213D]">Secure USD Checkout</h2>
+            <p className="text-xs text-[#64748B]">Server-verified payment · BLUEYAD</p>
           </div>
           <button
             type="button"
@@ -187,20 +184,12 @@ export function PaymentCheckoutModal({
         </div>
 
         <div className="overflow-y-auto p-5 space-y-4">
-          <div
-            className={`p-3.5 rounded-xl border ${
-              isBurgundy ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200'
-            } flex items-center justify-between gap-3`}
-          >
+          <div className="p-3.5 rounded-xl border bg-[#EAF3FF]/60 border-[#CFE2FF] flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-900 truncate">{itemTitle}</p>
-              {subtitle && <p className="text-xs text-slate-600 mt-0.5">{subtitle}</p>}
+              <p className="text-sm font-bold text-[#14213D] truncate">{itemTitle}</p>
+              {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
             </div>
-            <span
-              className={`text-lg font-extrabold tabular-nums shrink-0 ${
-                isBurgundy ? 'text-rose-900' : 'text-emerald-800'
-              }`}
-            >
+            <span className="text-lg font-extrabold tabular-nums shrink-0 text-[#1455B8]">
               ${amountUsd} USD
             </span>
           </div>
@@ -250,26 +239,24 @@ export function PaymentCheckoutModal({
                   onClick={() => canPayWithWallet && setGateway('wallet')}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
                     gateway === 'wallet'
-                      ? isBurgundy
-                        ? 'border-rose-900 bg-rose-50/50 ring-1 ring-rose-900'
-                        : 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700'
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
                       : canPayWithWallet
-                        ? 'border-slate-200 hover:bg-slate-50'
-                        : 'border-slate-200 bg-slate-50/70 opacity-65 cursor-not-allowed'
+                        ? 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
+                        : 'border-[#E5EAF1] bg-[#F7F9FC] opacity-65 cursor-not-allowed'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Wallet className="w-5 h-5 text-emerald-700 shrink-0" />
+                    <Wallet className="w-5 h-5 text-[#1877F2] shrink-0" />
                     <div>
-                      <p className="text-sm font-bold text-slate-900">Account Wallet (USD)</p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        Available balance: <strong className="text-slate-800">${walletBalance.toFixed(2)} USD</strong>
+                      <p className="text-sm font-bold text-[#14213D]">Account Wallet (USD)</p>
+                      <p className="text-xs text-[#64748B] tabular-nums">
+                        Available balance: <strong className="text-[#14213D]">${walletBalance.toFixed(2)} USD</strong>
                       </p>
                     </div>
                   </div>
                   <span
                     className={`text-[11px] font-semibold shrink-0 ${
-                      canPayWithWallet ? 'text-emerald-700' : 'text-slate-500'
+                      canPayWithWallet ? 'text-[#1877F2]' : 'text-[#64748B]'
                     }`}
                   >
                     {canPayWithWallet ? 'Instant' : 'Low Balance'}
@@ -281,22 +268,20 @@ export function PaymentCheckoutModal({
                   onClick={() => setGateway('paynow')}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
                     gateway === 'paynow'
-                      ? isBurgundy
-                        ? 'border-rose-900 bg-rose-50/50 ring-1 ring-rose-900'
-                        : 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700'
-                      : 'border-slate-200 hover:bg-slate-50'
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                      : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Smartphone className="w-5 h-5 text-slate-700 shrink-0" />
+                    <Smartphone className="w-5 h-5 text-[#14213D] shrink-0" />
                     <div>
-                      <p className="text-sm font-bold text-slate-900">Paynow Zimbabwe</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-sm font-bold text-[#14213D]">Paynow Zimbabwe</p>
+                      <p className="text-xs text-[#64748B]">
                         EcoCash, OneMoney, Zimswitch, Visa / Mastercard
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-600 shrink-0">
+                  <span className="text-[11px] font-semibold text-[#64748B] shrink-0">
                     {capabilities?.paynowConfigured ? 'Instant' : 'Setup Needed'}
                   </span>
                 </button>
@@ -306,22 +291,20 @@ export function PaymentCheckoutModal({
                   onClick={() => setGateway('paypal')}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
                     gateway === 'paypal'
-                      ? isBurgundy
-                        ? 'border-rose-900 bg-rose-50/50 ring-1 ring-rose-900'
-                        : 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700'
-                      : 'border-slate-200 hover:bg-slate-50'
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                      : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Globe className="w-5 h-5 text-slate-700 shrink-0" />
+                    <Globe className="w-5 h-5 text-[#14213D] shrink-0" />
                     <div>
-                      <p className="text-sm font-bold text-slate-900">PayPal (USD)</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-sm font-bold text-[#14213D]">PayPal (USD)</p>
+                      <p className="text-xs text-[#64748B]">
                         International PayPal account or debit/credit card
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-600 shrink-0">
+                  <span className="text-[11px] font-semibold text-[#64748B] shrink-0">
                     {capabilities?.paypalConfigured ? 'Instant' : 'Setup Needed'}
                   </span>
                 </button>
@@ -331,24 +314,22 @@ export function PaymentCheckoutModal({
                   onClick={() => setGateway('manual')}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
                     gateway === 'manual'
-                      ? isBurgundy
-                        ? 'border-rose-900 bg-rose-50/50 ring-1 ring-rose-900'
-                        : 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700'
-                      : 'border-slate-200 hover:bg-slate-50'
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                      : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <CreditCard className="w-5 h-5 text-slate-700 shrink-0" />
+                    <CreditCard className="w-5 h-5 text-[#14213D] shrink-0" />
                     <div>
-                      <p className="text-sm font-bold text-slate-900">
+                      <p className="text-sm font-bold text-[#14213D]">
                         EcoCash / InnBucks / Bank Reference
                       </p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-[#64748B]">
                         Submit transfer reference for admin verification
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0">Available</span>
+                  <span className="text-[11px] font-semibold text-[#1877F2] shrink-0">Available</span>
                 </button>
               </div>
 

@@ -849,7 +849,8 @@ export async function notifyUser(params: {
     | 'dating'
     | 'payment'
     | 'social'
-    | 'wallet';
+    | 'wallet'
+    | 'chat';
   sendExternal?: boolean;
 }): Promise<void> {
   try {
@@ -961,8 +962,11 @@ export async function upsertUserFromFirebase(params: {
 
 export async function getPublicJobs(params: {
   q?: string;
+  country?: string;
+  province?: string;
   location?: string;
   category?: string;
+  sort?: string;
   page: number;
   limit: number;
 }) {
@@ -978,6 +982,12 @@ export async function getPublicJobs(params: {
       or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
     ];
 
+    if (params.country && params.country !== 'All') {
+      conditions.push(ilike(jobs.country, params.country));
+    }
+    if (params.province && params.province !== 'All') {
+      conditions.push(ilike(jobs.province, params.province));
+    }
     if (params.location && params.location !== 'All') {
       conditions.push(ilike(jobs.location, params.location));
     }
@@ -998,6 +1008,12 @@ export async function getPublicJobs(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const orderByClauses =
+      params.sort === 'popular'
+        ? [desc(jobs.isSponsored), desc(jobs.viewsCount), desc(jobs.createdAt)]
+        : params.sort === 'recommended'
+          ? [desc(jobs.isSponsored), desc(sql`(${jobs.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(jobs.createdAt)]
+          : [desc(jobs.isSponsored), desc(jobs.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1013,7 +1029,7 @@ export async function getPublicJobs(params: {
         .from(jobs)
         .leftJoin(users, eq(jobs.userId, users.id))
         .where(whereClause)
-        .orderBy(desc(jobs.isSponsored), desc(jobs.createdAt))
+        .orderBy(...orderByClauses)
         .limit(params.limit)
         .offset(offset),
     ]);
@@ -1036,8 +1052,11 @@ export async function getPublicJobs(params: {
 
 export async function getPublicMarketItems(params: {
   q?: string;
+  country?: string;
+  province?: string;
   location?: string;
   category?: string;
+  sort?: string;
   page: number;
   limit: number;
 }) {
@@ -1053,6 +1072,12 @@ export async function getPublicMarketItems(params: {
       or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
     ];
 
+    if (params.country && params.country !== 'All') {
+      conditions.push(ilike(marketItems.country, params.country));
+    }
+    if (params.province && params.province !== 'All') {
+      conditions.push(ilike(marketItems.province, params.province));
+    }
     if (params.location && params.location !== 'All') {
       conditions.push(ilike(marketItems.location, params.location));
     }
@@ -1073,6 +1098,12 @@ export async function getPublicMarketItems(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const orderByClauses =
+      params.sort === 'popular'
+        ? [desc(marketItems.isSponsored), desc(marketItems.viewsCount), desc(marketItems.createdAt)]
+        : params.sort === 'recommended'
+          ? [desc(marketItems.isSponsored), desc(sql`(${marketItems.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(marketItems.createdAt)]
+          : [desc(marketItems.isSponsored), desc(marketItems.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1088,7 +1119,7 @@ export async function getPublicMarketItems(params: {
         .from(marketItems)
         .leftJoin(users, eq(marketItems.userId, users.id))
         .where(whereClause)
-        .orderBy(desc(marketItems.isSponsored), desc(marketItems.createdAt))
+        .orderBy(...orderByClauses)
         .limit(params.limit)
         .offset(offset),
     ]);
@@ -1111,8 +1142,11 @@ export async function getPublicMarketItems(params: {
 
 export async function getPublicHouses(params: {
   q?: string;
+  country?: string;
+  province?: string;
   location?: string;
   propertyType?: string;
+  sort?: string;
   page: number;
   limit: number;
 }) {
@@ -1128,6 +1162,12 @@ export async function getPublicHouses(params: {
       or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
     ];
 
+    if (params.country && params.country !== 'All') {
+      conditions.push(ilike(houses.country, params.country));
+    }
+    if (params.province && params.province !== 'All') {
+      conditions.push(ilike(houses.province, params.province));
+    }
     if (params.location && params.location !== 'All') {
       conditions.push(or(ilike(houses.city, params.location), ilike(houses.suburb, `%${params.location}%`))!);
     }
@@ -1148,6 +1188,12 @@ export async function getPublicHouses(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const orderByClauses =
+      params.sort === 'popular'
+        ? [desc(houses.isSponsored), desc(houses.viewsCount), desc(houses.createdAt)]
+        : params.sort === 'recommended'
+          ? [desc(houses.isSponsored), desc(sql`(${houses.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(houses.createdAt)]
+          : [desc(houses.isSponsored), desc(houses.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1163,7 +1209,7 @@ export async function getPublicHouses(params: {
         .from(houses)
         .leftJoin(users, eq(houses.userId, users.id))
         .where(whereClause)
-        .orderBy(desc(houses.isSponsored), desc(houses.createdAt))
+        .orderBy(...orderByClauses)
         .limit(params.limit)
         .offset(offset),
     ]);

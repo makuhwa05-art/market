@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { BadgeCheck, Bookmark, MessageCircle, Pencil, Trash2 } from 'lucide-react';
+import { BadgeCheck, Bookmark, Eye, MessageCircle, Pencil, Trash2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { HouseListing, JobListing, MarketListing } from '../types';
 import {
   buildHouseWhatsAppMessage,
@@ -94,6 +95,7 @@ export function JobCard({
   onEdit: () => void;
   onDelete: () => Promise<void>;
 }) {
+  const { t } = useAuth();
   const isClosed =
     job.lifecycleStatus === 'filled' ||
     job.lifecycleStatus === 'expired' ||
@@ -167,10 +169,16 @@ export function JobCard({
           {job.employmentType}
           <span aria-hidden="true"> · </span>
           {job.location}
+          {job.country && job.country !== 'Zimbabwe' ? `, ${job.country}` : ''}
           <span aria-hidden="true"> · </span>
           {job.category}
           <span aria-hidden="true"> · </span>
           {formatTimeAgo(job.createdAt)}
+          <span aria-hidden="true"> · </span>
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Eye className="w-3 h-3" aria-hidden="true" />
+            {job.viewsCount ?? 0} {t('feed.views', 'views')}
+          </span>
           {job.userId && onViewAuthor && (
             <>
               <span aria-hidden="true"> · </span>
@@ -244,6 +252,7 @@ export function MarketCard({
   onEdit: () => void;
   onDelete: () => Promise<void>;
 }) {
+  const { t } = useAuth();
   const isClosed =
     item.lifecycleStatus === 'sold' ||
     item.lifecycleStatus === 'expired' ||
@@ -325,8 +334,14 @@ export function MarketCard({
             {item.category}
             <span aria-hidden="true"> · </span>
             {item.location}
+            {item.country && item.country !== 'Zimbabwe' ? `, ${item.country}` : ''}
             <span aria-hidden="true"> · </span>
             {formatTimeAgo(item.createdAt)}
+            <span aria-hidden="true"> · </span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <Eye className="w-3 h-3" aria-hidden="true" />
+              {item.viewsCount ?? 0} {t('feed.views', 'views')}
+            </span>
             {item.userId && onViewAuthor && (
               <>
                 <span aria-hidden="true"> · </span>
@@ -387,6 +402,7 @@ export function HouseCard({
   onEdit: () => void;
   onDelete: () => Promise<void>;
 }) {
+  const { t } = useAuth();
   const isClosed =
     house.lifecycleStatus === 'rented' ||
     house.lifecycleStatus === 'expired' ||
@@ -473,8 +489,14 @@ export function HouseCard({
             {bedLabel}
             <span aria-hidden="true"> · </span>
             {house.suburb}, {house.city}
+            {house.country && house.country !== 'Zimbabwe' ? `, ${house.country}` : ''}
             <span aria-hidden="true"> · </span>
             {formatTimeAgo(house.createdAt)}
+            <span aria-hidden="true"> · </span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <Eye className="w-3 h-3" aria-hidden="true" />
+              {house.viewsCount ?? 0} {t('feed.views', 'views')}
+            </span>
             {house.userId && onViewAuthor && (
               <>
                 <span aria-hidden="true"> · </span>

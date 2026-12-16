@@ -8,10 +8,11 @@ import {
   ChevronRight,
   Heart,
   Home,
+  Languages,
   Layers,
   LayoutDashboard,
   LogOut,
-  MapPin,
+  MessageSquare,
   Plus,
   Search,
   ShoppingBag,
@@ -23,21 +24,27 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthProfileModal, type AccountModalTab } from './components/AuthProfileModal';
+import { ChatModal } from './components/ChatModal';
 import { DetailModal, type DetailSelection } from './components/DetailModal';
 import { HouseCard, JobCard, MarketCard } from './components/ListingCards';
+import { LocationSelector, type LocationValue } from './components/LocationSelector';
 import { PostModal, type EditTarget } from './components/PostModal';
 import { PublicProfileModal } from './components/PublicProfileModal';
 import { SinglesSection } from './components/SinglesSection';
 import { SocialFeed } from './components/SocialFeed';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import {
+  SUPPORTED_LANGUAGES,
+  normalizeLanguageCode,
+} from './i18n/translations';
+import {
   DEFAULT_JOB_CATEGORIES,
   DEFAULT_MARKET_CATEGORIES,
   HOUSE_TYPES,
-  ZIMBABWE_LOCATIONS,
 } from './types';
 import type {
   AdminAccount,
+  FeedSortMode,
   HouseListing,
   JobListing,
   MarketListing,
@@ -53,7 +60,16 @@ function MainApp({
   onOpenAdmin: () => void;
   isAdminSignedIn: boolean;
 }) {
-  const { user, unreadCount, authHeaders, logout } = useAuth();
+  const {
+    user,
+    unreadCount,
+    chatUnreadCount,
+    language,
+    setLanguage,
+    t,
+    authHeaders,
+    logout,
+  } = useAuth();
   const [activeTab, setActiveTab] = useState<TabType>('social');
   const [socialRefreshKey, setSocialRefreshKey] = useState(0);
 
@@ -80,7 +96,13 @@ function MainApp({
 
   // Search, filter & pagination state (dedicated Jobs, Houses, Market tabs)
   const [searchQuery, setSearchQuery] = useState('');
-  const [locationFilter, setLocationFilter] = useState('All');
+  const [locationFilter, setLocationFilter] = useState<LocationValue>({
+    country: 'All',
+    province: 'All',
+    city: 'All',
+    suburb: '',
+  });
+  const [sortMode, setSortMode] = useState<FeedSortMode>('recommended');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -112,6 +134,8 @@ function MainApp({
   const [detailSelection, setDetailSelection] = useState<DetailSelection | null>(null);
   const [resumePostAfterAuth, setResumePostAfterAuth] = useState(false);
   const [publicProfileUserId, setPublicProfileUserId] = useState<number | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -300,7 +324,10 @@ function MainApp({
     try {
       const params = new URLSearchParams();
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      if (locationFilter !== 'All') params.set('location', locationFilter);
+      if (locationFilter.country !== 'All') params.set('country', locationFilter.country);
+      if (locationFilter.province !== 'All') params.set('province', locationFilter.province);
+      if (locationFilter.city !== 'All') params.set('location', locationFilter.city);
+      params.set('sort', sortMode);
       if (categoryFilter !== 'All') {
         params.set(activeTab === 'houses' ? 'propertyType' : 'category', categoryFilter);
       }
@@ -335,7 +362,7 @@ function MainApp({
     } finally {
       setLoading(false);
     }
-  }, [activeTab, searchQuery, locationFilter, categoryFilter, page]);
+  }, [activeTab, searchQuery, locationFilter, sortMode, categoryFilter, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -529,7 +556,7 @@ function MainApp({
             onClick={() => {
               handleSelectTab('social');
               setSearchQuery('');
-              setLocationFilter('All');
+              setLocationFilter({ country: 'All', province: 'All', city: 'All', suburb: '' });
             }}
             className="inline-flex items-center gap-2.5 font-display text-base sm:text-lg font-extrabold tracking-tight text-[#14213D] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2] rounded"
           >
@@ -564,7 +591,7 @@ function MainApp({
               }`}
             >
               <Users className="w-4 h-4" aria-hidden="true" />
-              Social
+              {t('nav.social', 'Social')}
             </button>
             <button
               type="button"
@@ -576,7 +603,7 @@ function MainApp({
               }`}
             >
               <Heart className="w-4 h-4" aria-hidden="true" />
-              Singles
+              {t('nav.singles', 'Singles')}
             </button>
             <button
               type="button"
@@ -588,7 +615,7 @@ function MainApp({
               }`}
             >
               <Briefcase className="w-4 h-4" aria-hidden="true" />
-              Jobs
+              {t('nav.jobs', 'Jobs')}
             </button>
             <button
               type="button"
@@ -600,12 +627,48 @@ function MainApp({
               }`}
             >
               <Home className="w-4 h-4" aria-hidden="true" />
-              Houses
+              {t('nav.houses', 'Houses')}
             </button>
           </nav>
 
-          {/* Profile / Secondary Account Menu, Admin Switch & + POST */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Language Switcher, Messages, Profile / Account Menu, Admin Switch & + POST */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <label className="hidden sm:inline-flex items-center gap-1 min-h-[38px] px-2 rounded-lg border border-[#E5EAF1] bg-[#F7F9FC] text-xs font-medium text-[#14213D]">
+              <Languages className="w-3.5 h-3.5 text-[#1877F2] shrink-0" aria-hidden="true" />
+              <select
+                value={language}
+                onChange={(e) => setLanguage(normalizeLanguageCode(e.target.value))}
+                aria-label="Interface language"
+                className="bg-transparent text-xs font-semibold text-[#14213D] focus:outline-none cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.code.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {user && (
+              <button
+                type="button"
+                onClick={() => {
+                  setChatRecipientId(null);
+                  setChatOpen(true);
+                }}
+                aria-label={t('action.messages', 'Messages')}
+                title={t('action.messages', 'Messages')}
+                className="relative min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center rounded-lg border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-[#14213D] transition-colors shrink-0"
+              >
+                <MessageSquare className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                {chatUnreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#1877F2] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {chatUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {isAdminSignedIn && (
               <button
                 type="button"
@@ -632,7 +695,7 @@ function MainApp({
                   <img
                     src={user.avatar}
                     alt={user.fullName}
-                    className="w-6 h-6 rounded-full object-cover shrink-0"
+                    className="w-6 h-6 rounded-full object-contain bg-[#F7F9FC] shrink-0"
                   />
                 ) : (
                   <UserIcon className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
@@ -875,6 +938,10 @@ function MainApp({
             savedKeys={savedKeys}
             onToggleSave={handleToggleSave}
             onOpenPublicProfile={(uid) => setPublicProfileUserId(uid)}
+            onOpenChat={(uid) => {
+              setChatRecipientId(uid);
+              setChatOpen(true);
+            }}
             onNavigateTab={handleSelectTab}
             onOpenDetail={(sel) => setDetailSelection(sel)}
             onOpenPostModal={openNewPostModal}
@@ -961,26 +1028,19 @@ function MainApp({
                   )}
                 </div>
 
-                <div className="sm:col-span-3 relative">
-                  <MapPin
-                    className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
+                <div className="sm:col-span-3">
                   <select
-                    value={locationFilter}
+                    value={sortMode}
                     onChange={(e) => {
-                      setLocationFilter(e.target.value);
+                      setSortMode(e.target.value as FeedSortMode);
                       setPage(1);
                     }}
-                    aria-label="Filter by location"
-                    className="w-full min-h-[44px] pl-10 pr-3 rounded-lg bg-white border border-[#E5EAF1] text-sm text-[#14213D] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    aria-label="Sort listings"
+                    className="w-full min-h-[44px] px-3 rounded-lg bg-white border border-[#E5EAF1] text-sm font-medium text-[#14213D] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
-                    <option value="All">All Zimbabwe</option>
-                    {ZIMBABWE_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc}>
-                        {loc}
-                      </option>
-                    ))}
+                    <option value="recommended">{t('feed.sort_recommended', 'Recommended')}</option>
+                    <option value="popular">{t('feed.sort_popular', 'Popular (Most Viewed)')}</option>
+                    <option value="latest">{t('feed.sort_latest', 'Latest')}</option>
                   </select>
                 </div>
 
@@ -1000,6 +1060,17 @@ function MainApp({
                   </button>
                 </div>
               </div>
+
+              <LocationSelector
+                mode="filter"
+                compact
+                includeSuburb={false}
+                value={locationFilter}
+                onChange={(next) => {
+                  setLocationFilter(next);
+                  setPage(1);
+                }}
+              />
 
               {/* Interactive Category Filter Row */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
@@ -1062,12 +1133,15 @@ function MainApp({
                   Try clearing your search or location filter, or submit a new post in this section.
                 </p>
                 <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-                  {(searchQuery || locationFilter !== 'All' || categoryFilter !== 'All') && (
+                  {(searchQuery ||
+                    locationFilter.country !== 'All' ||
+                    locationFilter.city !== 'All' ||
+                    categoryFilter !== 'All') && (
                     <button
                       type="button"
                       onClick={() => {
                         setSearchQuery('');
-                        setLocationFilter('All');
+                        setLocationFilter({ country: 'All', province: 'All', city: 'All', suburb: '' });
                         setCategoryFilter('All');
                         setPage(1);
                       }}
@@ -1210,7 +1284,7 @@ function MainApp({
             }`}
           >
             <Users className="w-5 h-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold leading-none">Social</span>
+            <span className="text-[11px] font-semibold leading-none">{t('nav.social', 'Social')}</span>
           </button>
 
           <button
@@ -1221,7 +1295,7 @@ function MainApp({
             }`}
           >
             <Heart className="w-5 h-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold leading-none">Singles</span>
+            <span className="text-[11px] font-semibold leading-none">{t('nav.singles', 'Singles')}</span>
           </button>
 
           <button
@@ -1232,7 +1306,7 @@ function MainApp({
             }`}
           >
             <Briefcase className="w-5 h-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold leading-none">Jobs</span>
+            <span className="text-[11px] font-semibold leading-none">{t('nav.jobs', 'Jobs')}</span>
           </button>
 
           <button
@@ -1243,7 +1317,7 @@ function MainApp({
             }`}
           >
             <Home className="w-5 h-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold leading-none">Houses</span>
+            <span className="text-[11px] font-semibold leading-none">{t('nav.houses', 'Houses')}</span>
           </button>
         </div>
       </nav>
@@ -1269,8 +1343,20 @@ function MainApp({
 
       <PublicProfileModal
         userId={publicProfileUserId}
+        currentUserId={user?.id ?? null}
+        onOpenChat={(uid) => {
+          setPublicProfileUserId(null);
+          setChatRecipientId(uid);
+          setChatOpen(true);
+        }}
         onClose={() => setPublicProfileUserId(null)}
         onOpenListing={(sel) => setDetailSelection(sel)}
+      />
+
+      <ChatModal
+        isOpen={chatOpen}
+        initialRecipientId={chatRecipientId}
+        onClose={() => setChatOpen(false)}
       />
 
       <PostModal
@@ -1333,6 +1419,11 @@ function MainApp({
         onOpenSavedItem={handleOpenSavedItem}
         onSavedChanged={() => loadSavedKeys()}
         onOpenSingles={() => handleSelectTab('singles')}
+        onOpenChat={() => {
+          setAuthModalOpen(false);
+          setChatRecipientId(null);
+          setChatOpen(true);
+        }}
       />
     </div>
   );

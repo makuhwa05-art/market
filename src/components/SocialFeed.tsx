@@ -1,15 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
   Bookmark,
   Briefcase,
   Check,
+  ExternalLink,
+  Eye,
+  Film,
   Flag,
   Heart,
   Home,
   ImagePlus,
+  Languages,
   MapPin,
+  Maximize2,
+  MessageCircle,
   MessageSquare,
   Pencil,
   Plus,
@@ -22,18 +28,25 @@ import {
   Trash2,
   UserCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { ZIMBABWE_LOCATIONS } from '../types';
 import type {
+  FeedSortMode,
+  MediaAttachment,
   SocialCategoryFilter,
   SocialComment,
   SocialFeedItem,
   TabType,
+  UserQuotaStatus,
 } from '../types';
+import { resolveAssetUrl } from '../utils/assetResolver';
 import { compressImageFile } from '../utils/imageCompression';
 import { formatTimeAgo } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
+import { LocationSelector, type LocationValue } from './LocationSelector';
+import { MediaViewerModal } from './MediaViewerModal';
+import { VideoPlayer } from './VideoPlayer';
 import type { DetailSelection } from './DetailModal';
 
 interface SocialFeedProps {
@@ -41,22 +54,170 @@ interface SocialFeedProps {
   savedKeys?: Set<string>;
   onToggleSave?: (targetType: 'job' | 'house' | 'market' | 'social', targetId: number) => void;
   onOpenPublicProfile?: (userId: number) => void;
+  onOpenChat?: (userId: number) => void;
   onNavigateTab: (tab: TabType) => void;
   onOpenDetail: (selection: DetailSelection) => void;
   onOpenPostModal: () => void;
   onOpenAuth: (section?: 'profile' | 'ads' | 'saved' | 'notifications' | 'wallet') => void;
 }
 
-const FEED_FILTERS: Array<{ id: SocialCategoryFilter; label: string }> = [
-  { id: 'all', label: 'All Feed' },
-  { id: 'general', label: 'Community' },
-  { id: 'houses', label: 'Houses' },
-  { id: 'singles', label: 'Singles' },
-  { id: 'jobs', label: 'Jobs' },
-  { id: 'market', label: 'Market' },
-];
-
 const POST_CATEGORIES = ['Community', 'Opportunities', 'Advice', 'Events', 'Discussion'] as const;
+
+async function extractVideoPosterDataUrl(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const video = document.createElement('video');
+      const objectUrl = URL.createObjectURL(file);
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(objectUrl);
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve(null);
+      }, 3000);
+
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+      video.onloadeddata = () => {
+        try {
+          video.currentTime = Math.min(0.6, (video.duration || 1) * 0.2);
+        } catch {
+          window.clearTimeout(timer);
+          cleanup();
+          resolve(null);
+        }
+      };
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        try {
+          const w = video.videoWidth || 480;
+          const h = video.videoHeight || 270;
+          const scale = Math.min(1, 480 / Math.max(w, h));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            cleanup();
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          cleanup();
+          resolve(dataUrl);
+        } catch {
+          cleanup();
+          resolve(null);
+        }
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        cleanup();
+        resolve(null);
+      };
+      video.src = objectUrl;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function uploadVideoBinaryWithProgress(
+  file: File,
+  headers: Record<string, string>,
+  posterDataUrl: string | null,
+  onProgress: (pct: number) => void
+): Promise<MediaAttachment> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/media/upload');
+    if (headers.Authorization) {
+      xhr.setRequestHeader('Authorization', headers.Authorization);
+    }
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('x-file-name', file.name);
+    xhr.setRequestHeader('x-media-context', 'social');
+    if (posterDataUrl) {
+      try {
+        xhr.setRequestHeader('x-thumbnail-data', btoa(posterDataUrl));
+      } catch {
+        // optional poster
+      }
+    }
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300 && data.asset) {
+          onProgress(100);
+          resolve({
+            type: 'video',
+            url: data.asset.url,
+            thumbnailUrl: data.asset.thumbnailUrl || posterDataUrl || null,
+            mimeType: data.asset.mimeType,
+            sizeBytes: data.asset.sizeBytes,
+          });
+        } else {
+          reject(new Error(data.error || `Video upload failed (${xhr.status}).`));
+        }
+      } catch {
+        reject(new Error('Unexpected response from media upload server.'));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error during video upload.'));
+    xhr.send(file);
+  });
+}
+
+function FeedVisibilityTracker({
+  item,
+  onViewed,
+  onSponsoredImpression,
+}: {
+  item: SocialFeedItem;
+  onViewed: (item: SocialFeedItem) => void;
+  onSponsoredImpression: (item: SocialFeedItem) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    let fired = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (fired) return;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.35) {
+            fired = true;
+            if (item.isSponsored && item.campaignKey) {
+              onSponsoredImpression(item);
+            }
+            if (item.targetId > 0) {
+              onViewed(item);
+            }
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      { threshold: [0.35] }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [item, onViewed, onSponsoredImpression]);
+
+  return <div ref={ref} className="h-0 w-full pointer-events-none" aria-hidden="true" />;
+}
 
 function AvatarBadge({
   src,
@@ -79,9 +240,9 @@ function AvatarBadge({
   if (src) {
     return (
       <img
-        src={src}
+        src={resolveAssetUrl(src)}
         alt={name}
-        className={`${dim} rounded-full object-cover border border-[#E5EAF1] shrink-0 bg-[#EAF3FF]`}
+        className={`${dim} rounded-full object-contain border border-[#E5EAF1] shrink-0 bg-[#EAF3FF]`}
       />
     );
   }
@@ -101,28 +262,57 @@ export function SocialFeed({
   savedKeys,
   onToggleSave,
   onOpenPublicProfile,
+  onOpenChat,
   onNavigateTab,
   onOpenDetail,
   onOpenPostModal,
   onOpenAuth,
 }: SocialFeedProps) {
-  const { user, loading: authLoading, unreadCount, authHeaders } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    unreadCount,
+    authHeaders,
+    language,
+    t,
+    platformConfig,
+    detectedLocation,
+  } = useAuth();
   const [items, setItems] = useState<SocialFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<SocialCategoryFilter>('all');
+  const [sortMode, setSortMode] = useState<FeedSortMode>('recommended');
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [locationFilter, setLocationFilter] = useState('All');
+  const [locFilter, setLocFilter] = useState<LocationValue>({
+    country: 'All',
+    province: 'All',
+    city: 'All',
+    suburb: '',
+  });
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [counts, setCounts] = useState({ general: 0, houses: 0, jobs: 0, market: 0, singles: 0 });
 
-  // Composer state
+  // Tier usage quotas & media config
+  const [quotaStatus, setQuotaStatus] = useState<UserQuotaStatus | null>(null);
+  const [mediaRules, setMediaRules] = useState({
+    allowVideoUploads: true,
+    allowedVideoTypes: ['video/mp4', 'video/webm', 'video/quicktime'],
+  });
+
+  // Composer state (multi-photos + videos + full location)
   const [postContent, setPostContent] = useState('');
-  const [postLocation, setPostLocation] = useState(user?.city || 'Harare');
+  const [postLoc, setPostLoc] = useState<LocationValue>({
+    country: user?.country || detectedLocation?.detectedCountry || 'Zimbabwe',
+    province: user?.province || detectedLocation?.suggestedProvince || 'Harare',
+    city: user?.city || detectedLocation?.suggestedCity || 'Harare',
+    suburb: user?.suburb || '',
+  });
   const [postCategory, setPostCategory] = useState<string>('Community');
-  const [postImage, setPostImage] = useState<string | null>(null);
+  const [postMedia, setPostMedia] = useState<MediaAttachment[]>([]);
+  const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
   const [composerError, setComposerError] = useState('');
   const [composerSuccess, setComposerSuccess] = useState('');
@@ -131,11 +321,38 @@ export function SocialFeed({
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editCategory, setEditCategory] = useState<string>('Community');
-  const [editLocation, setEditLocation] = useState<string>('Harare');
-  const [editImage, setEditImage] = useState<string | null>(null);
+  const [editLoc, setEditLoc] = useState<LocationValue>({
+    country: 'Zimbabwe',
+    province: 'Harare',
+    city: 'Harare',
+    suburb: '',
+  });
+  const [editMedia, setEditMedia] = useState<MediaAttachment[]>([]);
+  const [editVideoPct, setEditVideoPct] = useState<number | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  // Fullscreen MediaViewerModal & On-Demand Translation & View Deduplication state
+  const [lightbox, setLightbox] = useState<{
+    items: MediaAttachment[];
+    index: number;
+    title?: string;
+  } | null>(null);
+  const [translationsByItem, setTranslationsByItem] = useState<
+    Record<
+      string,
+      {
+        loading?: boolean;
+        error?: string;
+        translated?: string;
+        sourceLang?: string;
+        showTranslated?: boolean;
+      }
+    >
+  >({});
+  const trackedViewsRef = useRef<Set<string>>(new Set());
+  const trackedImpressionsRef = useRef<Set<string>>(new Set());
 
   // Social post reporting state
   const [reportOpenFor, setReportOpenFor] = useState<number | null>(null);
@@ -151,11 +368,65 @@ export function SocialFeed({
   const [postingComment, setPostingComment] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const FEED_FILTERS: Array<{ id: SocialCategoryFilter; label: string }> = [
+    { id: 'all', label: t('feed.filter_all', 'All Feed') },
+    { id: 'general', label: t('feed.filter_general', 'Community') },
+    { id: 'houses', label: t('feed.filter_houses', 'Houses') },
+    { id: 'singles', label: t('feed.filter_singles', 'Singles') },
+    { id: 'jobs', label: t('feed.filter_jobs', 'Jobs') },
+    { id: 'market', label: t('feed.filter_market', 'Market') },
+  ];
+
+  useEffect(() => {
+    if (platformConfig?.defaultSort) {
+      setSortMode(platformConfig.defaultSort);
+    }
+  }, [platformConfig?.defaultSort]);
+
   useEffect(() => {
     if (user?.city) {
-      setPostLocation(user.city);
+      setPostLoc((prev) => ({
+        country: user.country || prev.country || 'Zimbabwe',
+        province: user.province || prev.province || 'Harare',
+        city: user.city || prev.city || 'Harare',
+        suburb: user.suburb ?? prev.suburb ?? '',
+      }));
+    } else if (detectedLocation?.detectedCountry) {
+      setPostLoc((prev) => ({
+        country: detectedLocation.detectedCountry || prev.country,
+        province: detectedLocation.suggestedProvince || prev.province,
+        city: detectedLocation.suggestedCity || prev.city,
+        suburb: detectedLocation.suggestedSuburb || prev.suburb,
+      }));
     }
-  }, [user?.city]);
+  }, [user?.country, user?.province, user?.city, user?.suburb, detectedLocation]);
+
+  const loadQuotas = useCallback(async () => {
+    if (!user) {
+      setQuotaStatus(null);
+      return;
+    }
+    try {
+      const res = await fetch('/api/limits/me', { headers: { ...authHeaders() } });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.quota) setQuotaStatus(data.quota);
+      if (data.media) {
+        setMediaRules({
+          allowVideoUploads: data.media.allowVideoUploads !== false,
+          allowedVideoTypes: Array.isArray(data.media.allowedVideoTypes)
+            ? data.media.allowedVideoTypes
+            : ['video/mp4', 'video/webm', 'video/quicktime'],
+        });
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [user, authHeaders]);
+
+  useEffect(() => {
+    loadQuotas();
+  }, [loadQuotas]);
 
   const fetchFeed = useCallback(async () => {
     setLoading(true);
@@ -163,11 +434,14 @@ export function SocialFeed({
     try {
       const params = new URLSearchParams({
         filter,
+        sort: sortMode,
         page: String(page),
         limit: '14',
       });
       if (searchQuery) params.set('q', searchQuery);
-      if (locationFilter !== 'All') params.set('location', locationFilter);
+      if (locFilter.country && locFilter.country !== 'All') params.set('country', locFilter.country);
+      if (locFilter.province && locFilter.province !== 'All') params.set('province', locFilter.province);
+      if (locFilter.city && locFilter.city !== 'All') params.set('location', locFilter.city);
 
       const res = await fetch(`/api/social/feed?${params.toString()}`, {
         headers: { ...authHeaders() },
@@ -185,27 +459,92 @@ export function SocialFeed({
     } finally {
       setLoading(false);
     }
-  }, [filter, page, searchQuery, locationFilter, authHeaders]);
+  }, [filter, sortMode, page, searchQuery, locFilter, authHeaders]);
 
   useEffect(() => {
     fetchFeed();
   }, [fetchFeed, refreshTrigger, user?.id]);
 
+  const maxPhotosPerPost = quotaStatus?.limits.maxPhotosPerPost ?? 5;
+  const maxVideoSizeMb = quotaStatus?.limits.maxVideoSizeMb ?? 25;
+
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
     setComposerError('');
+    const currentImagesCount = postMedia.filter((m) => m.type === 'image').length;
+    const remainingSlots = maxPhotosPerPost - currentImagesCount;
+    if (remainingSlots <= 0) {
+      setComposerError(`You can attach up to ${maxPhotosPerPost} photos per post.`);
+      e.target.value = '';
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 1080,
-        quality: 0.84,
-        maxBytes: 180 * 1024,
-      });
-      setPostImage(compressed.dataUrl);
+      const additions: MediaAttachment[] = [];
+      for (const file of files.slice(0, remainingSlots)) {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1200,
+          quality: 0.85,
+          maxBytes: 220 * 1024,
+        });
+        additions.push({ type: 'image', url: compressed.dataUrl });
+      }
+      setPostMedia((prev) => [...prev, ...additions]);
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : 'Could not prepare image.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleVideoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!user) {
+      onOpenAuth('profile');
+      return;
+    }
+    setComposerError('');
+    if (!mediaRules.allowVideoUploads) {
+      setComposerError('Video uploads are currently paused by an administrator.');
+      return;
+    }
+    if (file.size > maxVideoSizeMb * 1024 * 1024) {
+      setComposerError(
+        `Video size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds your ${maxVideoSizeMb} MB limit.`
+      );
+      return;
+    }
+    setVideoUploadPct(5);
+    try {
+      const poster = await extractVideoPosterDataUrl(file);
+      const uploaded = await uploadVideoBinaryWithProgress(
+        file,
+        authHeaders(),
+        poster,
+        (pct) => setVideoUploadPct(pct)
+      );
+      setPostMedia((prev) => [...prev, uploaded]);
+      loadQuotas();
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Could not upload video.');
+    } finally {
+      setVideoUploadPct(null);
+    }
+  };
+
+  const handleRemoveComposerMedia = async (idx: number) => {
+    const target = postMedia[idx];
+    setPostMedia((prev) => prev.filter((_, i) => i !== idx));
+    if (target?.type === 'video' && target.url.startsWith('/api/media/files/')) {
+      const filename = target.url.split('/').pop();
+      if (filename) {
+        fetch(`/api/media/files/${encodeURIComponent(filename)}`, {
+          method: 'DELETE',
+          headers: { ...authHeaders() },
+        }).catch(() => {});
+      }
     }
   };
 
@@ -216,8 +555,8 @@ export function SocialFeed({
       onOpenAuth('profile');
       return;
     }
-    if (!postContent.trim() && !postImage) {
-      setComposerError('Write something or attach a photo to post.');
+    if (!postContent.trim() && postMedia.length === 0) {
+      setComposerError('Write something or attach a photo/video to post.');
       return;
     }
     setPosting(true);
@@ -232,9 +571,12 @@ export function SocialFeed({
         },
         body: JSON.stringify({
           content: postContent.trim(),
-          location: postLocation,
+          country: postLoc.country,
+          province: postLoc.province,
+          location: postLoc.city || 'Harare',
           category: postCategory,
-          imageUrl: postImage,
+          media: postMedia,
+          imageUrl: postMedia.find((m) => m.type === 'image')?.url ?? null,
         }),
       });
       const data = await res.json();
@@ -243,8 +585,9 @@ export function SocialFeed({
         return;
       }
       setPostContent('');
-      setPostImage(null);
+      setPostMedia([]);
       setComposerSuccess('Your post is live on BLUEYAD Social!');
+      loadQuotas();
       setTimeout(() => setComposerSuccess(''), 3500);
       if (filter === 'all' || filter === 'general') {
         setItems((prev) => [data.item as SocialFeedItem, ...prev]);
@@ -279,23 +622,43 @@ export function SocialFeed({
     setEditingPostId(item.targetId);
     setEditContent(item.content || '');
     setEditCategory(item.categoryLabel || 'Community');
-    setEditLocation(item.location || user?.city || 'Harare');
-    setEditImage(item.images[0] ?? null);
+    setEditLoc({
+      country: item.country || user?.country || 'Zimbabwe',
+      province: item.province || user?.province || 'Harare',
+      city: item.location || user?.city || 'Harare',
+      suburb: '',
+    });
+    const existingMedia: MediaAttachment[] =
+      Array.isArray(item.media) && item.media.length > 0
+        ? item.media
+        : item.images.map((url) => ({ type: 'image' as const, url }));
+    setEditMedia(existingMedia);
     setEditError('');
     setConfirmDeleteId(null);
   };
 
   const handleEditImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
     setEditError('');
+    const currentImagesCount = editMedia.filter((m) => m.type === 'image').length;
+    const remainingSlots = maxPhotosPerPost - currentImagesCount;
+    if (remainingSlots <= 0) {
+      setEditError(`Maximum ${maxPhotosPerPost} photos per post.`);
+      e.target.value = '';
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 1080,
-        quality: 0.84,
-        maxBytes: 180 * 1024,
-      });
-      setEditImage(compressed.dataUrl);
+      const additions: MediaAttachment[] = [];
+      for (const file of files.slice(0, remainingSlots)) {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1200,
+          quality: 0.85,
+          maxBytes: 220 * 1024,
+        });
+        additions.push({ type: 'image', url: compressed.dataUrl });
+      }
+      setEditMedia((prev) => [...prev, ...additions]);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Could not prepare replacement image.');
     } finally {
@@ -303,11 +666,56 @@ export function SocialFeed({
     }
   };
 
+  const handleEditVideoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setEditError('');
+    if (!mediaRules.allowVideoUploads) {
+      setEditError('Video uploads are currently paused by an administrator.');
+      return;
+    }
+    if (file.size > maxVideoSizeMb * 1024 * 1024) {
+      setEditError(`Video exceeds your ${maxVideoSizeMb} MB limit.`);
+      return;
+    }
+    setEditVideoPct(5);
+    try {
+      const poster = await extractVideoPosterDataUrl(file);
+      const uploaded = await uploadVideoBinaryWithProgress(
+        file,
+        authHeaders(),
+        poster,
+        (pct) => setEditVideoPct(pct)
+      );
+      setEditMedia((prev) => [...prev, uploaded]);
+      loadQuotas();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Could not upload video.');
+    } finally {
+      setEditVideoPct(null);
+    }
+  };
+
+  const handleRemoveEditMedia = (idx: number) => {
+    const target = editMedia[idx];
+    setEditMedia((prev) => prev.filter((_, i) => i !== idx));
+    if (target?.type === 'video' && target.url.startsWith('/api/media/files/')) {
+      const filename = target.url.split('/').pop();
+      if (filename) {
+        fetch(`/api/media/files/${encodeURIComponent(filename)}`, {
+          method: 'DELETE',
+          headers: { ...authHeaders() },
+        }).catch(() => {});
+      }
+    }
+  };
+
   const handleSaveEditPost = async (e: React.FormEvent, item: SocialFeedItem) => {
     e.preventDefault();
     if (!user) return;
-    if (!editContent.trim() && !editImage) {
-      setEditError('Post must have text or an image.');
+    if (!editContent.trim() && editMedia.length === 0) {
+      setEditError('Post must have text, a photo, or a video.');
       return;
     }
     setSavingEdit(true);
@@ -322,8 +730,11 @@ export function SocialFeed({
         body: JSON.stringify({
           content: editContent.trim(),
           category: editCategory,
-          location: editLocation,
-          imageUrl: editImage,
+          country: editLoc.country,
+          province: editLoc.province,
+          location: editLoc.city || 'Harare',
+          media: editMedia,
+          imageUrl: editMedia.find((m) => m.type === 'image')?.url ?? null,
         }),
       });
       const data = await res.json();
@@ -339,8 +750,11 @@ export function SocialFeed({
                 ...x,
                 content: updated.content,
                 categoryLabel: updated.categoryLabel,
+                country: updated.country,
+                province: updated.province,
                 location: updated.location,
                 images: updated.images,
+                media: updated.media,
                 editedAt: updated.editedAt ?? new Date().toISOString(),
               }
             : x
@@ -351,6 +765,94 @@ export function SocialFeed({
       setEditError('Network error saving post changes.');
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleTrackView = useCallback(
+    (item: SocialFeedItem) => {
+      if (trackedViewsRef.current.has(item.id) || item.targetId <= 0) return;
+      trackedViewsRef.current.add(item.id);
+      fetch('/api/feed/view', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ targetType: item.itemType, targetId: item.targetId }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.counted) {
+            setItems((prev) =>
+              prev.map((x) =>
+                x.id === item.id ? { ...x, viewsCount: (x.viewsCount ?? 0) + 1 } : x
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    },
+    [authHeaders]
+  );
+
+  const handleTrackSponsored = useCallback(
+    (item: SocialFeedItem, eventType: 'impression' | 'click') => {
+      if (!item.campaignKey) return;
+      if (eventType === 'impression') {
+        if (trackedImpressionsRef.current.has(item.campaignKey)) return;
+        trackedImpressionsRef.current.add(item.campaignKey);
+      }
+      fetch('/api/sponsored/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ campaignKey: item.campaignKey, eventType }),
+      }).catch(() => {});
+    },
+    [authHeaders]
+  );
+
+  const handleToggleTranslate = async (item: SocialFeedItem) => {
+    const existing = translationsByItem[item.id];
+    if (existing?.translated) {
+      setTranslationsByItem((prev) => ({
+        ...prev,
+        [item.id]: { ...existing, showTranslated: !existing.showTranslated },
+      }));
+      return;
+    }
+    if (!item.content.trim()) return;
+    setTranslationsByItem((prev) => ({
+      ...prev,
+      [item.id]: { loading: true },
+    }));
+    try {
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          text: item.content,
+          targetLanguage: language,
+          context: item.itemType,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTranslationsByItem((prev) => ({
+          ...prev,
+          [item.id]: { error: data.error || 'Translation unavailable.' },
+        }));
+        return;
+      }
+      setTranslationsByItem((prev) => ({
+        ...prev,
+        [item.id]: {
+          translated: data.translatedText,
+          sourceLang: data.detectedSourceLanguage,
+          showTranslated: true,
+        },
+      }));
+    } catch {
+      setTranslationsByItem((prev) => ({
+        ...prev,
+        [item.id]: { error: 'Network error translating text.' },
+      }));
     }
   };
 
@@ -544,6 +1046,9 @@ export function SocialFeed({
   };
 
   const handleCategoryAction = (item: SocialFeedItem) => {
+    if (item.isSponsored && item.campaignKey) {
+      handleTrackSponsored(item, 'click');
+    }
     if (item.itemType === 'house' && item.rawItem) {
       onOpenDetail({ type: 'house', item: item.rawItem as never });
     } else if (item.itemType === 'job' && item.rawItem) {
@@ -570,9 +1075,28 @@ export function SocialFeed({
                     <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" aria-label="Verified" />
                   )}
                 </p>
-                <p className="text-xs text-[#64748B] truncate">{user.city || 'Zimbabwe'}</p>
+                <p className="text-xs text-[#64748B] truncate">
+                  {[user.city, user.country].filter(Boolean).join(', ') || 'Zimbabwe'}
+                </p>
               </div>
             </div>
+
+            {quotaStatus && (
+              <div className="p-2.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-1 text-[11px]">
+                <div className="flex items-center justify-between font-bold text-[#14213D]">
+                  <span>{quotaStatus.tier === 'verified' ? 'Verified Limits' : 'Standard Limits'}</span>
+                  <span className="text-[#1877F2] tabular-nums">
+                    {quotaStatus.remainingToday.socialPosts}/{quotaStatus.limits.socialPostsPerDay} posts
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[#64748B] tabular-nums">
+                  <span>Videos left today</span>
+                  <span>
+                    {quotaStatus.remainingToday.videos}/{quotaStatus.limits.maxVideosPerDay} ({quotaStatus.limits.maxVideoSizeMb} MB max)
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="p-3 rounded-xl bg-[#EAF3FF] border border-[#CFE2FF] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -640,12 +1164,12 @@ export function SocialFeed({
           <div className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-3">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-[#1877F2]">
-                CONNECT. DISCOVER. GROW.
+                {t('brand.tagline', 'CONNECT. DISCOVER. GROW.')}
               </p>
               <h2 className="text-base font-bold text-[#14213D] mt-1">Welcome to BLUEYAD</h2>
               <p className="text-xs text-[#64748B] mt-1 leading-relaxed">
-                Your world. Your people. Your opportunities. Sign in to share updates, meet singles,
-                post jobs, or advertise properties.
+                {t('brand.description', 'Your world. Your people. Your opportunities.')} Sign in to
+                share updates, meet singles, post jobs, or advertise properties.
               </p>
             </div>
             <button
@@ -714,26 +1238,75 @@ export function SocialFeed({
                   onChange={(e) => setPostContent(e.target.value)}
                   placeholder={
                     user
-                      ? `Share an update, question, or opportunity with BLUEYAD, ${user.fullName.split(' ')[0]}...`
+                      ? `Share an update, photo, or video with BLUEYAD, ${user.fullName.split(' ')[0]}...`
                       : authLoading
                         ? 'Checking your session...'
-                        : 'Sign in to share updates with your BLUEYAD community...'
+                        : t('feed.placeholder', 'Sign in to share updates with your BLUEYAD community...')
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] text-sm text-[#14213D] placeholder:text-[#64748B] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1877F2] resize-none"
                 />
               </div>
             </div>
 
-            {postImage && (
-              <div className="relative rounded-xl overflow-hidden border border-[#E5EAF1] max-h-64 bg-[#F7F9FC]">
-                <img src={postImage} alt="Post attachment" className="w-full max-h-64 object-cover" />
-                <button
-                  type="button"
-                  onClick={() => setPostImage(null)}
-                  className="absolute top-2 right-2 min-h-[34px] px-2.5 rounded-lg bg-[#14213D]/80 text-white text-xs font-semibold hover:bg-[#14213D]"
-                >
-                  Remove
-                </button>
+            {postMedia.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {postMedia.map((media, idx) => (
+                  <div
+                    key={`${media.url}-${idx}`}
+                    className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]"
+                  >
+                    {media.type === 'video' ? (
+                      <VideoPlayer
+                        src={media.url}
+                        poster={media.thumbnailUrl}
+                        onDelete={() => handleRemoveComposerMedia(idx)}
+                      />
+                    ) : (
+                      <>
+                        <img
+                          src={resolveAssetUrl(media.url)}
+                          alt={`Attachment ${idx + 1}`}
+                          className="w-full max-h-60 object-contain mx-auto"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveComposerMedia(idx)}
+                          aria-label="Remove photo"
+                          className="absolute top-2 right-2 min-h-[30px] min-w-[30px] rounded-lg bg-[#14213D]/80 text-white text-xs font-semibold hover:bg-[#14213D] flex items-center justify-center"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {videoUploadPct !== null && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1455B8]">
+                  <span>Uploading video...</span>
+                  <span className="tabular-nums">{videoUploadPct}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-[#EAF3FF] overflow-hidden">
+                  <div
+                    className="h-full bg-[#1877F2] transition-all"
+                    style={{ width: `${videoUploadPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {quotaStatus && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] px-1">
+                <span>
+                  Today: <strong className="text-[#14213D]">{quotaStatus.remainingToday.socialPosts}</strong> posts left ·{' '}
+                  <strong className="text-[#14213D]">{quotaStatus.remainingToday.videos}</strong> videos left
+                </span>
+                <span>
+                  Max {maxPhotosPerPost} photos · {maxVideoSizeMb} MB video
+                </span>
               </div>
             )}
 
@@ -748,13 +1321,27 @@ export function SocialFeed({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5EAF1]">
+            <div className="pt-2 border-t border-[#E5EAF1] space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="min-h-[38px] px-3 rounded-lg bg-[#F7F9FC] hover:bg-[#EAF3FF] border border-[#E5EAF1] text-xs font-semibold text-[#14213D] hover:text-[#1455B8] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
                   <ImagePlus className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
-                  <span>Photo</span>
-                  <input type="file" accept="image/*" onChange={handleImagePick} className="sr-only" />
+                  <span>Photos ({postMedia.filter((m) => m.type === 'image').length}/{maxPhotosPerPost})</span>
+                  <input type="file" accept="image/*" multiple onChange={handleImagePick} className="sr-only" />
                 </label>
+
+                {mediaRules.allowVideoUploads && (
+                  <label className="min-h-[38px] px-3 rounded-lg bg-[#F7F9FC] hover:bg-[#EAF3FF] border border-[#E5EAF1] text-xs font-semibold text-[#14213D] hover:text-[#1455B8] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                    <Film className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                    <span>Video</span>
+                    <input
+                      type="file"
+                      accept={mediaRules.allowedVideoTypes.join(',')}
+                      onChange={handleVideoPick}
+                      disabled={videoUploadPct !== null}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
 
                 <select
                   value={postCategory}
@@ -768,44 +1355,43 @@ export function SocialFeed({
                     </option>
                   ))}
                 </select>
-
-                <select
-                  value={postLocation}
-                  onChange={(e) => setPostLocation(e.target.value)}
-                  aria-label="Post location"
-                  className="min-h-[38px] px-2.5 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-medium text-[#14213D] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                >
-                  {ZIMBABWE_LOCATIONS.map((loc) => (
-                    <option key={loc} value={loc}>
-                      {loc}
-                    </option>
-                  ))}
-                </select>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onOpenPostModal}
-                  className="min-h-[38px] px-3 rounded-lg border border-[#E5EAF1] hover:bg-[#F7F9FC] text-xs font-semibold text-[#14213D] inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#1877F2]" />
-                  Post Listing
-                </button>
-                <button
-                  type="submit"
-                  disabled={posting}
-                  className="min-h-[38px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap"
-                >
-                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                  {posting ? 'Posting...' : 'Post'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex-1 min-w-[220px]">
+                  <LocationSelector
+                    mode="input"
+                    compact
+                    includeSuburb={false}
+                    value={postLoc}
+                    onChange={setPostLoc}
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenPostModal}
+                    className="min-h-[38px] px-3 rounded-lg border border-[#E5EAF1] hover:bg-[#F7F9FC] text-xs font-semibold text-[#14213D] inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#1877F2]" />
+                    Post Listing
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={posting || videoUploadPct !== null}
+                    className="min-h-[38px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    {posting ? t('feed.posting', 'Posting...') : t('feed.post_btn', 'Post')}
+                  </button>
+                </div>
               </div>
             </div>
           </form>
         </section>
 
-        {/* Feed Filter Bar & Search */}
+        {/* Feed Filter Bar, Ranking Sort & Cascading Location */}
         <section className="bg-white border border-[#E5EAF1] rounded-2xl p-3 space-y-2.5">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {FEED_FILTERS.map((f) => {
@@ -853,35 +1439,43 @@ export function SocialFeed({
                     setPage(1);
                   }
                 }}
-                placeholder="Search houses, jobs, singles, marketplace, posts..."
-                className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D] placeholder:text-[#64748B] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1877F2]"
+                placeholder={t('feed.search_placeholder', 'Search houses, jobs, singles, marketplace, posts...')}
+                className="w-full min-h-[38px] pl-9 pr-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D] placeholder:text-[#64748B] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1877F2]"
               />
             </div>
             <div className="flex gap-2">
               <select
-                value={locationFilter}
+                value={sortMode}
                 onChange={(e) => {
-                  setLocationFilter(e.target.value);
+                  setSortMode(e.target.value as FeedSortMode);
                   setPage(1);
                 }}
-                aria-label="Filter feed by city"
-                className="flex-1 sm:flex-none min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D]"
+                aria-label="Sort feed"
+                className="min-h-[38px] px-2.5 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-semibold text-[#14213D]"
               >
-                <option value="All">All Cities</option>
-                {ZIMBABWE_LOCATIONS.map((loc) => (
-                  <option key={loc} value={loc}>
-                    {loc}
-                  </option>
-                ))}
+                <option value="recommended">{t('feed.sort_recommended', 'Recommended')}</option>
+                <option value="popular">{t('feed.sort_popular', 'Popular (Most Liked & Viewed)')}</option>
+                <option value="latest">{t('feed.sort_latest', 'Latest')}</option>
               </select>
               <button
                 type="submit"
-                className="min-h-[40px] px-4 rounded-lg bg-[#EAF3FF] hover:bg-[#D9E9FF] text-[#1455B8] text-xs font-semibold whitespace-nowrap"
+                className="min-h-[38px] px-4 rounded-lg bg-[#EAF3FF] hover:bg-[#D9E9FF] text-[#1455B8] text-xs font-semibold whitespace-nowrap"
               >
                 Search
               </button>
             </div>
           </form>
+
+          <LocationSelector
+            mode="filter"
+            compact
+            includeSuburb={false}
+            value={locFilter}
+            onChange={(next) => {
+              setLocFilter(next);
+              setPage(1);
+            }}
+          />
         </section>
 
         {/* Feed Stream */}
@@ -928,18 +1522,31 @@ export function SocialFeed({
               const isOwnSocial = item.itemType === 'social' && user?.id === item.authorId;
               const commentsOpen = Boolean(openCommentsFor[item.id]);
               const commentsList = commentsByItem[item.id] ?? [];
+              const trState = translationsByItem[item.id];
+              const mediaList: MediaAttachment[] =
+                Array.isArray(item.media) && item.media.length > 0
+                  ? item.media
+                  : item.images.map((url) => ({ type: 'image' as const, url }));
 
               let ctaLabel = '';
-              if (item.itemType === 'house') ctaLabel = 'View House';
-              else if (item.itemType === 'job') ctaLabel = 'Apply Now';
+              if (item.itemType === 'house') ctaLabel = t('action.view_house', 'View House');
+              else if (item.itemType === 'job') ctaLabel = t('action.apply_whatsapp', 'Apply Now');
               else if (item.itemType === 'single') ctaLabel = 'View Profile';
-              else if (item.itemType === 'market') ctaLabel = 'View Item';
+              else if (item.itemType === 'market') ctaLabel = t('action.view_listing', 'View Item');
 
               return (
                 <article
                   key={item.id}
-                  className="bg-white border border-[#E5EAF1] rounded-2xl overflow-hidden"
+                  className={`bg-white border rounded-2xl overflow-hidden ${
+                    item.isSponsored ? 'border-amber-300' : 'border-[#E5EAF1]'
+                  }`}
                 >
+                  <FeedVisibilityTracker
+                    item={item}
+                    onViewed={handleTrackView}
+                    onSponsoredImpression={(it) => handleTrackSponsored(it, 'impression')}
+                  />
+
                   {/* Card Header */}
                   <div className="p-4 pb-2.5 flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -979,8 +1586,8 @@ export function SocialFeed({
                             />
                           )}
                           {item.isSponsored && (
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">
-                              Sponsored
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                              {t('feed.sponsored', 'SPONSORED')}
                             </span>
                           )}
                         </div>
@@ -989,7 +1596,9 @@ export function SocialFeed({
                           <span aria-hidden="true">·</span>
                           <span className="inline-flex items-center gap-0.5">
                             <MapPin className="w-3 h-3" aria-hidden="true" />
-                            {item.location}
+                            {[item.location, item.country && item.country !== 'All' ? item.country : '']
+                              .filter(Boolean)
+                              .join(', ')}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{formatTimeAgo(item.createdAt)}</span>
@@ -1005,51 +1614,68 @@ export function SocialFeed({
                       </div>
                     </div>
 
-                    {isOwnSocial && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        {confirmDeleteId === item.targetId ? (
-                          <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
-                            <span className="text-[11px] font-semibold text-red-700">Delete?</span>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="text-[11px] font-semibold text-[#64748B] hover:text-[#14213D] px-1.5"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSocialPost(item.targetId, item.id)}
-                              className="text-[11px] font-bold text-white bg-red-600 hover:bg-red-700 rounded px-2 py-0.5"
-                            >
-                              Confirm
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => startEditPost(item)}
-                              aria-label="Edit post"
-                              title="Edit post"
-                              className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#64748B] hover:text-[#1455B8] hover:bg-[#EAF3FF] inline-flex items-center gap-1"
-                            >
-                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span className="hidden sm:inline">Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(item.targetId)}
-                              aria-label="Delete post"
-                              title="Delete post"
-                              className="min-h-[34px] min-w-[34px] rounded-lg text-[#64748B] hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.authorId > 0 &&
+                        item.itemType !== 'single' &&
+                        user?.id !== item.authorId &&
+                        onOpenChat && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenChat(item.authorId)}
+                            title={`Message ${item.authorName}`}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span className="hidden sm:inline">Message</span>
+                          </button>
                         )}
-                      </div>
-                    )}
+
+                      {isOwnSocial && (
+                        <>
+                          {confirmDeleteId === item.targetId ? (
+                            <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                              <span className="text-[11px] font-semibold text-red-700">Delete?</span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-[11px] font-semibold text-[#64748B] hover:text-[#14213D] px-1.5"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSocialPost(item.targetId, item.id)}
+                                className="text-[11px] font-bold text-white bg-red-600 hover:bg-red-700 rounded px-2 py-0.5"
+                              >
+                                Confirm
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => startEditPost(item)}
+                                aria-label="Edit post"
+                                title="Edit post"
+                                className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#64748B] hover:text-[#1455B8] hover:bg-[#EAF3FF] inline-flex items-center gap-1"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span className="hidden sm:inline">Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(item.targetId)}
+                                aria-label="Delete post"
+                                title="Delete post"
+                                className="min-h-[34px] min-w-[34px] rounded-lg text-[#64748B] hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {/* Inline Edit Form for Owned Social Post */}
@@ -1065,30 +1691,76 @@ export function SocialFeed({
                         placeholder="Update your post text..."
                         className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5EAF1] text-sm text-[#14213D] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
-                      {editImage && (
-                        <div className="relative rounded-xl overflow-hidden border border-[#E5EAF1] max-h-56 bg-white">
-                          <img src={editImage} alt="Edit preview" className="w-full max-h-56 object-cover" />
-                          <button
-                            type="button"
-                            onClick={() => setEditImage(null)}
-                            className="absolute top-2 right-2 min-h-[32px] px-2.5 rounded-lg bg-[#14213D]/85 text-white text-xs font-semibold"
-                          >
-                            Remove Photo
-                          </button>
+                      {editMedia.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {editMedia.map((m, idx) => (
+                            <div
+                              key={`${m.url}-${idx}`}
+                              className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-white"
+                            >
+                              {m.type === 'video' ? (
+                                <VideoPlayer
+                                  src={m.url}
+                                  poster={m.thumbnailUrl}
+                                  onDelete={() => handleRemoveEditMedia(idx)}
+                                />
+                              ) : (
+                                <>
+                                  <img
+                                    src={resolveAssetUrl(m.url)}
+                                    alt={`Edit attachment ${idx + 1}`}
+                                    className="w-full max-h-52 object-contain mx-auto"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveEditMedia(idx)}
+                                    aria-label="Remove photo"
+                                    className="absolute top-2 right-2 min-h-[28px] min-w-[28px] rounded-lg bg-[#14213D]/85 text-white flex items-center justify-center"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          ))}
                         </div>
+                      )}
+                      {editVideoPct !== null && (
+                        <p className="text-xs font-semibold text-[#1455B8] tabular-nums">
+                          Uploading video... {editVideoPct}%
+                        </p>
                       )}
                       {editError && (
                         <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                           {editError}
                         </p>
                       )}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E5EAF1] hover:bg-[#EAF3FF] text-xs font-semibold text-[#14213D] inline-flex items-center gap-1.5 cursor-pointer">
                             <ImagePlus className="w-3.5 h-3.5 text-[#1877F2]" />
-                            {editImage ? 'Replace Photo' : 'Add Photo'}
-                            <input type="file" accept="image/*" onChange={handleEditImagePick} className="sr-only" />
+                            Add Photos
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              onChange={handleEditImagePick}
+                              className="sr-only"
+                            />
                           </label>
+                          {mediaRules.allowVideoUploads && (
+                            <label className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E5EAF1] hover:bg-[#EAF3FF] text-xs font-semibold text-[#14213D] inline-flex items-center gap-1.5 cursor-pointer">
+                              <Film className="w-3.5 h-3.5 text-[#1877F2]" />
+                              Add Video
+                              <input
+                                type="file"
+                                accept={mediaRules.allowedVideoTypes.join(',')}
+                                onChange={handleEditVideoPick}
+                                disabled={editVideoPct !== null}
+                                className="sr-only"
+                              />
+                            </label>
+                          )}
                           <select
                             value={editCategory}
                             onChange={(e) => setEditCategory(e.target.value)}
@@ -1100,19 +1772,17 @@ export function SocialFeed({
                               </option>
                             ))}
                           </select>
-                          <select
-                            value={editLocation}
-                            onChange={(e) => setEditLocation(e.target.value)}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#E5EAF1] text-xs text-[#14213D]"
-                          >
-                            {ZIMBABWE_LOCATIONS.map((loc) => (
-                              <option key={loc} value={loc}>
-                                {loc}
-                              </option>
-                            ))}
-                          </select>
                         </div>
-                        <div className="flex items-center gap-2">
+
+                        <LocationSelector
+                          mode="input"
+                          compact
+                          includeSuburb={false}
+                          value={editLoc}
+                          onChange={setEditLoc}
+                        />
+
+                        <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => setEditingPostId(null)}
@@ -1122,7 +1792,7 @@ export function SocialFeed({
                           </button>
                           <button
                             type="submit"
-                            disabled={savingEdit}
+                            disabled={savingEdit || editVideoPct !== null}
                             className="min-h-[36px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-60"
                           >
                             {savingEdit ? 'Saving...' : 'Save Changes'}
@@ -1134,6 +1804,12 @@ export function SocialFeed({
                     <>
                       {/* Card Body */}
                       <div className="px-4 pb-3 space-y-2.5">
+                        {item.title && item.itemType === 'social' && (
+                          <h3 className="text-base font-bold text-[#14213D] leading-snug">
+                            {item.title}
+                          </h3>
+                        )}
+
                         {item.itemType === 'house' && (
                           <div className="flex items-baseline justify-between gap-3">
                             <h3 className="text-base font-bold text-[#14213D] leading-snug">
@@ -1193,49 +1869,142 @@ export function SocialFeed({
                         )}
 
                         {item.content && (
-                          <p className="text-sm text-[#14213D] leading-relaxed whitespace-pre-line">
-                            {item.content}
-                          </p>
+                          <div className="space-y-1.5">
+                            <p className="text-sm text-[#14213D] leading-relaxed whitespace-pre-line">
+                              {trState?.showTranslated && trState.translated
+                                ? trState.translated
+                                : item.content}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTranslate(item)}
+                                disabled={trState?.loading}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1877F2] hover:underline disabled:opacity-60"
+                              >
+                                <Languages className="w-3.5 h-3.5" aria-hidden="true" />
+                                {trState?.loading
+                                  ? t('action.translating', 'Translating...')
+                                  : trState?.showTranslated
+                                    ? t('action.view_original', 'View Original')
+                                    : t('action.translate', 'Translate')}
+                              </button>
+                              {trState?.showTranslated && trState.sourceLang && (
+                                <span className="text-[11px] text-[#64748B]">
+                                  {t('feed.translated_from', 'Translated from')} {trState.sourceLang}
+                                </span>
+                              )}
+                              {trState?.error && (
+                                <span className="text-[11px] text-amber-700">{trState.error}</span>
+                              )}
+                            </div>
+                          </div>
                         )}
                       </div>
 
-                      {/* Card Media */}
-                      {item.images.length > 0 && (
-                        <div className="px-4 pb-3">
+                      {/* Card Media (Uncropped object-contain photos + Lazy video player + Fullscreen gallery) */}
+                      {mediaList.length > 0 && (
+                        <div className="px-4 pb-3 space-y-2">
                           {item.itemType === 'house' || item.itemType === 'market' ? (
-                            <button
-                              type="button"
-                              onClick={() => handleCategoryAction(item)}
-                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] text-left"
-                            >
-                              <ListingImage
-                                src={item.images[0]}
-                                alt={item.title || item.authorName}
-                                variant={item.itemType}
-                                photoCount={item.images.length}
-                              />
-                            </button>
+                            <div className="relative rounded-xl overflow-hidden border border-[#E5EAF1]">
+                              <button
+                                type="button"
+                                onClick={() => handleCategoryAction(item)}
+                                className="block w-full text-left"
+                              >
+                                <ListingImage
+                                  src={mediaList[0].url}
+                                  alt={item.title || item.authorName}
+                                  variant={item.itemType}
+                                  photoCount={mediaList.length}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightbox({
+                                    items: mediaList,
+                                    index: 0,
+                                    title: item.title || item.authorName,
+                                  })
+                                }
+                                aria-label="View full screen"
+                                className="absolute top-2.5 right-2.5 min-h-[32px] px-2.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <Maximize2 className="w-3.5 h-3.5" />
+                                Full View
+                              </button>
+                            </div>
                           ) : item.itemType === 'single' ? (
                             <button
                               type="button"
-                              onClick={() => handleCategoryAction(item)}
-                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]"
+                              onClick={() =>
+                                setLightbox({
+                                  items: mediaList,
+                                  index: 0,
+                                  title: item.authorName,
+                                })
+                              }
+                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] relative group"
                             >
                               <img
-                                src={item.images[0]}
+                                src={resolveAssetUrl(mediaList[0].url)}
                                 alt={item.authorName}
-                                className="w-full max-h-[340px] object-cover object-top"
+                                className="w-full max-h-[380px] object-contain mx-auto"
                                 loading="lazy"
                               />
+                              <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-slate-900/70 text-white text-[11px] font-semibold inline-flex items-center gap-1">
+                                <Maximize2 className="w-3 h-3" />
+                                View Full
+                              </span>
                             </button>
                           ) : (
-                            <div className="rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]">
-                              <img
-                                src={item.images[0]}
-                                alt="Community update"
-                                className="w-full max-h-[360px] object-cover"
-                                loading="lazy"
-                              />
+                            <div
+                              className={`grid gap-2 ${
+                                mediaList.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                              }`}
+                            >
+                              {mediaList.map((m, idx) =>
+                                m.type === 'video' ? (
+                                  <div key={`${m.url}-${idx}`} className={mediaList.length > 1 ? 'sm:col-span-2' : ''}>
+                                    <VideoPlayer
+                                      src={m.url}
+                                      poster={m.thumbnailUrl}
+                                      onExpand={() =>
+                                        setLightbox({
+                                          items: mediaList,
+                                          index: idx,
+                                          title: item.authorName,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                ) : (
+                                  <button
+                                    key={`${m.url}-${idx}`}
+                                    type="button"
+                                    onClick={() =>
+                                      setLightbox({
+                                        items: mediaList,
+                                        index: idx,
+                                        title: item.title || item.authorName,
+                                      })
+                                    }
+                                    className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] w-full flex items-center justify-center group"
+                                  >
+                                    <img
+                                      src={resolveAssetUrl(m.url)}
+                                      alt={item.title || `Attachment ${idx + 1}`}
+                                      className="w-full max-h-[420px] object-contain mx-auto"
+                                      loading="lazy"
+                                    />
+                                    <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/65 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100 inline-flex items-center gap-1">
+                                      <Maximize2 className="w-3 h-3" />
+                                      Full
+                                    </span>
+                                  </button>
+                                )
+                              )}
                             </div>
                           )}
                         </div>
@@ -1245,7 +2014,7 @@ export function SocialFeed({
 
                   {/* Engagement & Action Bar */}
                   <div className="px-4 py-2.5 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 bg-[#F7F9FC]/60">
-                    <div className="flex items-center gap-1 sm:gap-1.5">
+                    <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
                       <button
                         type="button"
                         onClick={() => handleToggleLike(item)}
@@ -1260,7 +2029,7 @@ export function SocialFeed({
                           aria-hidden="true"
                         />
                         <span className="tabular-nums">{item.likesCount}</span>
-                        <span className="hidden sm:inline">Like</span>
+                        <span className="hidden sm:inline">{t('action.like', 'Like')}</span>
                       </button>
 
                       <button
@@ -1274,7 +2043,7 @@ export function SocialFeed({
                       >
                         <MessageSquare className="w-4 h-4" aria-hidden="true" />
                         <span className="tabular-nums">{item.commentsCount}</span>
-                        <span className="hidden sm:inline">Comment</span>
+                        <span className="hidden sm:inline">{t('action.comment', 'Comment')}</span>
                       </button>
 
                       <button
@@ -1289,11 +2058,19 @@ export function SocialFeed({
                         )}
                         <span className="tabular-nums">{item.sharesCount}</span>
                         <span className="hidden sm:inline">
-                          {copiedId === item.id ? 'Shared' : 'Share'}
+                          {copiedId === item.id ? t('action.shared', 'Shared') : t('action.share', 'Share')}
                         </span>
                       </button>
 
-                      {item.itemType !== 'single' && onToggleSave && (
+                      <span
+                        className="min-h-[40px] px-2 inline-flex items-center gap-1 text-xs font-medium text-[#64748B] tabular-nums"
+                        title="Genuine unique views"
+                      >
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{item.viewsCount ?? 0}</span>
+                      </span>
+
+                      {item.itemType !== 'single' && onToggleSave && item.targetId > 0 && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1316,12 +2093,14 @@ export function SocialFeed({
                             aria-hidden="true"
                           />
                           <span className="hidden sm:inline">
-                            {savedKeys?.has(item.id) || item.savedByMe ? 'Saved' : 'Save'}
+                            {savedKeys?.has(item.id) || item.savedByMe
+                              ? t('action.saved', 'Saved')
+                              : t('action.save', 'Save')}
                           </span>
                         </button>
                       )}
 
-                      {item.itemType === 'social' && !isOwnSocial && (
+                      {item.itemType === 'social' && !isOwnSocial && item.targetId > 0 && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1336,15 +2115,28 @@ export function SocialFeed({
                       )}
                     </div>
 
-                    {ctaLabel && (
-                      <button
-                        type="button"
-                        onClick={() => handleCategoryAction(item)}
+                    {item.ctaUrl ? (
+                      <a
+                        href={item.ctaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => handleTrackSponsored(item, 'click')}
                         className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                       >
-                        <span>{ctaLabel}</span>
-                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                        <span>{item.ctaLabel || 'Learn More'}</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    ) : (
+                      ctaLabel && (
+                        <button
+                          type="button"
+                          onClick={() => handleCategoryAction(item)}
+                          className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          <span>{ctaLabel}</span>
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )
                     )}
                   </div>
 
@@ -1574,6 +2366,15 @@ export function SocialFeed({
           )}
         </div>
       </aside>
+
+      {lightbox && (
+        <MediaViewerModal
+          items={lightbox.items}
+          initialIndex={lightbox.index}
+          title={lightbox.title}
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   );
 }

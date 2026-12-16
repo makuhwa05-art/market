@@ -17,7 +17,7 @@ export function ListingImage({ src, alt, variant, className = '', photoCount = 0
   if (!resolvedSrc || failed) {
     return (
       <div
-        className={`relative aspect-[4/3] w-full overflow-hidden bg-slate-100 flex flex-col items-center justify-center text-slate-400 select-none ${className}`}
+        className={`relative aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] flex flex-col items-center justify-center text-slate-400 select-none ${className}`}
       >
         {variant === 'house' ? (
           <Home className="w-9 h-9 stroke-[1.5] text-slate-300" aria-hidden="true" />
@@ -30,14 +30,14 @@ export function ListingImage({ src, alt, variant, className = '', photoCount = 0
   }
 
   return (
-    <div className={`relative aspect-[4/3] w-full overflow-hidden bg-slate-100 ${className}`}>
+    <div className={`relative aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] flex items-center justify-center ${className}`}>
       <img
         src={resolvedSrc}
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+        className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.015]"
       />
       {photoCount > 1 && (
         <span className="absolute bottom-2.5 right-2.5 bg-slate-900/75 text-white text-xs font-medium px-2 py-0.5 rounded-md tabular-nums">

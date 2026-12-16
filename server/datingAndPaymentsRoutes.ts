@@ -268,18 +268,22 @@ export function registerDatingAndPaymentRoutes(
 
       const profile = profileRows[0] ?? null;
 
-      // Load chosen profiles (only return WhatsApp for profiles user already chose while holding a subscription)
+      // Load chosen profiles (ONLY return WhatsApp if linked subscription is NOT refunded)
       const selectionRows = await db
         .select({
           selection: datingSelections,
+          subStatus: datingSubscriptions.status,
           target: datingProfiles,
           targetVerified: users.verificationStatus,
         })
         .from(datingSelections)
         .innerJoin(datingProfiles, eq(datingSelections.targetProfileId, datingProfiles.id))
+        .leftJoin(datingSubscriptions, eq(datingSelections.subscriptionId, datingSubscriptions.id))
         .leftJoin(users, eq(datingProfiles.userId, users.id))
         .where(eq(datingSelections.userId, user.id))
         .orderBy(desc(datingSelections.createdAt));
+
+      const validSelections = selectionRows.filter((r) => r.subStatus !== 'refunded');
 
       const remainingSelections = activeSub
         ? activeSub.isUnlimited
@@ -297,7 +301,7 @@ export function registerDatingAndPaymentRoutes(
           : null,
         subscriptions: pastSubs,
         blockedProfileIds: blockRows.map((b) => b.blockedProfileId),
-        selections: selectionRows.map((r) => ({
+        selections: validSelections.map((r) => ({
           id: r.selection.id,
           createdAt: r.selection.createdAt,
           profileId: r.target.id,
@@ -305,6 +309,7 @@ export function registerDatingAndPaymentRoutes(
           age: r.target.age,
           gender: r.target.gender,
           country: r.target.country,
+          province: r.target.province,
           city: r.target.city,
           suburb: r.target.suburb,
           photo: r.target.photo,
@@ -325,7 +330,8 @@ export function registerDatingAndPaymentRoutes(
       const displayName = cleanText(req.body?.displayName, 60);
       const age = Number(req.body?.age);
       const gender = cleanText(req.body?.gender, 15).toLowerCase();
-      const country = cleanText(req.body?.country, 60) || 'Zimbabwe';
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
+      const province = cleanText(req.body?.province, 60) || user.province || '';
       const city = cleanText(req.body?.city, 60);
       const suburb = cleanText(req.body?.suburb, 80);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || user.whatsapp;
@@ -397,6 +403,7 @@ export function registerDatingAndPaymentRoutes(
             age,
             gender,
             country,
+            province,
             city,
             suburb,
             whatsapp: phoneCheck.normalized,
@@ -424,6 +431,7 @@ export function registerDatingAndPaymentRoutes(
             age,
             gender,
             country,
+            province,
             city,
             suburb,
             whatsapp: phoneCheck.normalized,
@@ -544,9 +552,11 @@ export function registerDatingAndPaymentRoutes(
       const chosenProfileIds = new Set(mySelections.map((s) => s.targetProfileId));
 
       const countryFilter = cleanText(req.query.country, 60);
+      const provinceFilter = cleanText(req.query.province, 60);
       const cityFilter = cleanText(req.query.city, 60);
       const locationFilter = cleanText(req.query.location, 80);
       const qFilter = cleanText(req.query.q, 100);
+      const sortRaw = cleanText(req.query.sort, 20).toLowerCase();
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(36, Math.max(1, Number(req.query.limit) || 12));
 
@@ -561,6 +571,9 @@ export function registerDatingAndPaymentRoutes(
 
       if (countryFilter && countryFilter !== 'All') {
         conditions.push(ilike(datingProfiles.country, countryFilter));
+      }
+      if (provinceFilter && provinceFilter !== 'All') {
+        conditions.push(ilike(datingProfiles.province, provinceFilter));
       }
       if (cityFilter && cityFilter !== 'All') {
         conditions.push(ilike(datingProfiles.city, cityFilter));
@@ -581,6 +594,11 @@ export function registerDatingAndPaymentRoutes(
         );
       }
 
+      const orderClause =
+        sortRaw === 'popular' || sortRaw === 'recommended'
+          ? [desc(datingProfiles.viewsCount), desc(datingProfiles.createdAt)]
+          : [desc(datingProfiles.createdAt)];
+
       const rows = await db
         .select({
           profile: datingProfiles,
@@ -589,7 +607,7 @@ export function registerDatingAndPaymentRoutes(
         .from(datingProfiles)
         .innerJoin(users, eq(datingProfiles.userId, users.id))
         .where(and(...conditions))
-        .orderBy(desc(datingProfiles.createdAt));
+        .orderBy(...orderClause);
 
       const visibleRows = rows.filter(
         (r) => !blockedProfileIds.has(r.profile.id) && !blockedByUserIds.has(r.profile.userId)
@@ -615,12 +633,14 @@ export function registerDatingAndPaymentRoutes(
           age: p.age,
           gender: p.gender,
           country: p.country,
+          province: p.province,
           city: p.city,
           suburb: p.suburb,
           photo: p.photo,
           childrenCount: p.childrenCount,
           description: p.description,
           intention: p.intention,
+          viewsCount: p.viewsCount ?? 0,
           isVerified: r.authorVerified === 'verified',
           alreadyChosen: chosenProfileIds.has(p.id),
           hivShared: canViewHiv,
@@ -730,6 +750,13 @@ export function registerDatingAndPaymentRoutes(
 
         if (!activeSub) {
           return { status: 403 as const, error: 'Please purchase an active Dating Package before choosing singles.' };
+        }
+        if (activeSub.expiresAt && activeSub.expiresAt <= new Date()) {
+          await tx
+            .update(datingSubscriptions)
+            .set({ status: 'expired' })
+            .where(eq(datingSubscriptions.id, activeSub.id));
+          return { status: 403 as const, error: 'Your Dating Package has expired. Please renew to unlock more contacts.' };
         }
 
         // Check if already chosen in this subscription (or in any prior selection) -> idempotent without wasting a slot
@@ -1795,20 +1822,35 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
       const name = cleanText(req.body?.name, 80);
+      const description = req.body?.description !== undefined ? cleanText(req.body.description, 300) : undefined;
       const priceUsd = Number(req.body?.priceUsd);
+      const minSelections =
+        req.body?.minSelections !== undefined ? Math.max(1, Math.round(Number(req.body.minSelections))) : undefined;
       const maxSelections =
-        req.body?.maxSelections === null ? null : req.body?.maxSelections !== undefined ? Number(req.body.maxSelections) : undefined;
+        req.body?.maxSelections === null || req.body?.maxSelections === ''
+          ? null
+          : req.body?.maxSelections !== undefined
+            ? Math.max(1, Math.round(Number(req.body.maxSelections)))
+            : undefined;
       const durationDays =
-        req.body?.durationDays === null ? null : req.body?.durationDays !== undefined ? Number(req.body.durationDays) : undefined;
+        req.body?.durationDays === null || req.body?.durationDays === ''
+          ? null
+          : req.body?.durationDays !== undefined
+            ? Math.max(1, Math.round(Number(req.body.durationDays)))
+            : undefined;
+      const isUnlimited = typeof req.body?.isUnlimited === 'boolean' ? req.body.isUnlimited : undefined;
       const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
 
       const [updated] = await db
         .update(datingPackages)
         .set({
           ...(name ? { name } : {}),
+          ...(description !== undefined ? { description } : {}),
           ...(Number.isFinite(priceUsd) && priceUsd > 0 ? { priceUsd } : {}),
-          ...(maxSelections !== undefined ? { maxSelections } : {}),
+          ...(minSelections !== undefined && Number.isFinite(minSelections) ? { minSelections } : {}),
+          ...(maxSelections !== undefined ? { maxSelections: isUnlimited ? null : maxSelections } : {}),
           ...(durationDays !== undefined ? { durationDays } : {}),
+          ...(isUnlimited !== undefined ? { isUnlimited, ...(isUnlimited ? { maxSelections: null } : {}) } : {}),
           ...(isActive !== undefined ? { isActive } : {}),
         })
         .where(eq(datingPackages.id, id))

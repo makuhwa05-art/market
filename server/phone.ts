@@ -47,6 +47,11 @@ export function sanitizeImageValue(value: unknown): string | null {
     return trimmed;
   }
 
+  // Allow server-stored uploaded image paths
+  if (/^\/api\/media\/files\/[a-f0-9-]{16,64}\.(jpg|jpeg|png|webp)$/i.test(trimmed)) {
+    return trimmed;
+  }
+
   return null;
 }
 

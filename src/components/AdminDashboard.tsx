@@ -13,6 +13,7 @@ import {
   Eye,
   Flag,
   FolderTree,
+  Globe,
   Heart,
   Image as ImageIcon,
   KeyRound,
@@ -27,6 +28,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UserCheck,
@@ -42,19 +44,25 @@ import type {
   DatingPackage,
   DatingProfilePrivate,
   DatingSubscription,
+  FeedSortMode,
   HouseListing,
   JobListing,
   MarketListing,
   NotificationDeliveryLogItem,
   PaymentCapabilities,
   PaymentTransaction,
+  PlatformConfig,
+  SponsoredCampaignItem,
   SponsorshipPayment,
   SponsorshipPlan,
+  TierUsageLimits,
   UserProfile,
   WalletTopupItem,
   WalletTransaction,
 } from '../types';
 import { ZIMBABWE_LOCATIONS } from '../types';
+import { ALL_COUNTRIES } from '../data/locations';
+import { SUPPORTED_LANGUAGES } from '../i18n/translations';
 import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../utils/assetResolver';
 import { compressImageFile } from '../utils/imageCompression';
@@ -72,6 +80,7 @@ type AdminSection =
   | 'reports'
   | 'categories'
   | 'admins'
+  | 'config'
   | 'logs';
 
 interface OverviewResponse {
@@ -373,11 +382,45 @@ export function AdminDashboard({
       datingAllowHivDisclosure: boolean;
     };
   } | null>(null);
-  const [datingPackagePrices, setDatingPackagePrices] = useState<Record<number, string>>({});
+  const [datingPackageEdits, setDatingPackageEdits] = useState<
+    Record<
+      number,
+      {
+        name: string;
+        description: string;
+        priceUsd: string;
+        minSelections: string;
+        maxSelections: string;
+        durationDays: string;
+        isUnlimited: boolean;
+        isActive: boolean;
+      }
+    >
+  >({});
   const [datingRejectDialog, setDatingRejectDialog] = useState<{
     profile: DatingProfilePrivate;
     reason: string;
   } | null>(null);
+
+  // Phase 3 Platform Configuration & Sponsored Campaigns state
+  const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
+  const [platformIntegrations, setPlatformIntegrations] = useState<{
+    geminiConfigured: boolean;
+    paynowConfigured: boolean;
+    paypalConfigured: boolean;
+  } | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [campaigns, setCampaigns] = useState<SponsoredCampaignItem[]>([]);
+  const [newCampTitle, setNewCampTitle] = useState('');
+  const [newCampDesc, setNewCampDesc] = useState('');
+  const [newCampImage, setNewCampImage] = useState('');
+  const [newCampCtaUrl, setNewCampCtaUrl] = useState('');
+  const [newCampCtaLabel, setNewCampCtaLabel] = useState('Learn More');
+  const [newCampCountry, setNewCampCountry] = useState('All');
+  const [newCampCity, setNewCampCity] = useState('All');
+  const [newCampPrice, setNewCampPrice] = useState('10');
+  const [newCampDays, setNewCampDays] = useState('14');
+  const [savingCampaign, setSavingCampaign] = useState(false);
 
   // Central Payments Console state
   const [txSearch, setTxSearch] = useState('');
@@ -583,11 +626,32 @@ export function AdminDashboard({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to load dating management console');
         setDatingData(data);
-        const priceMap: Record<number, string> = {};
+        const editMap: Record<
+          number,
+          {
+            name: string;
+            description: string;
+            priceUsd: string;
+            minSelections: string;
+            maxSelections: string;
+            durationDays: string;
+            isUnlimited: boolean;
+            isActive: boolean;
+          }
+        > = {};
         for (const p of (data.packages ?? []) as DatingPackage[]) {
-          priceMap[p.id] = String(p.priceUsd);
+          editMap[p.id] = {
+            name: p.name,
+            description: p.description || '',
+            priceUsd: String(p.priceUsd),
+            minSelections: String(p.minSelections ?? 1),
+            maxSelections: p.maxSelections !== null ? String(p.maxSelections) : '',
+            durationDays: p.durationDays !== null ? String(p.durationDays) : '',
+            isUnlimited: Boolean(p.isUnlimited),
+            isActive: Boolean(p.isActive),
+          };
         }
-        setDatingPackagePrices(priceMap);
+        setDatingPackageEdits(editMap);
       } else if (section === 'topups') {
         const params = new URLSearchParams({
           status: topupStatusFilter,
@@ -612,6 +676,26 @@ export function AdminDashboard({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to load central payment transactions');
         setTxData(data);
+      } else if (section === 'config') {
+        const reqs: Promise<Response>[] = [];
+        const canCfg = hasPerm('manage_settings');
+        const canCamp = hasPerm('manage_sponsorships') || hasPerm('manage_settings');
+        if (canCfg) reqs.push(fetch('/api/admin/platform-config', { headers: adminHeaders() }));
+        if (canCamp) reqs.push(fetch('/api/admin/sponsored-campaigns', { headers: adminHeaders() }));
+        const results = await Promise.all(reqs);
+        let idx = 0;
+        if (canCfg) {
+          const cfgRes = results[idx++];
+          const cfgData = await cfgRes.json();
+          if (!cfgRes.ok) throw new Error(cfgData.error || 'Failed to load platform configuration');
+          setPlatformConfig(cfgData.config);
+          setPlatformIntegrations(cfgData.integrations ?? null);
+        }
+        if (canCamp) {
+          const campRes = results[idx++];
+          const campData = await campRes.json();
+          if (campRes.ok) setCampaigns(campData.campaigns ?? []);
+        }
       } else if (section === 'logs') {
         const reqs: Promise<Response>[] = [];
         const canLogs = hasPerm('view_logs');
@@ -1377,19 +1461,41 @@ export function AdminDashboard({
   };
 
   const handleSaveDatingPackage = async (pkg: DatingPackage) => {
-    const priceUsd = Number(datingPackagePrices[pkg.id]);
+    const draft = datingPackageEdits[pkg.id];
+    const priceUsd = Number(draft?.priceUsd ?? pkg.priceUsd);
     if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
       setError('Enter a valid USD package price.');
       return;
     }
+    const minSelections = Math.max(1, Math.round(Number(draft?.minSelections ?? pkg.minSelections) || 1));
+    const isUnlimited = draft ? draft.isUnlimited : pkg.isUnlimited;
+    const maxSelections = isUnlimited
+      ? null
+      : draft?.maxSelections
+        ? Math.max(minSelections, Math.round(Number(draft.maxSelections)))
+        : null;
+    const durationDays = draft?.durationDays ? Math.max(1, Math.round(Number(draft.durationDays))) : null;
+
     const res = await fetch(`/api/admin/dating/packages/${pkg.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
-      body: JSON.stringify({ priceUsd }),
+      body: JSON.stringify({
+        name: (draft?.name || pkg.name).trim(),
+        description: (draft?.description ?? pkg.description ?? '').trim(),
+        priceUsd,
+        minSelections,
+        maxSelections,
+        durationDays,
+        isUnlimited,
+        isActive: draft ? draft.isActive : pkg.isActive,
+      }),
     });
     if (res.ok) {
-      setNotice(`Updated "${pkg.name}" price to $${priceUsd} USD.`);
+      setNotice(`Updated "${draft?.name || pkg.name}" ($${priceUsd} USD).`);
       loadSectionData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || 'Could not update dating package.');
     }
   };
 
@@ -1400,6 +1506,122 @@ export function AdminDashboard({
       body: JSON.stringify({ isActive: !pkg.isActive }),
     });
     if (res.ok) loadSectionData();
+  };
+
+  // Platform Configuration & Sponsored Campaigns Handlers
+  const updateTierLimit = (
+    tier: 'verified' | 'nonVerified',
+    key: keyof TierUsageLimits,
+    rawVal: string
+  ) => {
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed)) return;
+    setPlatformConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            limits: {
+              ...prev.limits,
+              [tier]: {
+                ...prev.limits[tier],
+                [key]: Math.max(0, Math.round(parsed)),
+              },
+            },
+          }
+        : null
+    );
+  };
+
+  const handleSavePlatformConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!platformConfig) return;
+    setError('');
+    setSavingConfig(true);
+    try {
+      const res = await fetch('/api/admin/platform-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({ config: platformConfig }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Failed to save platform configuration.');
+        return;
+      }
+      setPlatformConfig(data.config);
+      setNotice('Platform configuration updated (tier limits, media, languages, ranking, sponsored rules).');
+    } catch {
+      setError('Network error saving platform configuration.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleCreateCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSavingCampaign(true);
+    try {
+      const res = await fetch('/api/admin/sponsored-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          title: newCampTitle.trim(),
+          description: newCampDesc.trim(),
+          imageUrl: newCampImage.trim() || null,
+          ctaUrl: newCampCtaUrl.trim() || null,
+          ctaLabel: newCampCtaLabel.trim() || 'Learn More',
+          country: newCampCountry || 'All',
+          city: newCampCity.trim() || 'All',
+          priceUsd: Number(newCampPrice) || 0,
+          durationDays: Number(newCampDays) || 7,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Could not create campaign.');
+        return;
+      }
+      setNewCampTitle('');
+      setNewCampDesc('');
+      setNewCampImage('');
+      setNewCampCtaUrl('');
+      setNotice(`Sponsored campaign "${data.campaign.title}" launched.`);
+      loadSectionData();
+    } catch {
+      setError('Network error creating campaign.');
+    } finally {
+      setSavingCampaign(false);
+    }
+  };
+
+  const handleToggleCampaign = async (
+    camp: SponsoredCampaignItem,
+    patch: { isActive?: boolean; approvalStatus?: 'pending' | 'approved' | 'rejected' }
+  ) => {
+    const res = await fetch(`/api/admin/sponsored-campaigns/${camp.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      setNotice(`Campaign "${camp.title}" updated.`);
+      loadSectionData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || 'Could not update campaign.');
+    }
+  };
+
+  const handleDeleteCampaign = async (campId: number) => {
+    const res = await fetch(`/api/admin/sponsored-campaigns/${campId}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    if (res.ok) {
+      setNotice('Sponsored campaign deleted.');
+      loadSectionData();
+    }
   };
 
   const handleUpdateDatingSettings = async (patch: {
@@ -1779,6 +2001,12 @@ export function AdminDashboard({
       visible: hasPerm('manage_admins'),
     },
     {
+      id: 'config',
+      label: 'Platform Config',
+      icon: <SlidersHorizontal className="w-4 h-4" />,
+      visible: hasPerm('manage_settings') || hasPerm('manage_sponsorships'),
+    },
+    {
       id: 'logs',
       label: 'Logs & Settings',
       icon: <Settings className="w-4 h-4" />,
@@ -2117,7 +2345,7 @@ export function AdminDashboard({
                               <img
                                 src={u.avatar}
                                 alt={u.fullName}
-                                className="w-8 h-8 rounded-full object-cover border border-[#E5EAF1] shrink-0"
+                                className="w-8 h-8 rounded-full object-contain bg-[#F7F9FC] border border-[#E5EAF1] shrink-0"
                               />
                             )}
                             <div className="min-w-0">
@@ -2700,60 +2928,143 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {/* Package Pricing Editor */}
+              {/* Package Pricing & Allowance Editor */}
               <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
-                <h2 className="text-sm font-bold text-[#14213D]">Dating Package Pricing (USD)</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-[#14213D]">
+                    Dating Package Pricing &amp; Selection Rules (USD)
+                  </h2>
+                  <span className="text-xs text-[#64748B]">
+                    Account verification does NOT grant Singles packages; users must hold an active paid package.
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {datingData.packages.map((pkg) => (
-                    <div
-                      key={pkg.id}
-                      className="p-3.5 rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-bold text-[#14213D]">{pkg.name}</p>
-                          <p className="text-xs text-[#64748B]">
-                            {pkg.isUnlimited
-                              ? `${pkg.durationDays || 30}-day unlimited`
-                              : `${pkg.minSelections}–${pkg.maxSelections} selections`}
-                          </p>
+                  {datingData.packages.map((pkg) => {
+                    const draft = datingPackageEdits[pkg.id] ?? {
+                      name: pkg.name,
+                      description: pkg.description || '',
+                      priceUsd: String(pkg.priceUsd),
+                      minSelections: String(pkg.minSelections ?? 1),
+                      maxSelections: pkg.maxSelections !== null ? String(pkg.maxSelections) : '',
+                      durationDays: pkg.durationDays !== null ? String(pkg.durationDays) : '',
+                      isUnlimited: pkg.isUnlimited,
+                      isActive: pkg.isActive,
+                    };
+                    const setDraftField = (patch: Partial<typeof draft>) =>
+                      setDatingPackageEdits((prev) => ({
+                        ...prev,
+                        [pkg.id]: { ...draft, ...patch },
+                      }));
+                    return (
+                      <div
+                        key={pkg.id}
+                        className="p-3.5 rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <input
+                            type="text"
+                            value={draft.name}
+                            onChange={(e) => setDraftField({ name: e.target.value })}
+                            aria-label="Package name"
+                            className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-[#14213D]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDatingPackageActive(pkg)}
+                            className={`min-h-[34px] px-2.5 rounded text-[11px] font-semibold border shrink-0 ${
+                              pkg.isActive
+                                ? 'bg-[#EAF3FF] text-[#1455B8] border-[#C5DCFD]'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {pkg.isActive ? 'Active' : 'Disabled'}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleDatingPackageActive(pkg)}
-                          className={`min-h-[28px] px-2 rounded text-[11px] font-semibold border ${
-                            pkg.isActive
-                              ? 'bg-[#EAF3FF] text-[#1455B8] border-[#C5DCFD]'
-                              : 'bg-slate-100 text-slate-500 border-slate-200'
-                          }`}
-                        >
-                          {pkg.isActive ? 'Active' : 'Disabled'}
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="1"
-                          step="any"
-                          value={datingPackagePrices[pkg.id] ?? String(pkg.priceUsd)}
-                          onChange={(e) =>
-                            setDatingPackagePrices((prev) => ({
-                              ...prev,
-                              [pkg.id]: e.target.value,
-                            }))
-                          }
-                          className="w-24 min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold tabular-nums"
+
+                        <textarea
+                          rows={2}
+                          value={draft.description}
+                          onChange={(e) => setDraftField({ description: e.target.value })}
+                          placeholder="Package description..."
+                          className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs text-[#14213D]"
                         />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveDatingPackage(pkg)}
-                          className="min-h-[36px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
-                        >
-                          Update USD
-                        </button>
+
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">
+                              Price (USD)
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              step="any"
+                              value={draft.priceUsd}
+                              onChange={(e) => setDraftField({ priceUsd: e.target.value })}
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">
+                              Duration (Days)
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder="No expiry"
+                              value={draft.durationDays}
+                              onChange={(e) => setDraftField({ durationDays: e.target.value })}
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">
+                              Min Picks
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              value={draft.minSelections}
+                              onChange={(e) => setDraftField({ minSelections: e.target.value })}
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">
+                              Max Picks
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              disabled={draft.isUnlimited}
+                              placeholder={draft.isUnlimited ? 'Unlimited' : 'e.g. 5'}
+                              value={draft.isUnlimited ? '' : draft.maxSelections}
+                              onChange={(e) => setDraftField({ maxSelections: e.target.value })}
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums disabled:bg-slate-100"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#14213D] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.isUnlimited}
+                              onChange={(e) => setDraftField({ isUnlimited: e.target.checked })}
+                              className="rounded border-slate-300 text-[#1877F2]"
+                            />
+                            Unlimited Picks
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveDatingPackage(pkg)}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
+                          >
+                            Save Package
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2820,7 +3131,7 @@ export function AdminDashboard({
                           <img
                             src={resolveAssetUrl(p.photo)}
                             alt={p.displayName}
-                            className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                            className="w-14 h-14 rounded-xl object-contain bg-[#F7F9FC] border border-slate-200 shrink-0"
                           />
                           <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -3052,7 +3363,7 @@ export function AdminDashboard({
                             <img
                               src={topup.proofImageUrl}
                               alt="Proof of payment"
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain bg-[#F7F9FC]"
                             />
                           </button>
                         )}
@@ -3922,6 +4233,597 @@ export function AdminDashboard({
             </div>
           )}
 
+          {/* PLATFORM CONFIGURATION & SPONSORED CAMPAIGNS */}
+          {section === 'config' && (
+            <div className="space-y-6">
+              {hasPerm('manage_settings') && platformConfig && (
+                <form onSubmit={handleSavePlatformConfig} className="space-y-5">
+                  {/* 1. Verified vs Non-Verified Tier Limits */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#14213D]">
+                          Verified vs. Non-Verified Account Limits
+                        </h2>
+                        <p className="text-xs text-[#64748B]">
+                          Configure daily allowances for each verification tier. Verification never grants paid Singles packages.
+                        </p>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingConfig}
+                        className="min-h-[38px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-60"
+                      >
+                        {savingConfig ? 'Saving...' : 'Save Configuration'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {(
+                        [
+                          { key: 'verified' as const, title: 'Verified Users (Higher Limits)', badge: 'bg-[#EAF3FF] text-[#1455B8]' },
+                          { key: 'nonVerified' as const, title: 'Non-Verified Users (Standard Limits)', badge: 'bg-slate-100 text-[#64748B]' },
+                        ]
+                      ).map((tierInfo) => {
+                        const limits = platformConfig.limits[tierInfo.key];
+                        const fields: Array<{ k: keyof TierUsageLimits; label: string }> = [
+                          { k: 'socialPostsPerDay', label: 'Social Posts / Day' },
+                          { k: 'maxPhotosPerPost', label: 'Max Photos / Post' },
+                          { k: 'maxVideosPerDay', label: 'Max Videos / Day' },
+                          { k: 'maxVideoSizeMb', label: 'Max Video Size (MB)' },
+                          { k: 'maxImageSizeMb', label: 'Max Image Size (MB)' },
+                          { k: 'listingSubmissionsPerDay', label: 'Max Listings / Day' },
+                          { k: 'dailyInteractionsLimit', label: 'Daily Interactions Limit' },
+                        ];
+                        return (
+                          <div key={tierInfo.key} className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-3">
+                            <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${tierInfo.badge}`}>
+                              {tierInfo.title}
+                            </span>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              {fields.map((f) => (
+                                <div key={f.k}>
+                                  <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
+                                    {f.label}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={limits[f.k]}
+                                    onChange={(e) => updateTierLimit(tierInfo.key, f.k, e.target.value)}
+                                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold tabular-nums"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 2. Media, Multilingual & Auto-Location */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#14213D]">Media Upload Controls</h3>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-[#14213D] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={platformConfig.media.allowVideoUploads}
+                          onChange={(e) =>
+                            setPlatformConfig({
+                              ...platformConfig,
+                              media: { ...platformConfig.media, allowVideoUploads: e.target.checked },
+                            })
+                          }
+                          className="rounded border-slate-300 text-[#1877F2]"
+                        />
+                        Allow Video Uploads in Social Feed
+                      </label>
+                      <div>
+                        <p className="text-[11px] font-semibold text-[#64748B] mb-1">Allowed Image Formats</p>
+                        <div className="flex flex-wrap gap-3 text-xs">
+                          {['image/jpeg', 'image/png', 'image/webp'].map((mime) => {
+                            const checked = platformConfig.media.allowedImageTypes.includes(mime);
+                            return (
+                              <label key={mime} className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    const cur = platformConfig.media.allowedImageTypes;
+                                    const next = checked ? cur.filter((x) => x !== mime) : [...cur, mime];
+                                    if (next.length === 0) return;
+                                    setPlatformConfig({
+                                      ...platformConfig,
+                                      media: { ...platformConfig.media, allowedImageTypes: next },
+                                    });
+                                  }}
+                                />
+                                {mime.replace('image/', '').toUpperCase()}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold text-[#64748B] mb-1">Allowed Video Formats</p>
+                        <div className="flex flex-wrap gap-3 text-xs">
+                          {['video/mp4', 'video/webm', 'video/quicktime'].map((mime) => {
+                            const checked = platformConfig.media.allowedVideoTypes.includes(mime);
+                            return (
+                              <label key={mime} className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    const cur = platformConfig.media.allowedVideoTypes;
+                                    const next = checked ? cur.filter((x) => x !== mime) : [...cur, mime];
+                                    if (next.length === 0) return;
+                                    setPlatformConfig({
+                                      ...platformConfig,
+                                      media: { ...platformConfig.media, allowedVideoTypes: next },
+                                    });
+                                  }}
+                                />
+                                {mime === 'video/quicktime' ? 'MOV' : mime.replace('video/', '').toUpperCase()}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-[#14213D]">Multilingual &amp; Location</h3>
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                            platformIntegrations?.geminiConfigured
+                              ? 'bg-[#EAF3FF] text-[#1455B8]'
+                              : 'bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          Gemini AI Translate:{' '}
+                          {platformIntegrations?.geminiConfigured ? 'Configured' : 'GEMINI_API_KEY Needed'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-4 text-xs font-semibold text-[#14213D]">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={platformConfig.languages.translationEnabled}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                languages: {
+                                  ...platformConfig.languages,
+                                  translationEnabled: e.target.checked,
+                                },
+                              })
+                            }
+                          />
+                          Enable On-Demand Translation
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={platformConfig.location.autoDetectCountry}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                location: {
+                                  ...platformConfig.location,
+                                  autoDetectCountry: e.target.checked,
+                                },
+                              })
+                            }
+                          />
+                          Auto-Detect Approximate Country
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
+                            Default UI Language
+                          </label>
+                          <select
+                            value={platformConfig.languages.defaultLanguage}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                languages: { ...platformConfig.languages, defaultLanguage: e.target.value },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                          >
+                            {SUPPORTED_LANGUAGES.map((l) => (
+                              <option key={l.code} value={l.code}>
+                                {l.label} ({l.nativeLabel})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
+                            Fallback Country
+                          </label>
+                          <select
+                            value={platformConfig.location.defaultCountry}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                location: { ...platformConfig.location, defaultCountry: e.target.value },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                          >
+                            {ALL_COUNTRIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3. Smart Feed Ranking & Sponsored Placement */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#14213D]">Smart Feed Ranking Weights</h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Default Sort</label>
+                          <select
+                            value={platformConfig.ranking.defaultSort}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: { ...platformConfig.ranking, defaultSort: e.target.value as FeedSortMode },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs"
+                          >
+                            <option value="recommended">Recommended</option>
+                            <option value="popular">Popular</option>
+                            <option value="latest">Latest</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Likes Weight</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={platformConfig.ranking.likesWeight}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: { ...platformConfig.ranking, likesWeight: Number(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Views Weight</label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            value={platformConfig.ranking.viewsWeight}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: { ...platformConfig.ranking, viewsWeight: Number(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Comments Weight</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={platformConfig.ranking.commentsWeight}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: { ...platformConfig.ranking, commentsWeight: Number(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Shares Weight</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={platformConfig.ranking.sharesWeight}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: { ...platformConfig.ranking, sharesWeight: Number(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Decay (Hours)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={platformConfig.ranking.recencyDecayHours}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                ranking: {
+                                  ...platformConfig.ranking,
+                                  recencyDecayHours: Number(e.target.value) || 24,
+                                },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-[#14213D]">Sponsored Feed Placement Rules</h3>
+                        <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={platformConfig.sponsored.enabled}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                sponsored: { ...platformConfig.sponsored, enabled: e.target.checked },
+                              })
+                            }
+                          />
+                          Enabled
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Every N Posts</label>
+                          <input
+                            type="number"
+                            min={2}
+                            max={20}
+                            value={platformConfig.sponsored.frequency}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                sponsored: { ...platformConfig.sponsored, frequency: Number(e.target.value) || 4 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Max / Feed Page</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={15}
+                            value={platformConfig.sponsored.maxPerFeed}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                sponsored: { ...platformConfig.sponsored, maxPerFeed: Number(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Default Price $</label>
+                          <input
+                            type="number"
+                            min={1}
+                            step="any"
+                            value={platformConfig.sponsored.defaultPriceUsd}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                sponsored: {
+                                  ...platformConfig.sponsored,
+                                  defaultPriceUsd: Number(e.target.value) || 5,
+                                },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Default Days</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={platformConfig.sponsored.defaultDurationDays}
+                            onChange={(e) =>
+                              setPlatformConfig({
+                                ...platformConfig,
+                                sponsored: {
+                                  ...platformConfig.sponsored,
+                                  defaultDurationDays: Number(e.target.value) || 7,
+                                },
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Sponsored Campaigns Manager */}
+              {(hasPerm('manage_sponsorships') || hasPerm('manage_settings')) && (
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#1877F2]" />
+                    <h2 className="text-sm font-bold text-[#14213D]">
+                      Sponsored Feed Campaigns ({campaigns.length})
+                    </h2>
+                  </div>
+
+                  {hasPerm('manage_sponsorships') && (
+                    <form
+                      onSubmit={handleCreateCampaign}
+                      className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={newCampTitle}
+                        onChange={(e) => setNewCampTitle(e.target.value)}
+                        placeholder="Campaign title..."
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs sm:col-span-2"
+                      />
+                      <select
+                        value={newCampCountry}
+                        onChange={(e) => setNewCampCountry(e.target.value)}
+                        className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                      >
+                        <option value="All">All Countries</option>
+                        {ALL_COUNTRIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={newCampCity}
+                        onChange={(e) => setNewCampCity(e.target.value)}
+                        placeholder="City (or All)"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={newCampDesc}
+                        onChange={(e) => setNewCampDesc(e.target.value)}
+                        placeholder="Sponsored message / description..."
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs sm:col-span-2"
+                      />
+                      <input
+                        type="url"
+                        value={newCampImage}
+                        onChange={(e) => setNewCampImage(e.target.value)}
+                        placeholder="Optional image URL (https://...)"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                      <input
+                        type="url"
+                        value={newCampCtaUrl}
+                        onChange={(e) => setNewCampCtaUrl(e.target.value)}
+                        placeholder="CTA link URL (https://...)"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={newCampCtaLabel}
+                        onChange={(e) => setNewCampCtaLabel(e.target.value)}
+                        placeholder="CTA button label"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={newCampPrice}
+                        onChange={(e) => setNewCampPrice(e.target.value)}
+                        placeholder="Budget USD"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={newCampDays}
+                        onChange={(e) => setNewCampDays(e.target.value)}
+                        placeholder="Duration days"
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingCampaign}
+                        className="min-h-[38px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {savingCampaign ? 'Launching...' : 'Launch Campaign'}
+                      </button>
+                    </form>
+                  )}
+
+                  {campaigns.length === 0 ? (
+                    <p className="text-xs text-[#64748B] py-4 text-center">
+                      No dedicated sponsored campaigns created yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {campaigns.map((camp) => (
+                        <div key={camp.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-[#14213D] text-sm">{camp.title}</span>
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold uppercase">
+                                {camp.approvalStatus}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  camp.isActive ? 'bg-[#EAF3FF] text-[#1455B8]' : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                {camp.isActive ? 'Active' : 'Paused'}
+                              </span>
+                            </div>
+                            <p className="text-[#64748B] truncate max-w-xl">{camp.description}</p>
+                            <p className="text-[11px] text-[#64748B] tabular-nums">
+                              Target: {camp.country} / {camp.city} · {camp.impressionsCount} impressions ·{' '}
+                              {camp.clicksCount} clicks · Ends {formatShortDate(camp.endsAt)}
+                            </p>
+                          </div>
+
+                          {hasPerm('manage_sponsorships') && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCampaign(camp, { isActive: !camp.isActive })}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold"
+                              >
+                                {camp.isActive ? 'Pause' : 'Resume'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCampaign(camp.id)}
+                                className="min-h-[32px] px-2 rounded-lg text-red-600 hover:bg-red-50"
+                                title="Delete campaign"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* AUDIT LOGS, SETTINGS & BACKUP */}
           {section === 'logs' && (
             <div className="space-y-5">
@@ -4243,7 +5145,7 @@ export function AdminDashboard({
                     <img
                       src={inspectedUser.user.avatar}
                       alt={inspectedUser.user.fullName}
-                      className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
+                      className="w-12 h-12 rounded-full object-contain bg-[#F7F9FC] border border-slate-200 shrink-0"
                     />
                   )}
                   <div className="min-w-0">
@@ -4453,7 +5355,7 @@ export function AdminDashboard({
             <div className="flex items-center gap-3">
               <div className="w-14 h-14 rounded-full bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
                 {editUserAvatar ? (
-                  <img src={editUserAvatar} alt={editUserName} className="w-full h-full object-cover" />
+                  <img src={editUserAvatar} alt={editUserName} className="w-full h-full object-contain bg-white" />
                 ) : (
                   <Users className="w-6 h-6 text-slate-400" />
                 )}
@@ -4731,7 +5633,7 @@ export function AdminDashboard({
                       key={i}
                       src={src}
                       alt=""
-                      className="w-24 h-20 object-cover rounded-lg border border-slate-200"
+                      className="w-24 h-20 object-contain bg-[#F7F9FC] rounded-lg border border-slate-200"
                     />
                   ))}
                 </div>

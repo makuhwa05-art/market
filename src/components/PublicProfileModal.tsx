@@ -10,13 +10,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { PublicUserProfileData } from '../types';
+import type { MediaAttachment, PublicUserProfileData } from '../types';
 import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { DetailSelection } from './DetailModal';
 import { ListingImage } from './ListingImage';
+import { MediaViewerModal } from './MediaViewerModal';
+import { VideoPlayer } from './VideoPlayer';
 
 interface PublicProfileModalProps {
   userId: number | null;
+  currentUserId?: number | null;
+  onOpenChat?: (userId: number) => void;
   onClose: () => void;
   onOpenListing: (selection: DetailSelection) => void;
 }
@@ -25,6 +29,8 @@ type PublicSectionTab = 'all' | 'posts' | 'jobs' | 'houses' | 'market';
 
 export function PublicProfileModal({
   userId,
+  currentUserId = null,
+  onOpenChat,
   onClose,
   onOpenListing,
 }: PublicProfileModalProps) {
@@ -32,6 +38,11 @@ export function PublicProfileModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<PublicSectionTab>('all');
+  const [viewerState, setViewerState] = useState<{
+    items: MediaAttachment[];
+    initialIndex: number;
+    title?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!userId) {
@@ -123,11 +134,24 @@ export function PublicProfileModal({
               <section className="p-4 sm:p-5 rounded-2xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-3">
                 <div className="flex items-start gap-4">
                   {data.profile.avatar ? (
-                    <img
-                      src={data.profile.avatar}
-                      alt={data.profile.fullName}
-                      className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-white shadow-xs shrink-0 bg-[#EAF3FF]"
-                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewerState({
+                          items: [{ type: 'image', url: data.profile.avatar! }],
+                          initialIndex: 0,
+                          title: data.profile.fullName,
+                        })
+                      }
+                      aria-label={`View ${data.profile.fullName}'s profile picture`}
+                      className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-white shadow-xs shrink-0 bg-[#EAF3FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]"
+                    >
+                      <img
+                        src={data.profile.avatar}
+                        alt={data.profile.fullName}
+                        className="w-full h-full object-contain bg-[#EAF3FF]"
+                      />
+                    </button>
                   ) : (
                     <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#EAF3FF] border border-[#CFE2FF] text-[#1455B8] font-extrabold text-xl flex items-center justify-center shrink-0">
                       {(data.profile.fullName || 'B')
@@ -140,15 +164,32 @@ export function PublicProfileModal({
                   )}
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h3 className="text-lg font-extrabold text-[#14213D]">
-                        {data.profile.fullName}
-                      </h3>
-                      {data.profile.verificationStatus === 'verified' && (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2]">
-                          <BadgeCheck className="w-4 h-4" aria-hidden="true" />
-                          Verified
-                        </span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="text-lg font-extrabold text-[#14213D]">
+                          {data.profile.fullName}
+                        </h3>
+                        {data.profile.verificationStatus === 'verified' && (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2]">
+                            <BadgeCheck className="w-4 h-4" aria-hidden="true" />
+                            Verified
+                          </span>
+                        )}
+                      </div>
+
+                      {currentUserId && currentUserId !== data.profile.id && onOpenChat && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const uid = data.profile.id;
+                            onClose();
+                            onOpenChat(uid);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                          Message
+                        </button>
                       )}
                     </div>
 
@@ -248,41 +289,79 @@ export function PublicProfileModal({
                         <Users className="w-3.5 h-3.5 text-[#1877F2]" />
                         Public Social Posts
                       </h4>
-                      {data.posts.map((post) => (
-                        <div
-                          key={post.id}
-                          className="p-4 rounded-xl border border-[#E5EAF1] bg-white space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
-                            <span className="font-semibold text-[#1877F2]">
-                              {post.categoryLabel} · {post.location}
-                            </span>
-                            <span>
-                              {formatTimeAgo(post.createdAt)}
-                              {post.editedAt ? ` · Edited ${formatTimeAgo(post.editedAt)}` : ''}
-                            </span>
+                      {data.posts.map((post) => {
+                        const mediaList: MediaAttachment[] =
+                          post.media && post.media.length > 0
+                            ? post.media
+                            : (post.images ?? []).map((url) => ({ type: 'image' as const, url }));
+                        return (
+                          <div
+                            key={post.id}
+                            className="p-4 rounded-xl border border-[#E5EAF1] bg-white space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                              <span className="font-semibold text-[#1877F2]">
+                                {post.categoryLabel} · {post.location}
+                              </span>
+                              <span>
+                                {formatTimeAgo(post.createdAt)}
+                                {post.editedAt ? ` · Edited ${formatTimeAgo(post.editedAt)}` : ''}
+                              </span>
+                            </div>
+                            {post.content && (
+                              <p className="text-sm text-[#14213D] whitespace-pre-line leading-relaxed">
+                                {post.content}
+                              </p>
+                            )}
+                            {mediaList.length > 0 && (
+                              <div className={`grid gap-2 ${mediaList.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                                {mediaList.map((m, idx) =>
+                                  m.type === 'video' ? (
+                                    <VideoPlayer
+                                      key={`${post.id}-m-${idx}`}
+                                      src={m.url}
+                                      poster={m.thumbnailUrl}
+                                      onExpand={() =>
+                                        setViewerState({
+                                          items: mediaList,
+                                          initialIndex: idx,
+                                          title: `${data.profile.fullName} — Post`,
+                                        })
+                                      }
+                                    />
+                                  ) : (
+                                    <button
+                                      key={`${post.id}-m-${idx}`}
+                                      type="button"
+                                      onClick={() =>
+                                        setViewerState({
+                                          items: mediaList,
+                                          initialIndex: idx,
+                                          title: `${data.profile.fullName} — Post`,
+                                        })
+                                      }
+                                      className="block w-full rounded-lg overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]"
+                                    >
+                                      <img
+                                        src={m.url}
+                                        alt="Social post"
+                                        className="w-full max-h-72 object-contain mx-auto"
+                                      />
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-4 text-xs text-[#64748B] pt-1">
+                              <span className="tabular-nums">{post.likesCount} likes</span>
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                {post.commentsCount} comments
+                              </span>
+                            </div>
                           </div>
-                          {post.content && (
-                            <p className="text-sm text-[#14213D] whitespace-pre-line leading-relaxed">
-                              {post.content}
-                            </p>
-                          )}
-                          {post.images?.[0] && (
-                            <img
-                              src={post.images[0]}
-                              alt="Social post"
-                              className="w-full max-h-60 object-cover rounded-lg border border-[#E5EAF1]"
-                            />
-                          )}
-                          <div className="flex items-center gap-4 text-xs text-[#64748B] pt-1">
-                            <span className="tabular-nums">{post.likesCount} likes</span>
-                            <span className="inline-flex items-center gap-1 tabular-nums">
-                              <MessageSquare className="w-3.5 h-3.5" />
-                              {post.commentsCount} comments
-                            </span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -410,6 +489,15 @@ export function PublicProfileModal({
           ) : null}
         </div>
       </div>
+
+      {viewerState && (
+        <MediaViewerModal
+          items={viewerState.items}
+          initialIndex={viewerState.initialIndex}
+          title={viewerState.title}
+          onClose={() => setViewerState(null)}
+        />
+      )}
     </div>
   );
 }

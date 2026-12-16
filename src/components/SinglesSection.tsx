@@ -7,8 +7,9 @@ import {
   Crown,
   Flag,
   Heart,
+  Languages,
   Lock,
-  MapPin,
+  Maximize2,
   MessageCircle,
   Pencil,
   Search,
@@ -24,17 +25,20 @@ import type {
   DatingProfilePublic,
   DatingSelectionItem,
   DatingSubscription,
+  FeedSortMode,
+  MediaAttachment,
   PaymentCapabilities,
 } from '../types';
 import {
-  DATING_COUNTRIES,
   HIV_STATUS_OPTIONS,
   RELATIONSHIP_INTENTIONS,
-  ZIMBABWE_LOCATIONS,
 } from '../types';
+import { findProvinceByCity } from '../data/locations';
 import { resolveAssetUrl } from '../utils/assetResolver';
 import { compressImageFile } from '../utils/imageCompression';
 import { buildDirectWhatsAppUrl, formatShortDate } from '../utils/whatsapp';
+import { LocationSelector, type LocationValue } from './LocationSelector';
+import { MediaViewerModal } from './MediaViewerModal';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
 
 interface SinglesSectionProps {
@@ -60,7 +64,7 @@ export function SinglesSection({
   paymentInstructions,
   onRequireAuth,
 }: SinglesSectionProps) {
-  const { user, updateUser, authHeaders } = useAuth();
+  const { user, updateUser, authHeaders, language, t, detectedLocation } = useAuth();
 
   // Member dating state
   const [loadingMe, setLoadingMe] = useState(false);
@@ -74,9 +78,13 @@ export function SinglesSection({
   // Feed & filters
   const [profiles, setProfiles] = useState<DatingProfilePublic[]>([]);
   const [loadingFeed, setLoadingFeed] = useState(false);
-  const [countryFilter, setCountryFilter] = useState('All');
-  const [cityFilter, setCityFilter] = useState('All');
-  const [locationQuery, setLocationQuery] = useState('');
+  const [filterLoc, setFilterLoc] = useState<LocationValue>({
+    country: 'All',
+    province: 'All',
+    city: 'All',
+    suburb: '',
+  });
+  const [sortMode, setSortMode] = useState<FeedSortMode>('recommended');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Views & modals
@@ -84,6 +92,19 @@ export function SinglesSection({
   const [showPackages, setShowPackages] = useState(false);
   const [showChosenList, setShowChosenList] = useState(false);
   const [checkoutPkg, setCheckoutPkg] = useState<DatingPackage | null>(null);
+  const [lightbox, setLightbox] = useState<{ items: MediaAttachment[]; title?: string } | null>(null);
+  const [bioTranslations, setBioTranslations] = useState<
+    Record<
+      number,
+      {
+        loading?: boolean;
+        error?: string;
+        translated?: string;
+        sourceLang?: string;
+        showTranslated?: boolean;
+      }
+    >
+  >({});
   const [reportTarget, setReportTarget] = useState<DatingProfilePublic | null>(null);
   const [reportReason, setReportReason] = useState('Fake or misleading profile');
   const [reportDetails, setReportDetails] = useState('');
@@ -92,9 +113,12 @@ export function SinglesSection({
   const [displayName, setDisplayName] = useState('');
   const [age, setAge] = useState('25');
   const [gender, setGender] = useState<'female' | 'male'>('female');
-  const [country, setCountry] = useState('Zimbabwe');
-  const [city, setCity] = useState('Harare');
-  const [suburb, setSuburb] = useState('');
+  const [formLoc, setFormLoc] = useState<LocationValue>({
+    country: 'Zimbabwe',
+    province: 'Harare',
+    city: 'Harare',
+    suburb: '',
+  });
   const [whatsapp, setWhatsapp] = useState('');
   const [photo, setPhoto] = useState('');
   const [childrenCount, setChildrenCount] = useState('');
@@ -138,13 +162,16 @@ export function SinglesSection({
         setActiveSubscription(data.activeSubscription ?? null);
         setMySelections(data.selections ?? []);
         if (data.profile) {
-          const p = data.profile as DatingProfilePrivate;
+          const p = data.profile as DatingProfilePrivate & { province?: string };
           setDisplayName(p.displayName);
           setAge(String(p.age));
           setGender(p.gender);
-          setCountry(p.country);
-          setCity(p.city);
-          setSuburb(p.suburb);
+          setFormLoc({
+            country: p.country || 'Zimbabwe',
+            province: p.province || findProvinceByCity(p.country || 'Zimbabwe', p.city) || 'Harare',
+            city: p.city || 'Harare',
+            suburb: p.suburb || '',
+          });
           setWhatsapp(p.whatsapp);
           setPhoto(p.photo);
           setChildrenCount(p.childrenCount !== null ? String(p.childrenCount) : '');
@@ -154,8 +181,19 @@ export function SinglesSection({
           setIntention(p.intention);
           setTermsAccepted(p.termsAccepted);
         } else {
+          const defCountry = user.country || detectedLocation?.detectedCountry || 'Zimbabwe';
+          const defCity = user.city || detectedLocation?.suggestedCity || 'Harare';
           setDisplayName(user.fullName.split(' ')[0] || '');
-          setCity(user.city || 'Harare');
+          setFormLoc({
+            country: defCountry,
+            province:
+              user.province ||
+              findProvinceByCity(defCountry, defCity) ||
+              detectedLocation?.suggestedProvince ||
+              'Harare',
+            city: defCity,
+            suburb: user.suburb || '',
+          });
           setWhatsapp(user.whatsapp || user.phone || '');
           setPhoto(user.avatar || '');
         }
@@ -165,7 +203,7 @@ export function SinglesSection({
     } finally {
       setLoadingMe(false);
     }
-  }, [user, authHeaders]);
+  }, [user, authHeaders, detectedLocation]);
 
   const loadProfilesFeed = useCallback(async () => {
     if (!user || !myProfile) {
@@ -174,10 +212,11 @@ export function SinglesSection({
     }
     setLoadingFeed(true);
     try {
-      const params = new URLSearchParams();
-      if (countryFilter !== 'All') params.set('country', countryFilter);
-      if (cityFilter !== 'All') params.set('city', cityFilter);
-      if (locationQuery.trim()) params.set('location', locationQuery.trim());
+      const params = new URLSearchParams({ sort: sortMode });
+      if (filterLoc.country && filterLoc.country !== 'All') params.set('country', filterLoc.country);
+      if (filterLoc.province && filterLoc.province !== 'All') params.set('province', filterLoc.province);
+      if (filterLoc.city && filterLoc.city !== 'All') params.set('city', filterLoc.city);
+      if (filterLoc.suburb.trim()) params.set('location', filterLoc.suburb.trim());
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       const res = await fetch(`/api/dating/profiles?${params.toString()}`, {
         headers: authHeaders(),
@@ -196,7 +235,7 @@ export function SinglesSection({
     } finally {
       setLoadingFeed(false);
     }
-  }, [user, myProfile, countryFilter, cityFilter, locationQuery, searchQuery, authHeaders]);
+  }, [user, myProfile, filterLoc, sortMode, searchQuery, authHeaders]);
 
   useEffect(() => {
     loadDatingMe();
@@ -204,10 +243,10 @@ export function SinglesSection({
 
   useEffect(() => {
     if (!user || !myProfile) return;
-    const t = setTimeout(() => {
+    const tTimer = setTimeout(() => {
       loadProfilesFeed();
     }, 150);
-    return () => clearTimeout(t);
+    return () => clearTimeout(tTimer);
   }, [user, myProfile, loadProfilesFeed]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -275,9 +314,10 @@ export function SinglesSection({
           displayName: displayName.trim(),
           age: numAge,
           gender,
-          country,
-          city,
-          suburb: suburb.trim(),
+          country: formLoc.country,
+          province: formLoc.province,
+          city: formLoc.city,
+          suburb: formLoc.suburb.trim(),
           whatsapp: whatsapp.trim(),
           photo,
           childrenCount: childrenCount === '' ? null : Number(childrenCount),
@@ -377,6 +417,50 @@ export function SinglesSection({
       setReportTarget(null);
       setReportDetails('');
       setNotice('Report sent to moderators for urgent review.');
+    }
+  };
+
+  const handleToggleBioTranslate = async (profile: DatingProfilePublic) => {
+    const existing = bioTranslations[profile.id];
+    if (existing?.translated) {
+      setBioTranslations((prev) => ({
+        ...prev,
+        [profile.id]: { ...existing, showTranslated: !existing.showTranslated },
+      }));
+      return;
+    }
+    setBioTranslations((prev) => ({ ...prev, [profile.id]: { loading: true } }));
+    try {
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          text: profile.description,
+          targetLanguage: language,
+          context: 'dating_profile',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBioTranslations((prev) => ({
+          ...prev,
+          [profile.id]: { error: data.error || 'Translation unavailable.' },
+        }));
+        return;
+      }
+      setBioTranslations((prev) => ({
+        ...prev,
+        [profile.id]: {
+          translated: data.translatedText,
+          sourceLang: data.detectedSourceLanguage,
+          showTranslated: true,
+        },
+      }));
+    } catch {
+      setBioTranslations((prev) => ({
+        ...prev,
+        [profile.id]: { error: 'Network error translating bio.' },
+      }));
     }
   };
 
@@ -578,7 +662,7 @@ export function SinglesSection({
                 <img
                   src={resolveAssetUrl(photo)}
                   alt="Dating avatar"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 <UserIcon className="w-8 h-8 text-[#1877F2]/60" />
@@ -631,58 +715,12 @@ export function SinglesSection({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Country *</label>
-              <select
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm bg-white"
-              >
-                {DATING_COUNTRIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">City *</label>
-              {country === 'Zimbabwe' ? (
-                <select
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm bg-white"
-                >
-                  {ZIMBABWE_LOCATIONS.map((loc) => (
-                    <option key={loc} value={loc}>
-                      {loc}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="City"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm"
-                />
-              )}
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Suburb / Area *</label>
-              <input
-                type="text"
-                required
-                value={suburb}
-                onChange={(e) => setSuburb(e.target.value)}
-                placeholder="e.g. Avondale, Hillside"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm"
-              />
-            </div>
-          </div>
+          <LocationSelector
+            mode="input"
+            includeSuburb
+            value={formLoc}
+            onChange={setFormLoc}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -812,7 +850,7 @@ export function SinglesSection({
             <img
               src={resolveAssetUrl(myProfile.photo)}
               alt={myProfile.displayName}
-              className="w-14 h-14 rounded-full object-cover border-2 border-white shadow-xs shrink-0"
+              className="w-14 h-14 rounded-full object-contain bg-white border-2 border-white shadow-xs shrink-0"
             />
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -988,7 +1026,7 @@ export function SinglesSection({
                     <img
                       src={resolveAssetUrl(sel.photo)}
                       alt={sel.displayName}
-                      className="w-11 h-11 rounded-full object-cover shrink-0"
+                      className="w-11 h-11 rounded-full object-contain bg-white shrink-0"
                     />
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-[#14213D] truncate">
@@ -1015,60 +1053,38 @@ export function SinglesSection({
         </section>
       )}
 
-      {/* Filter Bar (Country, City, Location) */}
+      {/* Filter Bar (Search, Sort & Country/Province/City/Suburb) */}
       {myProfile && !editingProfile && (
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="sm:col-span-4 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search name or bio..."
-              className="w-full min-h-[44px] pl-10 pr-3 rounded-xl bg-white border border-slate-200 text-sm"
-            />
-          </div>
-          <div className="sm:col-span-3">
+        <div className="bg-white border border-[#E5EAF1] rounded-2xl p-3.5 space-y-2.5">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex-1 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name or bio..."
+                className="w-full min-h-[40px] pl-10 pr-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs sm:text-sm"
+              />
+            </div>
             <select
-              value={countryFilter}
-              onChange={(e) => setCountryFilter(e.target.value)}
-              aria-label="Filter by country"
-              className="w-full min-h-[44px] px-3 rounded-xl bg-white border border-slate-200 text-sm"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as FeedSortMode)}
+              aria-label="Sort singles profiles"
+              className="min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-semibold text-[#14213D]"
             >
-              <option value="All">All Countries</option>
-              {DATING_COUNTRIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
+              <option value="recommended">{t('feed.sort_recommended', 'Recommended')}</option>
+              <option value="popular">{t('feed.sort_popular', 'Popular')}</option>
+              <option value="latest">{t('feed.sort_latest', 'Latest')}</option>
             </select>
           </div>
-          <div className="sm:col-span-3">
-            <select
-              value={cityFilter}
-              onChange={(e) => setCityFilter(e.target.value)}
-              aria-label="Filter by city"
-              className="w-full min-h-[44px] px-3 rounded-xl bg-white border border-slate-200 text-sm"
-            >
-              <option value="All">All Cities</option>
-              {ZIMBABWE_LOCATIONS.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-2 relative">
-            <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={locationQuery}
-              onChange={(e) => setLocationQuery(e.target.value)}
-              placeholder="Suburb..."
-              aria-label="Filter by suburb or location"
-              className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-white border border-slate-200 text-sm"
-            />
-          </div>
+          <LocationSelector
+            mode="filter"
+            compact
+            includeSuburb
+            value={filterLoc}
+            onChange={setFilterLoc}
+          />
         </div>
       )}
 
@@ -1103,14 +1119,32 @@ export function SinglesSection({
               >
                 <div>
                   <div className="p-3.5 pb-0">
-                    <div className="relative aspect-[4/4] rounded-2xl overflow-hidden bg-[#EAF3FF]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLightbox({
+                          items: [{ type: 'image', url: p.photo }],
+                          title: `${p.displayName}, ${p.age}`,
+                        });
+                        fetch('/api/feed/view', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                          body: JSON.stringify({ targetType: 'single', targetId: p.id }),
+                        }).catch(() => {});
+                      }}
+                      className="relative w-full aspect-[4/4] rounded-2xl overflow-hidden bg-[#F7F9FC] border border-[#E5EAF1] flex items-center justify-center group"
+                    >
                       <img
                         src={resolveAssetUrl(p.photo)}
                         alt={p.displayName}
                         loading="lazy"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-contain"
                       />
-                    </div>
+                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/70 text-white text-[10px] font-semibold inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
+                        <Maximize2 className="w-3 h-3" />
+                        Full Photo
+                      </span>
+                    </button>
                   </div>
 
                   <div className="p-4 space-y-2.5">
@@ -1128,7 +1162,7 @@ export function SinglesSection({
                           )}
                         </div>
                         <p className="text-xs text-[#64748B] mt-0.5">
-                          {p.suburb}, {p.city} · {p.country}
+                          {[p.suburb, p.city, p.country].filter(Boolean).join(', ')}
                         </p>
                       </div>
 
@@ -1165,9 +1199,29 @@ export function SinglesSection({
                       {p.hivShared && p.hivStatus ? ` · HIV: ${p.hivStatus}` : ''}
                     </p>
 
-                    <p className="text-sm text-slate-600 leading-relaxed line-clamp-3">
-                      {p.description}
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-sm text-slate-600 leading-relaxed line-clamp-3">
+                        {bioTranslations[p.id]?.showTranslated && bioTranslations[p.id]?.translated
+                          ? bioTranslations[p.id]?.translated
+                          : p.description}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleBioTranslate(p)}
+                        disabled={bioTranslations[p.id]?.loading}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1877F2] hover:underline"
+                      >
+                        <Languages className="w-3 h-3" />
+                        {bioTranslations[p.id]?.loading
+                          ? t('action.translating', 'Translating...')
+                          : bioTranslations[p.id]?.showTranslated
+                            ? t('action.view_original', 'View Original')
+                            : t('action.translate', 'Translate')}
+                      </button>
+                      {bioTranslations[p.id]?.error && (
+                        <p className="text-[11px] text-amber-700">{bioTranslations[p.id]?.error}</p>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1175,7 +1229,7 @@ export function SinglesSection({
                   {!activeSubscription && (
                     <p className="text-[11px] text-[#64748B] flex items-center gap-1">
                       <Lock className="w-3 h-3 text-[#1877F2]" />
-                      WhatsApp protected · Requires active Dating Package
+                      {t('singles.whatsapp_locked', 'WhatsApp protected · Requires active Dating Package')}
                     </p>
                   )}
                   <button
@@ -1191,14 +1245,14 @@ export function SinglesSection({
                     {p.alreadyChosen ? (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
-                        Chosen · Open WhatsApp
+                        {t('singles.chosen_whatsapp', 'Chosen · Open WhatsApp')}
                       </>
                     ) : choosingId === p.id ? (
                       'Selecting...'
                     ) : (
                       <>
                         <Heart className="w-4 h-4" />
-                        CHOOSE
+                        {t('singles.choose', 'CHOOSE')}
                       </>
                     )}
                   </button>
@@ -1288,6 +1342,14 @@ export function SinglesSection({
             </div>
           </form>
         </div>
+      )}
+      {lightbox && (
+        <MediaViewerModal
+          items={lightbox.items}
+          initialIndex={0}
+          title={lightbox.title}
+          onClose={() => setLightbox(null)}
+        />
       )}
     </div>
   );

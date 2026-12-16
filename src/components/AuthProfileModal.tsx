@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
+  BarChart3,
   Bell,
   Bookmark,
   Briefcase,
@@ -15,9 +16,11 @@ import {
   Heart,
   Home,
   KeyRound,
+  Languages,
   Layers,
   LogOut,
   Megaphone,
+  MessageSquare,
   Pencil,
   Plus,
   ShieldAlert,
@@ -29,18 +32,24 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import {
+  SUPPORTED_LANGUAGES,
+  normalizeLanguageCode,
+  type SupportedLanguageCode,
+} from '../i18n/translations';
 import type {
   HouseListing,
   JobListing,
   MarketListing,
   PaymentCapabilities,
   SavedListingItem,
+  SponsoredCampaignItem,
   SponsorshipPayment,
   SponsorshipPlan,
+  UserQuotaStatus,
   WalletTopupItem,
   WalletTopupMethod,
 } from '../types';
-import { ZIMBABWE_LOCATIONS } from '../types';
 import { compressImageFile } from '../utils/imageCompression';
 import {
   formatShortDate,
@@ -49,6 +58,7 @@ import {
   isValidZimbabwePhone,
   normalizeZimbabwePhone,
 } from '../utils/whatsapp';
+import { LocationSelector, type LocationValue } from './LocationSelector';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
 import type { EditTarget } from './PostModal';
 
@@ -71,6 +81,7 @@ interface AuthProfileModalProps {
   onOpenSingles?: () => void;
   onOpenSavedItem?: (saved: SavedListingItem) => void;
   onSavedChanged?: () => void;
+  onOpenChat?: () => void;
 }
 
 const APPROVAL_LABELS: Record<string, { label: string; className: string }> = {
@@ -141,12 +152,18 @@ export function AuthProfileModal({
   onOpenSingles,
   onOpenSavedItem,
   onSavedChanged,
+  onOpenChat,
 }: AuthProfileModalProps) {
   const {
     user,
     notifications,
     walletTransactions,
     unreadCount,
+    language,
+    setLanguage,
+    t,
+    detectedLocation,
+    refreshDetectedLocation,
     signInWithGoogle,
     registerAccount,
     signInWithCredentials,
@@ -182,7 +199,14 @@ export function AuthProfileModal({
   const [showSignupPw, setShowSignupPw] = useState(false);
   const [phone, setPhone] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
+  const [country, setCountry] = useState('Zimbabwe');
+  const [province, setProvince] = useState('Harare Province');
   const [city, setCity] = useState('Harare');
+  const [suburb, setSuburb] = useState('');
+  const [preferredLanguage, setPreferredLanguage] = useState<SupportedLanguageCode>('en');
+  const [autoTranslateChat, setAutoTranslateChat] = useState(true);
+  const [detectingLoc, setDetectingLoc] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState<UserQuotaStatus | null>(null);
   const [bio, setBio] = useState('');
   const [avatar, setAvatar] = useState<string | null>(null);
   const [datingOptIn, setDatingOptIn] = useState<'unset' | 'yes' | 'no'>('unset');
@@ -217,6 +241,18 @@ export function AuthProfileModal({
   const [myMarket, setMyMarket] = useState<MarketListing[]>([]);
   const [myHouses, setMyHouses] = useState<HouseListing[]>([]);
   const [myPayments, setMyPayments] = useState<SponsorshipPayment[]>([]);
+  const [mySponsoredStats, setMySponsoredStats] = useState<{
+    campaigns: SponsoredCampaignItem[];
+    sponsoredListings: Array<{
+      key: string;
+      title: string;
+      type: string;
+      views: number;
+      until: string | null;
+      impressionsCount: number;
+      clicksCount: number;
+    }>;
+  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   // Sponsorship request drawer
@@ -298,7 +334,11 @@ export function AuthProfileModal({
       setFullName('');
       setPhone('');
       setWhatsapp('');
-      setCity('Harare');
+      setCountry(detectedLocation?.detectedCountry || 'Zimbabwe');
+      setProvince(detectedLocation?.suggestedProvince || 'Harare Province');
+      setCity(detectedLocation?.suggestedCity || 'Harare');
+      setSuburb(detectedLocation?.suggestedSuburb || '');
+      setPreferredLanguage(language);
       setBio('');
       setAvatar(null);
       setDatingOptIn('unset');
@@ -315,7 +355,12 @@ export function AuthProfileModal({
     setFullName(user.fullName);
     setPhone(user.phone);
     setWhatsapp(user.whatsapp || user.phone);
+    setCountry(user.country || 'Zimbabwe');
+    setProvince(user.province || 'Harare Province');
     setCity(user.city || 'Harare');
+    setSuburb(user.suburb || '');
+    setPreferredLanguage(normalizeLanguageCode(user.preferredLanguage));
+    setAutoTranslateChat(user.autoTranslateChat !== false);
     setBio(user.bio ?? '');
     setAvatar(user.avatar);
     setDatingOptIn(user.datingOptIn ?? 'unset');
@@ -324,8 +369,14 @@ export function AuthProfileModal({
   useEffect(() => {
     if (isOpen && user && tab === 'profile' && !onboardingStep) {
       loadWalletTopups();
+      fetch('/api/limits/me', { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.quota) setQuotaStatus(d.quota);
+        })
+        .catch(() => {});
     }
-  }, [isOpen, user, tab, onboardingStep, loadWalletTopups]);
+  }, [isOpen, user, tab, onboardingStep, loadWalletTopups, authHeaders]);
 
   useEffect(() => {
     if (isOpen && user && tab === 'saved' && !onboardingStep) {
@@ -337,13 +388,23 @@ export function AuthProfileModal({
     if (!user) return;
     setListingsLoading(true);
     try {
-      const res = await fetch('/api/my-listings', { headers: authHeaders() });
-      const data = await res.json();
-      if (res.ok) {
+      const [listRes, statsRes] = await Promise.all([
+        fetch('/api/my-listings', { headers: authHeaders() }),
+        fetch('/api/sponsored/my-stats', { headers: authHeaders() }),
+      ]);
+      const data = await listRes.json();
+      if (listRes.ok) {
         setMyJobs(data.jobs ?? []);
         setMyMarket(data.market ?? []);
         setMyHouses(data.houses ?? []);
         setMyPayments(data.sponsorshipPayments ?? []);
+      }
+      if (statsRes.ok) {
+        const statsData = await statsRes.json();
+        setMySponsoredStats({
+          campaigns: statsData.campaigns ?? [],
+          sponsoredListings: statsData.sponsoredListings ?? [],
+        });
       }
     } catch {
       setError('Could not load your listings.');
@@ -357,6 +418,28 @@ export function AuthProfileModal({
       loadMyListings();
     }
   }, [isOpen, user, tab, onboardingStep, loadMyListings]);
+
+  const handleLocationChange = (loc: LocationValue) => {
+    setCountry(loc.country);
+    setProvince(loc.province);
+    setCity(loc.city);
+    setSuburb(loc.suburb);
+  };
+
+  const handleDetectLocation = async () => {
+    setDetectingLoc(true);
+    try {
+      const info = await refreshDetectedLocation();
+      if (info) {
+        setCountry(info.detectedCountry);
+        setProvince(info.suggestedProvince);
+        setCity(info.suggestedCity);
+        setSuburb(info.suggestedSuburb);
+      }
+    } finally {
+      setDetectingLoc(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -427,7 +510,11 @@ export function AuthProfileModal({
         password: signupPassword,
         phone: phone.trim(),
         whatsapp: targetWa,
+        country,
+        province,
         city,
+        suburb,
+        preferredLanguage: language,
         datingOptIn,
       });
       setOnboardingStep('photo');
@@ -511,7 +598,12 @@ export function AuthProfileModal({
           fullName: fullName.trim(),
           phone,
           whatsapp: targetWa,
+          country,
+          province,
           city,
+          suburb,
+          preferredLanguage,
+          autoTranslateChat,
           bio: bio.trim(),
           avatar,
           datingOptIn,
@@ -523,6 +615,9 @@ export function AuthProfileModal({
         return;
       }
       updateUser(data.user);
+      if (preferredLanguage !== language) {
+        await setLanguage(preferredLanguage);
+      }
       if (options?.advanceTo) {
         setOnboardingStep(options.advanceTo);
         setSuccessMsg(
@@ -1232,18 +1327,13 @@ export function AuthProfileModal({
                   )}
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">City / Location</label>
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                    >
-                      {ZIMBABWE_LOCATIONS.map((loc) => (
-                        <option key={loc} value={loc}>
-                          {loc}
-                        </option>
-                      ))}
-                    </select>
+                    <LocationSelector
+                      mode="input"
+                      value={{ country, province, city, suburb }}
+                      onChange={handleLocationChange}
+                      onDetect={handleDetectLocation}
+                      detecting={detectingLoc}
+                    />
                   </div>
 
                   <div className="p-3 rounded-xl bg-[#EAF3FF]/70 border border-[#C5DCFD] space-y-2">
@@ -1383,18 +1473,13 @@ export function AuthProfileModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">City / Location</label>
-                <select
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                >
-                  {ZIMBABWE_LOCATIONS.map((loc) => (
-                    <option key={loc} value={loc}>
-                      {loc}
-                    </option>
-                  ))}
-                </select>
+                <LocationSelector
+                  mode="input"
+                  value={{ country, province, city, suburb }}
+                  onChange={handleLocationChange}
+                  onDetect={handleDetectLocation}
+                  detecting={detectingLoc}
+                />
               </div>
 
               <button
@@ -1416,7 +1501,7 @@ export function AuthProfileModal({
               <div className="text-center space-y-2 pt-1">
                 <div className="w-24 h-24 mx-auto rounded-full overflow-hidden bg-[#F7F9FC] border-2 border-[#E5EAF1] flex items-center justify-center">
                   {avatar ? (
-                    <img src={avatar} alt={fullName} className="w-full h-full object-cover" />
+                    <img src={avatar} alt={fullName} className="w-full h-full object-contain bg-white" />
                   ) : (
                     <UserIcon className="w-10 h-10 text-slate-400" />
                   )}
@@ -1491,7 +1576,7 @@ export function AuthProfileModal({
               <div className="p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] flex items-center gap-3.5">
                 <div className="w-14 h-14 rounded-full overflow-hidden bg-white border border-[#E5EAF1] flex items-center justify-center shrink-0">
                   {user.avatar ? (
-                    <img src={user.avatar} alt={user.fullName} className="w-full h-full object-cover" />
+                    <img src={user.avatar} alt={user.fullName} className="w-full h-full object-contain bg-white" />
                   ) : (
                     <UserIcon className="w-6 h-6 text-slate-400" />
                   )}
@@ -1617,7 +1702,7 @@ export function AuthProfileModal({
               <div className="flex items-center gap-4">
                 <div className="w-16 h-16 rounded-full overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
                   {avatar ? (
-                    <img src={avatar} alt={fullName} className="w-full h-full object-cover" />
+                    <img src={avatar} alt={fullName} className="w-full h-full object-contain bg-white" />
                   ) : (
                     <UserIcon className="w-7 h-7 text-slate-400" />
                   )}
@@ -1684,6 +1769,58 @@ export function AuthProfileModal({
                   </button>
                 )}
               </div>
+
+              {/* Daily Usage Allowances & Verification Tier */}
+              {quotaStatus && (
+                <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#14213D]">
+                        {t('profile.quotas', 'Daily Usage Allowances')}
+                      </h3>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        quotaStatus.tier === 'verified'
+                          ? 'bg-[#EAF3FF] text-[#1455B8] border border-[#C5DCFD]'
+                          : 'bg-white text-[#64748B] border border-[#E5EAF1]'
+                      }`}
+                    >
+                      {quotaStatus.tier === 'verified' ? 'Verified Tier' : 'Standard Tier'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Social Posts</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {quotaStatus.remainingToday.socialPosts} / {quotaStatus.limits.socialPostsPerDay}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Videos Today</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {quotaStatus.remainingToday.videos} / {quotaStatus.limits.maxVideosPerDay}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Listings Today</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {quotaStatus.remainingToday.listings} / {quotaStatus.limits.listingSubmissionsPerDay}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Max Media / Size</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {quotaStatus.limits.maxPhotosPerPost} imgs · {quotaStatus.limits.maxVideoSizeMb}MB
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#64748B]">
+                    Verification increases posting &amp; upload allowances. Paid Singles WhatsApp packages remain a separate subscription.
+                  </p>
+                </div>
+              )}
 
               {/* Account USD Wallet & Self-Service Top-Up Box */}
               <div className="p-4 rounded-xl bg-[#EAF3FF] border border-[#C5DCFD] space-y-3">
@@ -1999,18 +2136,61 @@ export function AuthProfileModal({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">City / Location</label>
-                <select
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                >
-                  {ZIMBABWE_LOCATIONS.map((loc) => (
-                    <option key={loc} value={loc}>
-                      {loc}
-                    </option>
-                  ))}
-                </select>
+                <LocationSelector
+                  mode="input"
+                  value={{ country, province, city, suburb }}
+                  onChange={handleLocationChange}
+                  onDetect={handleDetectLocation}
+                  detecting={detectingLoc}
+                />
+              </div>
+
+              {/* Language & Private Chat Preferences */}
+              <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Languages className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                    <span className="text-xs font-bold text-[#14213D]">
+                      {t('profile.language', 'Preferred Language')} &amp; Chat
+                    </span>
+                  </div>
+                  {onOpenChat && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenChat();
+                      }}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                      {t('action.messages', 'Messages')}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <select
+                    value={preferredLanguage}
+                    onChange={(e) => setPreferredLanguage(normalizeLanguageCode(e.target.value))}
+                    aria-label={t('profile.language', 'Preferred Language')}
+                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#E5EAF1] bg-white text-xs sm:text-sm text-[#14213D]"
+                  >
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.nativeLabel} ({lang.label})
+                      </option>
+                    ))}
+                  </select>
+                  <label className="flex items-center gap-2 text-xs text-[#14213D] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoTranslateChat}
+                      onChange={(e) => setAutoTranslateChat(e.target.checked)}
+                      className="rounded border-slate-300 text-[#1877F2] focus:ring-[#1877F2]"
+                    />
+                    <span>{t('profile.auto_translate_chat', 'Auto-translate incoming private chats')}</span>
+                  </label>
+                </div>
               </div>
 
               <div>
@@ -2101,6 +2281,52 @@ export function AuthProfileModal({
             </form>
           ) : tab === 'listings' ? (
             <div className="space-y-5">
+              {/* Sponsored & Campaign Analytics Summary */}
+              {mySponsoredStats &&
+                (mySponsoredStats.campaigns.length > 0 ||
+                  mySponsoredStats.sponsoredListings.length > 0) && (
+                  <div className="p-3.5 rounded-xl bg-[#EAF3FF]/60 border border-[#C5DCFD] space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#14213D]">
+                        Sponsored Performance
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {mySponsoredStats.sponsoredListings.map((sl) => (
+                        <div
+                          key={sl.key}
+                          className="p-2.5 rounded-lg bg-white border border-[#C5DCFD] text-xs space-y-1"
+                        >
+                          <div className="font-bold text-[#14213D] truncate">{sl.title}</div>
+                          <div className="flex items-center gap-3 text-[11px] text-[#64748B] tabular-nums">
+                            <span>{sl.impressionsCount} impressions</span>
+                            <span>{sl.clicksCount} clicks</span>
+                            <span>{sl.views} views</span>
+                          </div>
+                        </div>
+                      ))}
+                      {mySponsoredStats.campaigns.map((camp) => (
+                        <div
+                          key={camp.id}
+                          className="p-2.5 rounded-lg bg-white border border-[#C5DCFD] text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#14213D] truncate">{camp.title}</span>
+                            <span className="text-[10px] font-bold uppercase text-[#1455B8]">
+                              {camp.approvalStatus}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 text-[11px] text-[#64748B] tabular-nums">
+                            <span>{camp.impressionsCount} impressions</span>
+                            <span>{camp.clicksCount} clicks</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Inline Sponsorship Plan Selector -> Opens Central Checkout */}
               {sponsorTarget && (
                 <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
@@ -2346,7 +2572,7 @@ export function AuthProfileModal({
                         <img
                           src={saved.imageUrl}
                           alt={saved.title}
-                          className="w-14 h-14 rounded-lg object-cover border border-[#E5EAF1] shrink-0"
+                          className="w-14 h-14 rounded-lg object-contain bg-[#F7F9FC] border border-[#E5EAF1] shrink-0"
                         />
                       ) : (
                         <div className="w-14 h-14 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-[#1877F2] flex items-center justify-center shrink-0">

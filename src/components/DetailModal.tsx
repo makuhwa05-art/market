@@ -4,14 +4,18 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Eye,
   Flag,
+  Languages,
   MapPin,
+  Maximize2,
   MessageCircle,
   Pencil,
   User,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { HouseListing, JobListing, MarketListing } from '../types';
 import {
   buildHouseWhatsAppMessage,
@@ -22,6 +26,7 @@ import {
   formatZimbabwePhoneDisplay,
 } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
+import { MediaViewerModal } from './MediaViewerModal';
 
 export type DetailSelection =
   | { type: 'job'; item: JobListing }
@@ -54,22 +59,59 @@ export function DetailModal({
   onClose,
   onEdit,
 }: DetailModalProps) {
-  const { user, authHeaders } = useAuth();
+  const { user, authHeaders, language, t } = useAuth();
   const [photoIndex, setPhotoIndex] = useState(0);
+  const [viewerOpen, setViewerOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
   const [reportDetails, setReportDetails] = useState('');
   const [reporting, setReporting] = useState(false);
   const [reportSent, setReportSent] = useState(false);
   const [reportError, setReportError] = useState('');
+  const [viewsCount, setViewsCount] = useState<number>(0);
+
+  // On-demand translation state
+  const [translatedDesc, setTranslatedDesc] = useState<string | null>(null);
+  const [translatedReq, setTranslatedReq] = useState<string | null>(null);
+  const [detectedLang, setDetectedLang] = useState<string | null>(null);
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState('');
 
   useEffect(() => {
     setPhotoIndex(0);
+    setViewerOpen(false);
     setReportOpen(false);
     setReportSent(false);
     setReportDetails('');
     setReportError('');
-  }, [selection]);
+    setTranslatedDesc(null);
+    setTranslatedReq(null);
+    setDetectedLang(null);
+    setShowTranslated(false);
+    setTranslateError('');
+    if (selection) {
+      setViewsCount(selection.item.viewsCount ?? 0);
+      fetch('/api/feed/view', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          targetType: selection.type,
+          targetId: selection.item.id,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && typeof d.viewsCount === 'number') {
+            setViewsCount(d.viewsCount);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [selection, authHeaders]);
 
   if (!selection) return null;
 
@@ -134,6 +176,64 @@ export function DetailModal({
       setReportError('Network error submitting report.');
     } finally {
       setReporting(false);
+    }
+  };
+
+  const handleToggleTranslate = async () => {
+    if (showTranslated) {
+      setShowTranslated(false);
+      return;
+    }
+    if (translatedDesc) {
+      setShowTranslated(true);
+      return;
+    }
+    setTranslating(true);
+    setTranslateError('');
+    try {
+      const descText = selection.item.description;
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          text: descText,
+          targetLanguage: language,
+          context: `listing_${selection.type}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTranslateError(data.error || 'Translation unavailable.');
+        return;
+      }
+      setTranslatedDesc(data.translatedText);
+      setDetectedLang(data.detectedSourceLanguage || null);
+      if (selection.type === 'job' && selection.item.requirements) {
+        const reqRes = await fetch('/api/translate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders(),
+          },
+          body: JSON.stringify({
+            text: selection.item.requirements,
+            targetLanguage: language,
+            context: 'listing_job_requirements',
+          }),
+        });
+        if (reqRes.ok) {
+          const reqData = await reqRes.json();
+          setTranslatedReq(reqData.translatedText);
+        }
+      }
+      setShowTranslated(true);
+    } catch {
+      setTranslateError('Network error translating listing.');
+    } finally {
+      setTranslating(false);
     }
   };
 
@@ -202,17 +302,38 @@ export function DetailModal({
         <div className="overflow-y-auto p-4 sm:p-6 space-y-4">
           {selection.type !== 'job' && (
             <div className="relative rounded-xl overflow-hidden border border-slate-200">
-              <ListingImage
-                src={activePhoto}
-                alt={selection.item.title}
-                variant={selection.type}
-              />
+              <button
+                type="button"
+                onClick={() => photos.length > 0 && setViewerOpen(true)}
+                className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]"
+                aria-label="Open full-screen photo viewer"
+              >
+                <ListingImage
+                  src={activePhoto}
+                  alt={selection.item.title}
+                  variant={selection.type}
+                />
+              </button>
+              {photos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setViewerOpen(true)}
+                  aria-label="Expand image full-screen"
+                  className="absolute top-2.5 right-2.5 min-h-[34px] px-2.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  View Full
+                </button>
+              )}
               {photos.length > 1 && (
                 <>
                   <button
                     type="button"
                     aria-label="Previous photo"
-                    onClick={() => setPhotoIndex((prev) => (prev - 1 + photos.length) % photos.length)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPhotoIndex((prev) => (prev - 1 + photos.length) % photos.length);
+                    }}
                     className="absolute left-2.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] rounded-full bg-white/90 text-slate-900 flex items-center justify-center shadow-sm hover:bg-white"
                   >
                     <ChevronLeft className="w-5 h-5" />
@@ -220,7 +341,10 @@ export function DetailModal({
                   <button
                     type="button"
                     aria-label="Next photo"
-                    onClick={() => setPhotoIndex((prev) => (prev + 1) % photos.length)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPhotoIndex((prev) => (prev + 1) % photos.length);
+                    }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] rounded-full bg-white/90 text-slate-900 flex items-center justify-center shadow-sm hover:bg-white"
                   >
                     <ChevronRight className="w-5 h-5" />
@@ -246,16 +370,41 @@ export function DetailModal({
               <p className="text-sm font-medium text-slate-700">
                 {selection.item.employer} · {selection.item.employmentType}
               </p>
-              <p className="text-xs text-slate-500 flex items-center gap-1.5">
+              <p className="text-xs text-slate-500 flex items-center flex-wrap gap-1.5">
                 <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                {selection.item.location} · {selection.item.category} · {formatTimeAgo(selection.item.createdAt)}
+                {selection.item.location} · {selection.item.category} · {formatTimeAgo(selection.item.createdAt)} ·{' '}
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  {viewsCount} {t('feed.views', 'views')}
+                </span>
               </p>
               <div className="pt-3 border-t border-slate-100 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Job Description
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Job Description
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={handleToggleTranslate}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2] hover:underline disabled:opacity-60"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {translating
+                      ? t('action.translating', 'Translating...')
+                      : showTranslated
+                        ? t('action.view_original', 'View Original')
+                        : `${t('action.translate', 'Translate')} (${LANGUAGE_LABELS[language] || language})`}
+                  </button>
+                </div>
+                {showTranslated && detectedLang && (
+                  <p className="text-[11px] font-medium text-[#1455B8]">
+                    {t('action.translated_from', 'Translated from')} {LANGUAGE_LABELS[detectedLang] || detectedLang}
+                  </p>
+                )}
+                {translateError && <p className="text-xs text-red-600">{translateError}</p>}
                 <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {selection.item.description}
+                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
                 </p>
               </div>
               <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -263,7 +412,7 @@ export function DetailModal({
                   Requirements
                 </h3>
                 <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {selection.item.requirements}
+                  {showTranslated && translatedReq ? translatedReq : selection.item.requirements}
                 </p>
               </div>
             </div>
@@ -279,16 +428,41 @@ export function DetailModal({
                     : `ZiG ${selection.item.price.toLocaleString()}`}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 flex items-center gap-1.5">
+              <p className="text-xs text-slate-500 flex items-center flex-wrap gap-1.5">
                 <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                {selection.item.location} · {selection.item.category} · {formatTimeAgo(selection.item.createdAt)}
+                {selection.item.location} · {selection.item.category} · {formatTimeAgo(selection.item.createdAt)} ·{' '}
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  {viewsCount} {t('feed.views', 'views')}
+                </span>
               </p>
               <div className="pt-3 border-t border-slate-100 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Description
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Description
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={handleToggleTranslate}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2] hover:underline disabled:opacity-60"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {translating
+                      ? t('action.translating', 'Translating...')
+                      : showTranslated
+                        ? t('action.view_original', 'View Original')
+                        : `${t('action.translate', 'Translate')} (${LANGUAGE_LABELS[language] || language})`}
+                  </button>
+                </div>
+                {showTranslated && detectedLang && (
+                  <p className="text-[11px] font-medium text-[#1455B8]">
+                    {t('action.translated_from', 'Translated from')} {LANGUAGE_LABELS[detectedLang] || detectedLang}
+                  </p>
+                )}
+                {translateError && <p className="text-xs text-red-600">{translateError}</p>}
                 <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {selection.item.description}
+                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
                 </p>
               </div>
             </div>
@@ -302,7 +476,7 @@ export function DetailModal({
                   ${selection.item.price.toLocaleString()}/month
                 </span>
               </div>
-              <p className="text-xs text-slate-500 flex items-center gap-1.5">
+              <p className="text-xs text-slate-500 flex items-center flex-wrap gap-1.5">
                 <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
                 {selection.item.suburb}, {selection.item.city} · {selection.item.propertyType}
                 {selection.item.propertyType !== 'Commercial'
@@ -310,6 +484,11 @@ export function DetailModal({
                   : ''}
                 {' · '}
                 {formatTimeAgo(selection.item.createdAt)}
+                {' · '}
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  {viewsCount} {t('feed.views', 'views')}
+                </span>
               </p>
               {selection.item.facilities.length > 0 && (
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
@@ -322,11 +501,32 @@ export function DetailModal({
                 </div>
               )}
               <div className="pt-3 border-t border-slate-100 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Property Description
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Property Description
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={handleToggleTranslate}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2] hover:underline disabled:opacity-60"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {translating
+                      ? t('action.translating', 'Translating...')
+                      : showTranslated
+                        ? t('action.view_original', 'View Original')
+                        : `${t('action.translate', 'Translate')} (${LANGUAGE_LABELS[language] || language})`}
+                  </button>
+                </div>
+                {showTranslated && detectedLang && (
+                  <p className="text-[11px] font-medium text-[#1455B8]">
+                    {t('action.translated_from', 'Translated from')} {LANGUAGE_LABELS[detectedLang] || detectedLang}
+                  </p>
+                )}
+                {translateError && <p className="text-xs text-red-600">{translateError}</p>}
                 <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {selection.item.description}
+                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
                 </p>
               </div>
             </div>
@@ -450,6 +650,15 @@ export function DetailModal({
           )}
         </div>
       </div>
+
+      {viewerOpen && photos.length > 0 && (
+        <MediaViewerModal
+          items={photos.map((url) => ({ type: 'image', url }))}
+          initialIndex={photoIndex}
+          title={selection.item.title}
+          onClose={() => setViewerOpen(false)}
+        />
+      )}
     </div>
   );
 }

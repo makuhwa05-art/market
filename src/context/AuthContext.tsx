@@ -1,9 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import type { NotificationItem, UserProfile, WalletTransaction } from '../types';
+import { normalizeLanguageCode, translateUi, type SupportedLanguageCode } from '../i18n/translations';
+import type {
+  NotificationItem,
+  PlatformConfigSummary,
+  UserProfile,
+  WalletTransaction,
+} from '../types';
 
 const USER_TOKEN_KEY = 'blueyad_user_token';
+const LANG_STORAGE_KEY = 'blueyad_lang';
 
 function readStoredUserToken(): string | null {
   try {
@@ -26,6 +33,22 @@ function writeStoredUserToken(token: string | null): void {
   }
 }
 
+function readStoredLanguage(): SupportedLanguageCode {
+  try {
+    return normalizeLanguageCode(window.localStorage.getItem(LANG_STORAGE_KEY));
+  } catch {
+    return 'en';
+  }
+}
+
+function writeStoredLanguage(lang: SupportedLanguageCode): void {
+  try {
+    window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 export interface RegisterPayload {
   fullName: string;
   firstName?: string;
@@ -34,8 +57,22 @@ export interface RegisterPayload {
   password: string;
   phone: string;
   whatsapp: string;
+  country?: string;
+  province?: string;
   city: string;
+  suburb?: string;
+  preferredLanguage?: SupportedLanguageCode;
   datingOptIn?: 'yes' | 'no' | 'unset';
+}
+
+export interface DetectedLocationInfo {
+  autoDetectEnabled: boolean;
+  manuallySet: boolean;
+  detectedCountry: string;
+  suggestedProvince: string;
+  suggestedCity: string;
+  suggestedSuburb: string;
+  approximate: boolean;
 }
 
 interface AuthContextValue {
@@ -43,9 +80,18 @@ interface AuthContextValue {
   notifications: NotificationItem[];
   walletTransactions: WalletTransaction[];
   unreadCount: number;
+  chatUnreadCount: number;
   loading: boolean;
   authError: string;
   authMethod: 'firebase' | 'credentials' | null;
+  language: SupportedLanguageCode;
+  platformConfig: PlatformConfigSummary | null;
+  detectedLocation: DetectedLocationInfo | null;
+  t: (key: string, fallback?: string) => string;
+  setLanguage: (lang: SupportedLanguageCode) => Promise<void>;
+  refreshPlatformConfig: () => Promise<void>;
+  refreshChatUnread: () => Promise<void>;
+  refreshDetectedLocation: () => Promise<DetectedLocationInfo | null>;
   getFirebaseIdToken: () => Promise<string | null>;
   signInWithGoogle: () => Promise<UserProfile | null>;
   registerAccount: (payload: RegisterPayload) => Promise<UserProfile>;
@@ -65,10 +111,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState('');
   const [authMethod, setAuthMethod] = useState<'firebase' | 'credentials' | null>(null);
+  const [language, setLanguageState] = useState<SupportedLanguageCode>(() => readStoredLanguage());
+  const [platformConfig, setPlatformConfig] = useState<PlatformConfigSummary | null>(null);
+  const [detectedLocation, setDetectedLocation] = useState<DetectedLocationInfo | null>(null);
   const authMethodRef = useRef<'firebase' | 'credentials' | null>(null);
+
+  const authHeaders = useCallback((): Record<string, string> => {
+    const activeToken = token || (authMethodRef.current === 'credentials' ? readStoredUserToken() : null);
+    if (!activeToken) return {};
+    return { Authorization: `Bearer ${activeToken}` };
+  }, [token]);
+
+  const refreshPlatformConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/config/public');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.config) {
+        setPlatformConfig(data.config);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, []);
+
+  const refreshChatUnread = useCallback(async () => {
+    const headers = authHeaders();
+    if (!headers.Authorization) {
+      setChatUnreadCount(0);
+      return;
+    }
+    try {
+      const res = await fetch('/api/chat/unread-count', { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      setChatUnreadCount(Number(data.unreadCount ?? 0));
+    } catch {
+      // non-blocking
+    }
+  }, [authHeaders]);
+
+  const refreshDetectedLocation = useCallback(async (): Promise<DetectedLocationInfo | null> => {
+    try {
+      const res = await fetch('/api/location/detect', { headers: authHeaders() });
+      if (!res.ok) return null;
+      const data = (await res.json()) as DetectedLocationInfo;
+      setDetectedLocation(data);
+      return data;
+    } catch {
+      return null;
+    }
+  }, [authHeaders]);
+
+  useEffect(() => {
+    refreshPlatformConfig();
+    refreshDetectedLocation();
+  }, [refreshPlatformConfig, refreshDetectedLocation]);
 
   const syncWithBackend = useCallback(async (idToken: string): Promise<UserProfile | null> => {
     const res = await fetch('/api/auth/me', {
@@ -82,12 +184,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error(data.error || 'Could not load your account profile.');
     }
     setToken(idToken);
-    setUser(data.user);
+    const loadedUser = data.user as UserProfile;
+    setUser(loadedUser);
+    if (loadedUser?.preferredLanguage) {
+      const norm = normalizeLanguageCode(loadedUser.preferredLanguage);
+      setLanguageState(norm);
+      writeStoredLanguage(norm);
+    }
     setNotifications(data.notifications ?? []);
     setWalletTransactions(data.walletTransactions ?? []);
     setUnreadCount(Number(data.unreadCount ?? 0));
     setAuthError('');
-    return data.user as UserProfile;
+    return loadedUser;
   }, []);
 
   useEffect(() => {
@@ -116,6 +224,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setNotifications([]);
             setWalletTransactions([]);
             setUnreadCount(0);
+            setChatUnreadCount(0);
           } finally {
             if (active) setLoading(false);
           }
@@ -129,6 +238,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setNotifications([]);
         setWalletTransactions([]);
         setUnreadCount(0);
+        setChatUnreadCount(0);
         setLoading(false);
         return;
       }
@@ -157,6 +267,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubscribe();
     };
   }, [syncWithBackend]);
+
+  useEffect(() => {
+    if (!user) {
+      setChatUnreadCount(0);
+      return;
+    }
+    refreshChatUnread();
+    const timer = window.setInterval(refreshChatUnread, 30000);
+    return () => window.clearInterval(timer);
+  }, [user, refreshChatUnread]);
+
+  const setLanguage = useCallback(
+    async (lang: SupportedLanguageCode) => {
+      const normalized = normalizeLanguageCode(lang);
+      setLanguageState(normalized);
+      writeStoredLanguage(normalized);
+
+      const headers = authHeaders();
+      if (headers.Authorization) {
+        try {
+          const res = await fetch('/api/auth/language', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              ...headers,
+            },
+            body: JSON.stringify({ preferredLanguage: normalized }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.user) setUser(data.user);
+          }
+        } catch {
+          // non-blocking fallback to local state
+        }
+      }
+    },
+    [authHeaders]
+  );
+
+  const t = useCallback(
+    (key: string, fallback?: string) => translateUi(language, key, fallback),
+    [language]
+  );
 
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     setAuthError('');
@@ -191,7 +345,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthMethod('credentials');
     writeStoredUserToken(data.token);
     setToken(data.token);
-    setUser(data.user);
+    const createdUser = data.user as UserProfile;
+    setUser(createdUser);
+    if (createdUser?.preferredLanguage) {
+      const norm = normalizeLanguageCode(createdUser.preferredLanguage);
+      setLanguageState(norm);
+      writeStoredLanguage(norm);
+    }
     setNotifications(data.notifications ?? []);
     setWalletTransactions([]);
     setUnreadCount(Number(data.unreadCount ?? 0));
@@ -199,7 +359,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (auth.currentUser) {
       await signOut(auth).catch(() => {});
     }
-    return data.user as UserProfile;
+    return createdUser;
   }, []);
 
   const signInWithCredentials = useCallback(
@@ -220,7 +380,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('credentials');
       writeStoredUserToken(data.token);
       setToken(data.token);
-      setUser(data.user);
+      const signedInUser = data.user as UserProfile;
+      setUser(signedInUser);
+      if (signedInUser?.preferredLanguage) {
+        const norm = normalizeLanguageCode(signedInUser.preferredLanguage);
+        setLanguageState(norm);
+        writeStoredLanguage(norm);
+      }
       setNotifications(data.notifications ?? []);
       setWalletTransactions(data.walletTransactions ?? []);
       setUnreadCount(Number(data.unreadCount ?? 0));
@@ -228,7 +394,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (auth.currentUser) {
         await signOut(auth).catch(() => {});
       }
-      return data.user as UserProfile;
+      return signedInUser;
     },
     []
   );
@@ -257,6 +423,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateUser = useCallback((nextUser: UserProfile) => {
     setUser(nextUser);
+    if (nextUser.preferredLanguage) {
+      const norm = normalizeLanguageCode(nextUser.preferredLanguage);
+      setLanguageState(norm);
+      writeStoredLanguage(norm);
+    }
   }, []);
 
   const markNotificationsRead = useCallback(async () => {
@@ -284,14 +455,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setNotifications([]);
     setWalletTransactions([]);
     setUnreadCount(0);
+    setChatUnreadCount(0);
     setAuthError('');
   }, []);
-
-  const authHeaders = useCallback((): Record<string, string> => {
-    const activeToken = token || (authMethodRef.current === 'credentials' ? readStoredUserToken() : null);
-    if (!activeToken) return {};
-    return { Authorization: `Bearer ${activeToken}` };
-  }, [token]);
 
   return (
     <AuthContext.Provider
@@ -300,9 +466,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         notifications,
         walletTransactions,
         unreadCount,
+        chatUnreadCount,
         loading,
         authError,
         authMethod,
+        language,
+        platformConfig,
+        detectedLocation,
+        t,
+        setLanguage,
+        refreshPlatformConfig,
+        refreshChatUnread,
+        refreshDetectedLocation,
         getFirebaseIdToken,
         signInWithGoogle,
         registerAccount,

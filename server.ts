@@ -42,6 +42,19 @@ import {
 } from './server/auth.ts';
 import { registerDatingAndPaymentRoutes } from './server/datingAndPaymentsRoutes.ts';
 import { registerSocialRoutes } from './server/socialRoutes.ts';
+import {
+  checkActionQuota,
+  getLimitsForUser,
+  getPlatformConfig,
+  getPublicPlatformConfigSummary,
+  registerPlatformConfigRoutes,
+} from './server/limitsAndConfig.ts';
+import { registerMediaRoutes } from './server/mediaRoutes.ts';
+import { registerTranslationRoutes } from './server/translateService.ts';
+import { registerLocationRoutes } from './server/locationRoutes.ts';
+import { registerChatRoutes } from './server/chatRoutes.ts';
+import { findProvinceByCity } from './src/data/locations.ts';
+import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
 import {
   isValidZimbabwePhone,
@@ -285,6 +298,7 @@ async function startServer() {
         siteName,
         siteLogo,
         siteFavicon,
+        platformConfigSummary,
       ] = await Promise.all([
         db
           .select()
@@ -310,6 +324,7 @@ async function startServer() {
         getSettingValue('site_name', 'BLUEYAD'),
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
+        getPublicPlatformConfigSummary(),
       ]);
 
       res.json({
@@ -329,6 +344,7 @@ async function startServer() {
         datingAllowHivDisclosure: datingAllowHiv === 'true',
         paymentCapabilities: getGatewayCapabilities(),
         paymentInstructions,
+        platformConfig: platformConfigSummary,
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load metadata.' });
@@ -341,8 +357,11 @@ async function startServer() {
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicJobs({
         q: cleanText(req.query.q, 100),
+        country: cleanText(req.query.country, 60),
+        province: cleanText(req.query.province, 60),
         location: cleanText(req.query.location, 60),
         category: cleanText(req.query.category, 60),
+        sort: cleanText(req.query.sort, 20),
         page,
         limit,
       });
@@ -358,8 +377,11 @@ async function startServer() {
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicMarketItems({
         q: cleanText(req.query.q, 100),
+        country: cleanText(req.query.country, 60),
+        province: cleanText(req.query.province, 60),
         location: cleanText(req.query.location, 60),
         category: cleanText(req.query.category, 60),
+        sort: cleanText(req.query.sort, 20),
         page,
         limit,
       });
@@ -375,8 +397,11 @@ async function startServer() {
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicHouses({
         q: cleanText(req.query.q, 100),
+        country: cleanText(req.query.country, 60),
+        province: cleanText(req.query.province, 60),
         location: cleanText(req.query.location, 60),
         propertyType: cleanText(req.query.propertyType, 40),
+        sort: cleanText(req.query.sort, 20),
         page,
         limit,
       });
@@ -481,7 +506,11 @@ async function startServer() {
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
+      const country = cleanText(req.body?.country, 60) || 'Zimbabwe';
       const city = cleanText(req.body?.city, 60) || 'Harare';
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, city);
+      const suburb = cleanText(req.body?.suburb, 80);
+      const preferredLanguage = normalizeLanguageCode(cleanText(req.body?.preferredLanguage, 12));
       const rawDatingOptIn = cleanText(req.body?.datingOptIn, 10).toLowerCase();
       const datingOptIn = ['yes', 'no', 'unset'].includes(rawDatingOptIn) ? rawDatingOptIn : 'unset';
 
@@ -527,7 +556,12 @@ async function startServer() {
           fullName,
           phone,
           whatsapp,
+          country,
+          province,
           city,
+          suburb,
+          locationManuallySet: Boolean(req.body?.country || req.body?.city),
+          preferredLanguage,
           avatar: null,
           datingOptIn,
           verificationStatus: 'unverified',
@@ -875,7 +909,18 @@ async function startServer() {
       const fullName = cleanText(req.body?.fullName, 80);
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
       const city = cleanText(req.body?.city, 60);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, city);
+      const suburb = req.body?.suburb !== undefined ? cleanText(req.body.suburb, 80) : user.suburb;
+      const preferredLanguage =
+        req.body?.preferredLanguage !== undefined
+          ? normalizeLanguageCode(cleanText(req.body.preferredLanguage, 12))
+          : user.preferredLanguage;
+      const autoTranslateChat =
+        typeof req.body?.autoTranslateChat === 'boolean'
+          ? req.body.autoTranslateChat
+          : user.autoTranslateChat;
       const rawBio = req.body?.bio;
       const bio =
         rawBio !== undefined ? (cleanText(rawBio, 400) || null) : user.bio ?? null;
@@ -918,7 +963,13 @@ async function startServer() {
           fullName,
           phone,
           whatsapp,
+          country,
+          province,
           city,
+          suburb,
+          locationManuallySet: true,
+          preferredLanguage,
+          autoTranslateChat,
           bio,
           avatar,
           datingOptIn,
@@ -1037,6 +1088,12 @@ async function startServer() {
   app.post('/api/jobs', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
+      const quotaCheck = await checkActionQuota(user, 'listing');
+      if (!quotaCheck.allowed) {
+        res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
+        return;
+      }
+
       const title = cleanText(req.body?.title, 120);
       const employer = cleanText(req.body?.employer, 100);
       const description = cleanText(req.body?.description, 2500);
@@ -1045,7 +1102,9 @@ async function startServer() {
       const employmentTypeRaw = cleanText(req.body?.employmentType, 30);
       const employmentType = VALID_EMPLOYMENT_TYPES.has(employmentTypeRaw) ? employmentTypeRaw : 'Full-time';
       const category = cleanText(req.body?.category, 60) || 'Sales & Retail';
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
       const location = cleanText(req.body?.location, 60);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, location) || user.province || '';
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || user.whatsapp;
 
       if (!title || !employer || !description || !requirements || !location) {
@@ -1073,6 +1132,8 @@ async function startServer() {
           salary,
           employmentType,
           category,
+          country,
+          province,
           location,
           whatsapp: normalizeZimbabwePhone(rawWhatsapp),
           approvalStatus: 'pending',
@@ -1238,13 +1299,23 @@ async function startServer() {
   app.post('/api/market', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
+      const quotaCheck = await checkActionQuota(user, 'listing');
+      if (!quotaCheck.allowed) {
+        res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
+        return;
+      }
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
+
       const title = cleanText(req.body?.title, 120);
       const price = Number(req.body?.price);
       const currency = req.body?.currency === 'ZiG' ? 'ZiG' : 'USD';
       const description = cleanText(req.body?.description, 2500);
       const category = cleanText(req.body?.category, 60) || 'Other';
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
       const location = cleanText(req.body?.location, 60);
-      const photos = sanitizePhotosArray(req.body?.photos, 4);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, location) || user.province || '';
+      const photos = sanitizePhotosArray(req.body?.photos, limits.maxPhotosPerPost);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || user.whatsapp;
 
       if (!title || !description || !location || !Number.isFinite(price) || price < 0) {
@@ -1270,6 +1341,8 @@ async function startServer() {
           currency,
           description,
           category,
+          country,
+          province,
           location,
           photos,
           whatsapp: normalizeZimbabwePhone(rawWhatsapp),
@@ -1314,13 +1387,17 @@ async function startServer() {
         return;
       }
 
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
       const title = cleanText(req.body?.title, 120);
       const price = Number(req.body?.price);
       const currency = req.body?.currency === 'ZiG' ? 'ZiG' : 'USD';
       const description = cleanText(req.body?.description, 2500);
       const category = cleanText(req.body?.category, 60) || existing.category;
+      const country = cleanText(req.body?.country, 60) || existing.country || 'Zimbabwe';
       const location = cleanText(req.body?.location, 60);
-      const photos = sanitizePhotosArray(req.body?.photos, 4);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, location) || existing.province;
+      const photos = sanitizePhotosArray(req.body?.photos, limits.maxPhotosPerPost);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30);
 
       if (!title || !description || !location || !Number.isFinite(price) || price < 0) {
@@ -1340,6 +1417,8 @@ async function startServer() {
           currency,
           description,
           category,
+          country,
+          province,
           location,
           photos,
           whatsapp: normalizeZimbabwePhone(rawWhatsapp),
@@ -1403,10 +1482,20 @@ async function startServer() {
   app.post('/api/houses', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
+      const quotaCheck = await checkActionQuota(user, 'listing');
+      if (!quotaCheck.allowed) {
+        res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
+        return;
+      }
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
+
       const propertyType = cleanText(req.body?.propertyType, 30);
       const title = cleanText(req.body?.title, 120);
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
       const suburb = cleanText(req.body?.suburb, 80);
       const city = cleanText(req.body?.city, 60);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, city) || user.province || '';
       const price = Number(req.body?.price);
       const bedroomsRaw = Number(req.body?.bedrooms);
       const bedrooms = Number.isFinite(bedroomsRaw) ? Math.max(0, Math.min(20, Math.round(bedroomsRaw))) : 1;
@@ -1418,7 +1507,7 @@ async function startServer() {
             .filter(Boolean)
             .slice(0, 12)
         : [];
-      const photos = sanitizePhotosArray(req.body?.photos, 4);
+      const photos = sanitizePhotosArray(req.body?.photos, limits.maxPhotosPerPost);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || user.whatsapp;
 
       if (!VALID_HOUSE_TYPES.has(propertyType)) {
@@ -1445,6 +1534,8 @@ async function startServer() {
           authorName: user.fullName,
           propertyType,
           title,
+          country,
+          province,
           suburb,
           city,
           price,
@@ -1494,10 +1585,14 @@ async function startServer() {
         return;
       }
 
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
       const propertyType = cleanText(req.body?.propertyType, 30);
       const title = cleanText(req.body?.title, 120);
+      const country = cleanText(req.body?.country, 60) || existing.country || 'Zimbabwe';
       const suburb = cleanText(req.body?.suburb, 80);
       const city = cleanText(req.body?.city, 60);
+      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, city) || existing.province;
       const price = Number(req.body?.price);
       const bedroomsRaw = Number(req.body?.bedrooms);
       const bedrooms = Number.isFinite(bedroomsRaw)
@@ -1511,7 +1606,7 @@ async function startServer() {
             .filter(Boolean)
             .slice(0, 12)
         : [];
-      const photos = sanitizePhotosArray(req.body?.photos, 4);
+      const photos = sanitizePhotosArray(req.body?.photos, limits.maxPhotosPerPost);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30);
 
       if (!VALID_HOUSE_TYPES.has(propertyType)) {
@@ -1532,6 +1627,8 @@ async function startServer() {
         .set({
           propertyType,
           title,
+          country,
+          province,
           suburb,
           city,
           price,
@@ -3988,7 +4085,27 @@ async function startServer() {
     }
   });
 
-  // Register Social Feed, Dating/Singles & Central Payment System Routes
+  // Register Social Feed, Dating/Singles, Media, Translation, Location, Chat & Platform Config Routes
+  registerPlatformConfigRoutes(app, {
+    requireUserAuth: requireUserAuth as express.RequestHandler,
+    requireAdminPerm: (perm) => requireAdminPerm(perm) as express.RequestHandler,
+  });
+
+  registerMediaRoutes(app, {
+    requireUserAuth: requireUserAuth as express.RequestHandler,
+  });
+
+  registerTranslationRoutes(app);
+
+  registerLocationRoutes(app, {
+    resolveUser: resolveFirebaseUser,
+    requireUserAuth: requireUserAuth as express.RequestHandler,
+  });
+
+  registerChatRoutes(app, {
+    requireUserAuth: requireUserAuth as express.RequestHandler,
+  });
+
   registerSocialRoutes(app, {
     resolveUser: resolveFirebaseUser,
     requireUserAuth: requireUserAuth as express.RequestHandler,

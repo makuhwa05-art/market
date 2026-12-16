@@ -1,21 +1,32 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { and, count, desc, eq, gte, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
+  contentViews,
   datingBlocks,
   datingProfiles,
   houses,
   jobs,
   marketItems,
+  mediaAssets,
   platformSettings,
   savedListings,
   socialComments,
   socialLikes,
   socialPosts,
   socialShares,
+  sponsoredCampaigns,
+  sponsoredEvents,
   users,
+  type PostMediaAttachment,
 } from '../src/db/schema.ts';
 import { sanitizeImageValue } from './phone.ts';
+import {
+  checkActionQuota,
+  getLimitsForUser,
+  getPlatformConfig,
+} from './limitsAndConfig.ts';
 import {
   ensureSeeded,
   expireStaleSponsorships,
@@ -54,6 +65,13 @@ async function getSetting(key: string, fallback: string): Promise<string> {
   return row?.value ?? fallback;
 }
 
+function buildViewerKey(req: express.Request, viewer: DbUser | null): string {
+  if (viewer) return `u:${viewer.id}`;
+  const raw = `${getClientIp(req)}|${String(req.headers['user-agent'] || '').slice(0, 80)}`;
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 24);
+  return `g:${hash}`;
+}
+
 export interface UnifiedSocialItem {
   id: string;
   itemType: SocialTargetType;
@@ -62,17 +80,25 @@ export interface UnifiedSocialItem {
   authorName: string;
   authorAvatar: string | null;
   authorVerified: boolean;
+  country?: string;
+  province?: string;
   location: string;
   categoryLabel: string;
   title: string;
   content: string;
   images: string[];
+  media: PostMediaAttachment[];
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;
+  campaignKey?: string;
+  ctaUrl?: string | null;
+  ctaLabel?: string | null;
   likesCount: number;
   commentsCount: number;
   sharesCount: number;
+  viewsCount: number;
+  popularityScore?: number;
   likedByMe: boolean;
   savedByMe?: boolean;
   meta: {
@@ -162,12 +188,21 @@ export function registerSocialRoutes(
       await expireStaleSponsorships();
 
       const viewer = await resolveUser(req);
+      const config = await getPlatformConfig();
       const filter = cleanText(req.query.filter, 20).toLowerCase() || 'all';
       const q = cleanText(req.query.q, 100);
+      const countryFilter = cleanText(req.query.country, 60);
+      const provinceFilter = cleanText(req.query.province, 60);
       const locationFilter = cleanText(req.query.location, 60);
+      const sortRaw = cleanText(req.query.sort, 20).toLowerCase();
+      const sortMode =
+        sortRaw === 'recommended' || sortRaw === 'popular' || sortRaw === 'latest'
+          ? sortRaw
+          : config.ranking.defaultSort;
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(40, Math.max(6, Number(req.query.limit) || 16));
       const now = new Date();
+      const viewerKey = buildViewerKey(req, viewer);
 
       const datingEnabled = (await getSetting('dating_enabled', 'true')) === 'true';
 
@@ -203,207 +238,284 @@ export function registerSocialRoutes(
 
       const qPattern = q ? `%${q}%` : '';
 
-      const [generalRows, houseRows, jobRows, marketRows, singleRows] = await Promise.all([
-        includeGeneral
-          ? db
-              .select({
-                post: socialPosts,
-                userAvatar: users.avatar,
-                userVerified: users.verificationStatus,
-                userStatus: users.accountStatus,
-              })
-              .from(socialPosts)
-              .innerJoin(users, eq(socialPosts.userId, users.id))
-              .where(
-                and(
-                  eq(socialPosts.isApproved, true),
-                  eq(users.accountStatus, 'active'),
-                  ...(locationFilter && locationFilter !== 'All'
-                    ? [ilike(socialPosts.location, `%${locationFilter}%`)]
-                    : []),
-                  ...(qPattern
-                    ? [
-                        or(
-                          ilike(socialPosts.content, qPattern),
-                          ilike(socialPosts.authorName, qPattern),
-                          ilike(socialPosts.location, qPattern),
-                          ilike(socialPosts.category, qPattern)
-                        )!,
-                      ]
-                    : [])
+      const [generalRows, houseRows, jobRows, marketRows, singleRows, campaignRows, recentSponsoredImpressions] =
+        await Promise.all([
+          includeGeneral
+            ? db
+                .select({
+                  post: socialPosts,
+                  userAvatar: users.avatar,
+                  userVerified: users.verificationStatus,
+                  userStatus: users.accountStatus,
+                })
+                .from(socialPosts)
+                .innerJoin(users, eq(socialPosts.userId, users.id))
+                .where(
+                  and(
+                    eq(socialPosts.isApproved, true),
+                    eq(users.accountStatus, 'active'),
+                    ...(countryFilter && countryFilter !== 'All'
+                      ? [ilike(socialPosts.country, countryFilter)]
+                      : []),
+                    ...(provinceFilter && provinceFilter !== 'All'
+                      ? [ilike(socialPosts.province, provinceFilter)]
+                      : []),
+                    ...(locationFilter && locationFilter !== 'All'
+                      ? [ilike(socialPosts.location, `%${locationFilter}%`)]
+                      : []),
+                    ...(qPattern
+                      ? [
+                          or(
+                            ilike(socialPosts.content, qPattern),
+                            ilike(socialPosts.authorName, qPattern),
+                            ilike(socialPosts.location, qPattern),
+                            ilike(socialPosts.category, qPattern)
+                          )!,
+                        ]
+                      : [])
+                  )
                 )
-              )
-              .orderBy(desc(socialPosts.createdAt))
-              .limit(40)
-          : Promise.resolve([]),
+                .orderBy(desc(socialPosts.createdAt))
+                .limit(60)
+            : Promise.resolve([]),
 
-        includeHouses
-          ? db
-              .select({
-                house: houses,
-                userAvatar: users.avatar,
-                userName: users.fullName,
-                userVerified: users.verificationStatus,
-              })
-              .from(houses)
-              .leftJoin(users, eq(houses.userId, users.id))
-              .where(
-                and(
-                  eq(houses.approvalStatus, 'approved'),
-                  or(eq(houses.lifecycleStatus, 'active'), eq(houses.lifecycleStatus, 'rented')),
-                  or(sql`${houses.expiresAt} IS NULL`, gte(houses.expiresAt, now)),
-                  or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
-                  ...(locationFilter && locationFilter !== 'All'
-                    ? [or(ilike(houses.city, locationFilter), ilike(houses.suburb, `%${locationFilter}%`))!]
-                    : []),
-                  ...(qPattern
-                    ? [
-                        or(
-                          ilike(houses.title, qPattern),
-                          ilike(houses.suburb, qPattern),
-                          ilike(houses.city, qPattern),
-                          ilike(houses.description, qPattern)
-                        )!,
-                      ]
-                    : [])
+          includeHouses
+            ? db
+                .select({
+                  house: houses,
+                  userAvatar: users.avatar,
+                  userName: users.fullName,
+                  userVerified: users.verificationStatus,
+                })
+                .from(houses)
+                .leftJoin(users, eq(houses.userId, users.id))
+                .where(
+                  and(
+                    eq(houses.approvalStatus, 'approved'),
+                    or(eq(houses.lifecycleStatus, 'active'), eq(houses.lifecycleStatus, 'rented')),
+                    or(sql`${houses.expiresAt} IS NULL`, gte(houses.expiresAt, now)),
+                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(countryFilter && countryFilter !== 'All'
+                      ? [ilike(houses.country, countryFilter)]
+                      : []),
+                    ...(provinceFilter && provinceFilter !== 'All'
+                      ? [ilike(houses.province, provinceFilter)]
+                      : []),
+                    ...(locationFilter && locationFilter !== 'All'
+                      ? [or(ilike(houses.city, locationFilter), ilike(houses.suburb, `%${locationFilter}%`))!]
+                      : []),
+                    ...(qPattern
+                      ? [
+                          or(
+                            ilike(houses.title, qPattern),
+                            ilike(houses.suburb, qPattern),
+                            ilike(houses.city, qPattern),
+                            ilike(houses.description, qPattern)
+                          )!,
+                        ]
+                      : [])
+                  )
                 )
-              )
-              .orderBy(desc(houses.createdAt))
-              .limit(35)
-          : Promise.resolve([]),
+                .orderBy(desc(houses.createdAt))
+                .limit(45)
+            : Promise.resolve([]),
 
-        includeJobs
-          ? db
-              .select({
-                job: jobs,
-                userAvatar: users.avatar,
-                userVerified: users.verificationStatus,
-              })
-              .from(jobs)
-              .leftJoin(users, eq(jobs.userId, users.id))
-              .where(
-                and(
-                  eq(jobs.approvalStatus, 'approved'),
-                  or(eq(jobs.lifecycleStatus, 'active'), eq(jobs.lifecycleStatus, 'filled')),
-                  or(sql`${jobs.expiresAt} IS NULL`, gte(jobs.expiresAt, now)),
-                  or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
-                  ...(locationFilter && locationFilter !== 'All'
-                    ? [ilike(jobs.location, `%${locationFilter}%`)]
-                    : []),
-                  ...(qPattern
-                    ? [
-                        or(
-                          ilike(jobs.title, qPattern),
-                          ilike(jobs.employer, qPattern),
-                          ilike(jobs.description, qPattern),
-                          ilike(jobs.location, qPattern)
-                        )!,
-                      ]
-                    : [])
+          includeJobs
+            ? db
+                .select({
+                  job: jobs,
+                  userAvatar: users.avatar,
+                  userVerified: users.verificationStatus,
+                })
+                .from(jobs)
+                .leftJoin(users, eq(jobs.userId, users.id))
+                .where(
+                  and(
+                    eq(jobs.approvalStatus, 'approved'),
+                    or(eq(jobs.lifecycleStatus, 'active'), eq(jobs.lifecycleStatus, 'filled')),
+                    or(sql`${jobs.expiresAt} IS NULL`, gte(jobs.expiresAt, now)),
+                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(countryFilter && countryFilter !== 'All'
+                      ? [ilike(jobs.country, countryFilter)]
+                      : []),
+                    ...(provinceFilter && provinceFilter !== 'All'
+                      ? [ilike(jobs.province, provinceFilter)]
+                      : []),
+                    ...(locationFilter && locationFilter !== 'All'
+                      ? [ilike(jobs.location, `%${locationFilter}%`)]
+                      : []),
+                    ...(qPattern
+                      ? [
+                          or(
+                            ilike(jobs.title, qPattern),
+                            ilike(jobs.employer, qPattern),
+                            ilike(jobs.description, qPattern),
+                            ilike(jobs.location, qPattern)
+                          )!,
+                        ]
+                      : [])
+                  )
                 )
-              )
-              .orderBy(desc(jobs.createdAt))
-              .limit(35)
-          : Promise.resolve([]),
+                .orderBy(desc(jobs.createdAt))
+                .limit(45)
+            : Promise.resolve([]),
 
-        includeMarket
-          ? db
-              .select({
-                item: marketItems,
-                userAvatar: users.avatar,
-                userVerified: users.verificationStatus,
-              })
-              .from(marketItems)
-              .leftJoin(users, eq(marketItems.userId, users.id))
-              .where(
-                and(
-                  eq(marketItems.approvalStatus, 'approved'),
-                  or(eq(marketItems.lifecycleStatus, 'active'), eq(marketItems.lifecycleStatus, 'sold')),
-                  or(sql`${marketItems.expiresAt} IS NULL`, gte(marketItems.expiresAt, now)),
-                  or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
-                  ...(locationFilter && locationFilter !== 'All'
-                    ? [ilike(marketItems.location, `%${locationFilter}%`)]
-                    : []),
-                  ...(qPattern
-                    ? [
-                        or(
-                          ilike(marketItems.title, qPattern),
-                          ilike(marketItems.description, qPattern),
-                          ilike(marketItems.location, qPattern)
-                        )!,
-                      ]
-                    : [])
+          includeMarket
+            ? db
+                .select({
+                  item: marketItems,
+                  userAvatar: users.avatar,
+                  userVerified: users.verificationStatus,
+                })
+                .from(marketItems)
+                .leftJoin(users, eq(marketItems.userId, users.id))
+                .where(
+                  and(
+                    eq(marketItems.approvalStatus, 'approved'),
+                    or(eq(marketItems.lifecycleStatus, 'active'), eq(marketItems.lifecycleStatus, 'sold')),
+                    or(sql`${marketItems.expiresAt} IS NULL`, gte(marketItems.expiresAt, now)),
+                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(countryFilter && countryFilter !== 'All'
+                      ? [ilike(marketItems.country, countryFilter)]
+                      : []),
+                    ...(provinceFilter && provinceFilter !== 'All'
+                      ? [ilike(marketItems.province, provinceFilter)]
+                      : []),
+                    ...(locationFilter && locationFilter !== 'All'
+                      ? [ilike(marketItems.location, `%${locationFilter}%`)]
+                      : []),
+                    ...(qPattern
+                      ? [
+                          or(
+                            ilike(marketItems.title, qPattern),
+                            ilike(marketItems.description, qPattern),
+                            ilike(marketItems.location, qPattern)
+                          )!,
+                        ]
+                      : [])
+                  )
                 )
-              )
-              .orderBy(desc(marketItems.createdAt))
-              .limit(35)
-          : Promise.resolve([]),
+                .orderBy(desc(marketItems.createdAt))
+                .limit(45)
+            : Promise.resolve([]),
 
-        includeSingles
-          ? db
-              .select({
-                profile: datingProfiles,
-                userVerified: users.verificationStatus,
-              })
-              .from(datingProfiles)
-              .innerJoin(users, eq(datingProfiles.userId, users.id))
-              .where(
-                and(
-                  eq(datingProfiles.approvalStatus, 'approved'),
-                  eq(datingProfiles.isVisible, true),
-                  eq(datingProfiles.isSuspended, false),
-                  eq(users.accountStatus, 'active'),
-                  ...(viewer ? [ne(datingProfiles.userId, viewer.id)] : []),
-                  ...(viewerGender
-                    ? [eq(datingProfiles.gender, viewerGender === 'male' ? 'female' : 'male')]
-                    : []),
-                  ...(locationFilter && locationFilter !== 'All'
-                    ? [
-                        or(
-                          ilike(datingProfiles.city, locationFilter),
-                          ilike(datingProfiles.suburb, `%${locationFilter}%`)
-                        )!,
-                      ]
-                    : []),
-                  ...(qPattern
-                    ? [
-                        or(
-                          ilike(datingProfiles.displayName, qPattern),
-                          ilike(datingProfiles.description, qPattern),
-                          ilike(datingProfiles.city, qPattern),
-                          ilike(datingProfiles.suburb, qPattern)
-                        )!,
-                      ]
-                    : [])
+          includeSingles
+            ? db
+                .select({
+                  profile: datingProfiles,
+                  userVerified: users.verificationStatus,
+                })
+                .from(datingProfiles)
+                .innerJoin(users, eq(datingProfiles.userId, users.id))
+                .where(
+                  and(
+                    eq(datingProfiles.approvalStatus, 'approved'),
+                    eq(datingProfiles.isVisible, true),
+                    eq(datingProfiles.isSuspended, false),
+                    eq(users.accountStatus, 'active'),
+                    ...(viewer ? [ne(datingProfiles.userId, viewer.id)] : []),
+                    ...(viewerGender
+                      ? [eq(datingProfiles.gender, viewerGender === 'male' ? 'female' : 'male')]
+                      : []),
+                    ...(countryFilter && countryFilter !== 'All'
+                      ? [ilike(datingProfiles.country, countryFilter)]
+                      : []),
+                    ...(provinceFilter && provinceFilter !== 'All'
+                      ? [ilike(datingProfiles.province, provinceFilter)]
+                      : []),
+                    ...(locationFilter && locationFilter !== 'All'
+                      ? [
+                          or(
+                            ilike(datingProfiles.city, locationFilter),
+                            ilike(datingProfiles.suburb, `%${locationFilter}%`)
+                          )!,
+                        ]
+                      : []),
+                    ...(qPattern
+                      ? [
+                          or(
+                            ilike(datingProfiles.displayName, qPattern),
+                            ilike(datingProfiles.description, qPattern),
+                            ilike(datingProfiles.city, qPattern),
+                            ilike(datingProfiles.suburb, qPattern)
+                          )!,
+                        ]
+                      : [])
+                  )
                 )
-              )
-              .orderBy(desc(datingProfiles.createdAt))
-              .limit(30)
-          : Promise.resolve([]),
-      ]);
+                .orderBy(desc(datingProfiles.createdAt))
+                .limit(35)
+            : Promise.resolve([]),
+
+          config.sponsored.enabled
+            ? db
+                .select({
+                  campaign: sponsoredCampaigns,
+                  userAvatar: users.avatar,
+                  userName: users.fullName,
+                  userVerified: users.verificationStatus,
+                })
+                .from(sponsoredCampaigns)
+                .leftJoin(users, eq(sponsoredCampaigns.userId, users.id))
+                .where(
+                  and(
+                    eq(sponsoredCampaigns.approvalStatus, 'approved'),
+                    eq(sponsoredCampaigns.isActive, true),
+                    sql`${sponsoredCampaigns.startsAt} <= ${now}`,
+                    or(sql`${sponsoredCampaigns.endsAt} IS NULL`, gte(sponsoredCampaigns.endsAt, now))
+                  )
+                )
+                .orderBy(desc(sponsoredCampaigns.createdAt))
+                .limit(20)
+            : Promise.resolve([]),
+
+          config.sponsored.enabled
+            ? db
+                .select({ campaignKey: sponsoredEvents.campaignKey })
+                .from(sponsoredEvents)
+                .where(
+                  and(
+                    eq(sponsoredEvents.viewerKey, viewerKey),
+                    eq(sponsoredEvents.eventType, 'impression'),
+                    gte(sponsoredEvents.createdAt, new Date(now.getTime() - 2 * 60 * 60 * 1000))
+                  )
+                )
+            : Promise.resolve([]),
+        ]);
 
       const combined: UnifiedSocialItem[] = [];
 
       for (const r of generalRows) {
+        const p = r.post;
+        const rawMedia = Array.isArray(p.mediaJson) && p.mediaJson.length > 0
+          ? p.mediaJson
+          : p.imageUrl
+            ? [{ type: 'image' as const, url: p.imageUrl }]
+            : [];
         combined.push({
-          id: `social:${r.post.id}`,
+          id: `social:${p.id}`,
           itemType: 'social',
-          targetId: r.post.id,
-          authorId: r.post.userId,
-          authorName: r.post.authorName,
-          authorAvatar: r.userAvatar ?? r.post.authorAvatar ?? null,
+          targetId: p.id,
+          authorId: p.userId,
+          authorName: p.authorName,
+          authorAvatar: r.userAvatar ?? p.authorAvatar ?? null,
           authorVerified: r.userVerified === 'verified',
-          location: r.post.location || 'Zimbabwe',
-          categoryLabel: r.post.category || 'Community',
+          country: p.country,
+          province: p.province,
+          location: p.location || 'Zimbabwe',
+          categoryLabel: p.category || 'Community',
           title: '',
-          content: r.post.content,
-          images: r.post.imageUrl ? [r.post.imageUrl] : [],
-          createdAt: r.post.createdAt.toISOString(),
-          editedAt: r.post.editedAt ? r.post.editedAt.toISOString() : null,
-          isSponsored: false,
-          likesCount: r.post.likesCount,
-          commentsCount: r.post.commentsCount,
-          sharesCount: r.post.sharesCount,
+          content: p.content,
+          images: rawMedia.filter((m) => m.type === 'image').map((m) => m.url),
+          media: rawMedia,
+          createdAt: p.createdAt.toISOString(),
+          editedAt: p.editedAt ? p.editedAt.toISOString() : null,
+          isSponsored: Boolean(p.isSponsored && (!p.sponsoredUntil || p.sponsoredUntil >= now)),
+          campaignKey: p.isSponsored ? `social:${p.id}` : undefined,
+          likesCount: p.likesCount,
+          commentsCount: p.commentsCount,
+          sharesCount: p.sharesCount,
+          viewsCount: p.viewsCount ?? 0,
           likedByMe: false,
           savedByMe: false,
           meta: {},
@@ -412,6 +524,7 @@ export function registerSocialRoutes(
 
       for (const r of houseRows) {
         const h = r.house;
+        const photos = Array.isArray(h.photos) ? h.photos : [];
         combined.push({
           id: `house:${h.id}`,
           itemType: 'house',
@@ -420,16 +533,21 @@ export function registerSocialRoutes(
           authorName: h.authorName || r.userName || 'Property Owner',
           authorAvatar: r.userAvatar ?? null,
           authorVerified: r.userVerified === 'verified',
+          country: h.country,
+          province: h.province,
           location: `${h.suburb}, ${h.city}`,
           categoryLabel: `House · ${h.propertyType}`,
           title: h.title,
           content: h.description,
-          images: Array.isArray(h.photos) ? h.photos : [],
+          images: photos,
+          media: photos.map((url) => ({ type: 'image' as const, url })),
           createdAt: h.createdAt.toISOString(),
-          isSponsored: h.isSponsored,
+          isSponsored: Boolean(h.isSponsored && (!h.sponsoredUntil || h.sponsoredUntil >= now)),
+          campaignKey: h.isSponsored ? `house:${h.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
           sharesCount: 0,
+          viewsCount: h.viewsCount ?? 0,
           likedByMe: false,
           meta: {
             price: h.price,
@@ -454,16 +572,21 @@ export function registerSocialRoutes(
           authorName: j.employer || j.authorName,
           authorAvatar: r.userAvatar ?? null,
           authorVerified: r.userVerified === 'verified',
+          country: j.country,
+          province: j.province,
           location: j.location,
           categoryLabel: `Job · ${j.category}`,
           title: j.title,
           content: j.description,
           images: [],
+          media: [],
           createdAt: j.createdAt.toISOString(),
-          isSponsored: j.isSponsored,
+          isSponsored: Boolean(j.isSponsored && (!j.sponsoredUntil || j.sponsoredUntil >= now)),
+          campaignKey: j.isSponsored ? `job:${j.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
           sharesCount: 0,
+          viewsCount: j.viewsCount ?? 0,
           likedByMe: false,
           meta: {
             employer: j.employer,
@@ -477,6 +600,7 @@ export function registerSocialRoutes(
 
       for (const r of marketRows) {
         const m = r.item;
+        const photos = Array.isArray(m.photos) ? m.photos : [];
         combined.push({
           id: `market:${m.id}`,
           itemType: 'market',
@@ -485,16 +609,21 @@ export function registerSocialRoutes(
           authorName: m.authorName,
           authorAvatar: r.userAvatar ?? null,
           authorVerified: r.userVerified === 'verified',
+          country: m.country,
+          province: m.province,
           location: m.location,
           categoryLabel: `Market · ${m.category}`,
           title: m.title,
           content: m.description,
-          images: Array.isArray(m.photos) ? m.photos : [],
+          images: photos,
+          media: photos.map((url) => ({ type: 'image' as const, url })),
           createdAt: m.createdAt.toISOString(),
-          isSponsored: m.isSponsored,
+          isSponsored: Boolean(m.isSponsored && (!m.sponsoredUntil || m.sponsoredUntil >= now)),
+          campaignKey: m.isSponsored ? `market:${m.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
           sharesCount: 0,
+          viewsCount: m.viewsCount ?? 0,
           likedByMe: false,
           meta: {
             price: m.price,
@@ -517,16 +646,20 @@ export function registerSocialRoutes(
           authorName: `${p.displayName}, ${p.age}`,
           authorAvatar: p.photo,
           authorVerified: r.userVerified === 'verified',
+          country: p.country,
+          province: p.province,
           location: `${p.suburb}, ${p.city}`,
           categoryLabel: 'Singles',
           title: `${p.displayName} · ${p.age} yrs`,
           content: p.description,
           images: p.photo ? [p.photo] : [],
+          media: p.photo ? [{ type: 'image' as const, url: p.photo }] : [],
           createdAt: p.createdAt.toISOString(),
           isSponsored: false,
           likesCount: 0,
           commentsCount: 0,
           sharesCount: 0,
+          viewsCount: p.viewsCount ?? 0,
           likedByMe: false,
           meta: {
             age: p.age,
@@ -539,15 +672,8 @@ export function registerSocialRoutes(
         });
       }
 
-      // Sort chronologically newest first
-      combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-      const total = combined.length;
-      const totalPages = Math.max(1, Math.ceil(total / limit));
-      const paged = combined.slice((page - 1) * limit, page * limit);
-
-      // Hydrate exact Likes, Comments, Shares & Bookmarks for the paged items
-      if (paged.length > 0) {
+      // Hydrate exact Likes, Comments, Shares & Bookmarks across candidate items before ranking
+      if (combined.length > 0) {
         const [likeAgg, commentAgg, shareAgg, myLikes, mySaves] = await Promise.all([
           db
             .select({
@@ -599,20 +725,141 @@ export function registerSocialRoutes(
         const myLikeSet = new Set(myLikes.map((x) => `${x.targetType}:${x.targetId}`));
         const mySaveSet = new Set(mySaves.map((x) => `${x.targetType}:${x.targetId}`));
 
-        for (const item of paged) {
+        const { likesWeight, viewsWeight, commentsWeight, sharesWeight, recencyDecayHours } = config.ranking;
+        const viewerCountry = (countryFilter && countryFilter !== 'All' ? countryFilter : viewer?.country || '').toLowerCase();
+
+        for (const item of combined) {
           item.likesCount = likeMap.get(item.id) ?? item.likesCount;
           item.commentsCount = commentMap.get(item.id) ?? item.commentsCount;
           item.sharesCount = shareMap.get(item.id) ?? item.sharesCount;
           item.likedByMe = myLikeSet.has(item.id);
           item.savedByMe = mySaveSet.has(item.id);
+
+          const engagement =
+            item.likesCount * likesWeight +
+            item.viewsCount * viewsWeight +
+            item.commentsCount * commentsWeight +
+            item.sharesCount * sharesWeight;
+
+          const ageHours = Math.max(0, (now.getTime() - new Date(item.createdAt).getTime()) / (1000 * 60 * 60));
+          const decayFactor = Math.pow(ageHours / Math.max(1, recencyDecayHours) + 1.15, 1.25);
+          const localityBonus = viewerCountry && item.country?.toLowerCase() === viewerCountry ? 1.15 : 1;
+
+          item.popularityScore =
+            sortMode === 'popular'
+              ? Number(engagement.toFixed(4))
+              : Number((((engagement + (item.authorVerified ? 1.5 : 1)) * localityBonus) / decayFactor).toFixed(4));
+        }
+      }
+
+      // Separate organic vs sponsored items so sponsored ads are interleaved at natural intervals (never dumped all at top)
+      const organicPool = combined.filter((i) => !i.isSponsored);
+      const sponsoredPool: UnifiedSocialItem[] = combined.filter((i) => i.isSponsored);
+
+      // Add eligible dedicated sponsored campaigns when viewing All feed (or matching category)
+      const activeTargetCountry = (countryFilter && countryFilter !== 'All' ? countryFilter : viewer?.country || 'All').toLowerCase();
+      const activeTargetCity = (locationFilter && locationFilter !== 'All' ? locationFilter : viewer?.city || 'All').toLowerCase();
+
+      if (config.sponsored.enabled && (filter === 'all' || filter === 'general')) {
+        for (const row of campaignRows) {
+          const c = row.campaign;
+          const campCountry = (c.country || 'All').toLowerCase();
+          const campCity = (c.city || 'All').toLowerCase();
+          if (campCountry !== 'all' && activeTargetCountry !== 'all' && campCountry !== activeTargetCountry) {
+            continue;
+          }
+          if (campCity !== 'all' && activeTargetCity !== 'all' && !activeTargetCity.includes(campCity)) {
+            continue;
+          }
+          if (qPattern) {
+            const hay = `${c.title} ${c.description} ${c.city} ${c.country}`.toLowerCase();
+            if (!hay.includes(q.toLowerCase())) continue;
+          }
+          sponsoredPool.push({
+            id: `campaign:${c.id}`,
+            itemType: 'social',
+            targetId: c.targetId ?? c.id,
+            authorId: c.userId ?? 0,
+            authorName: row.userName || 'Sponsored Partner',
+            authorAvatar: row.userAvatar ?? null,
+            authorVerified: row.userVerified === 'verified',
+            country: c.country,
+            location: c.city === 'All' ? c.country : `${c.city}, ${c.country}`,
+            categoryLabel: 'Sponsored Promotion',
+            title: c.title,
+            content: c.description,
+            images: c.imageUrl ? [c.imageUrl] : [],
+            media: c.imageUrl ? [{ type: 'image', url: c.imageUrl }] : [],
+            createdAt: c.startsAt.toISOString(),
+            isSponsored: true,
+            campaignKey: `campaign:${c.id}`,
+            ctaUrl: c.ctaUrl,
+            ctaLabel: c.ctaLabel || 'Learn More',
+            likesCount: 0,
+            commentsCount: 0,
+            sharesCount: 0,
+            viewsCount: c.impressionsCount,
+            likedByMe: false,
+            savedByMe: false,
+            meta: {},
+          });
+        }
+      }
+
+      // Sort organic pool according to selected sort mode
+      organicPool.sort((a, b) => {
+        if (sortMode === 'latest') {
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        }
+        const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
+        if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+
+      // Cooldown-aware sponsored selection (prefer ads not seen in the last 2 hours)
+      const recentlySeenCampaignKeys = new Set(recentSponsoredImpressions.map((r) => r.campaignKey));
+      sponsoredPool.sort((a, b) => {
+        const aSeen = recentlySeenCampaignKeys.has(a.campaignKey || a.id) ? 1 : 0;
+        const bSeen = recentlySeenCampaignKeys.has(b.campaignKey || b.id) ? 1 : 0;
+        if (aSeen !== bSeen) return aSeen - bSeen;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+
+      const totalOrganic = organicPool.length;
+      const totalPages = Math.max(1, Math.ceil(Math.max(totalOrganic, 1) / limit));
+      const pagedOrganic = organicPool.slice((page - 1) * limit, page * limit);
+
+      let finalFeedItems: UnifiedSocialItem[] = pagedOrganic;
+      if (config.sponsored.enabled && sponsoredPool.length > 0 && config.sponsored.maxPerFeed > 0) {
+        const freq = Math.max(2, config.sponsored.frequency);
+        const maxSponsored = config.sponsored.maxPerFeed;
+        const injected: UnifiedSocialItem[] = [];
+        let spIdx = ((page - 1) * maxSponsored) % sponsoredPool.length;
+        let injectedCount = 0;
+
+        if (pagedOrganic.length === 0) {
+          finalFeedItems = sponsoredPool.slice(0, maxSponsored);
+        } else {
+          for (let i = 0; i < pagedOrganic.length; i++) {
+            injected.push(pagedOrganic[i]);
+            if ((i + 1) % freq === 0 && injectedCount < maxSponsored && injectedCount < sponsoredPool.length) {
+              const ad = sponsoredPool[spIdx % sponsoredPool.length];
+              // Avoid duplicating if the underlying organic item wouldn't appear anyway
+              injected.push(ad);
+              spIdx += 1;
+              injectedCount += 1;
+            }
+          }
+          finalFeedItems = injected;
         }
       }
 
       res.json({
-        items: paged,
-        total,
+        items: finalFeedItems,
+        total: totalOrganic,
         page,
         totalPages,
+        sortMode,
         counts: {
           general: generalRows.length,
           houses: houseRows.length,
@@ -627,22 +874,93 @@ export function registerSocialRoutes(
     }
   });
 
-  // Create a General Social Post
+  // Create a General Social Post (supports multi-photo + video attachments & tier daily limits)
   app.post('/api/social/posts', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      const content = cleanText(req.body?.content, 1500);
+      const quotaCheck = await checkActionQuota(user, 'social_post');
+      if (!quotaCheck.allowed) {
+        res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
+        return;
+      }
+
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
+
+      const content = cleanText(req.body?.content, 2000);
+      const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
+      const province = cleanText(req.body?.province, 60) || user.province || '';
       const location = cleanText(req.body?.location, 60) || user.city || 'Harare';
       const category = cleanText(req.body?.category, 40) || 'Community';
       const rawImage = req.body?.imageUrl;
-      const imageUrl = rawImage ? sanitizeImageValue(rawImage) : null;
+      const rawMedia = Array.isArray(req.body?.media) ? req.body.media : [];
 
-      if (!content && !imageUrl) {
-        res.status(400).json({ error: 'Write a post message or add a photo before sharing.' });
-        return;
+      const cleanedMedia: PostMediaAttachment[] = [];
+      let imageCount = 0;
+
+      for (const m of rawMedia) {
+        if (!m || typeof m !== 'object') continue;
+        const mType = m.type === 'video' ? 'video' : 'image';
+        const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
+        if (!rawUrl) continue;
+
+        if (mType === 'video') {
+          if (!rawUrl.startsWith('/api/media/files/')) {
+            res.status(400).json({ error: 'Invalid uploaded video reference.' });
+            return;
+          }
+          const filename = rawUrl.replace('/api/media/files/', '');
+          const [asset] = await db
+            .select()
+            .from(mediaAssets)
+            .where(and(eq(mediaAssets.filename, filename), eq(mediaAssets.userId, user.id)))
+            .limit(1);
+          if (!asset || asset.mediaType !== 'video') {
+            res.status(400).json({ error: 'Uploaded video was not found or belongs to another account.' });
+            return;
+          }
+          cleanedMedia.push({
+            type: 'video',
+            url: rawUrl,
+            thumbnailUrl: asset.thumbnailUrl || (typeof m.thumbnailUrl === 'string' ? sanitizeImageValue(m.thumbnailUrl) : null),
+            mimeType: asset.mimeType,
+            sizeBytes: asset.sizeBytes,
+          });
+        } else {
+          imageCount += 1;
+          if (imageCount > limits.maxPhotosPerPost) {
+            res.status(400).json({
+              error: `You can attach up to ${limits.maxPhotosPerPost} photos per post on your account tier.`,
+            });
+            return;
+          }
+          if (rawUrl.startsWith('/api/media/files/')) {
+            cleanedMedia.push({ type: 'image', url: rawUrl });
+          } else {
+            const safeImg = sanitizeImageValue(rawUrl);
+            if (!safeImg) {
+              res.status(400).json({ error: 'One of the attached images is invalid or too large.' });
+              return;
+            }
+            cleanedMedia.push({ type: 'image', url: safeImg });
+          }
+        }
       }
-      if (rawImage && !imageUrl) {
-        res.status(400).json({ error: 'Image is invalid or too large. Please choose a smaller photo.' });
+
+      // Legacy single imageUrl field compatibility
+      let primaryImageUrl: string | null = cleanedMedia.find((m) => m.type === 'image')?.url ?? null;
+      if (rawImage && cleanedMedia.length === 0) {
+        const sanitized = sanitizeImageValue(rawImage);
+        if (!sanitized) {
+          res.status(400).json({ error: 'Image is invalid or too large. Please choose a smaller photo.' });
+          return;
+        }
+        primaryImageUrl = sanitized;
+        cleanedMedia.push({ type: 'image', url: sanitized });
+      }
+
+      if (!content && cleanedMedia.length === 0) {
+        res.status(400).json({ error: 'Write a post message or add a photo/video before sharing.' });
         return;
       }
 
@@ -652,10 +970,13 @@ export function registerSocialRoutes(
           userId: user.id,
           authorName: user.fullName,
           authorAvatar: user.avatar ?? null,
+          country,
+          province,
           location,
           category,
           content,
-          imageUrl,
+          imageUrl: primaryImageUrl,
+          mediaJson: cleanedMedia,
           isApproved: true,
         })
         .returning();
@@ -678,16 +999,20 @@ export function registerSocialRoutes(
         authorName: user.fullName,
         authorAvatar: user.avatar ?? null,
         authorVerified: user.verificationStatus === 'verified',
+        country: created.country,
+        province: created.province,
         location: created.location,
         categoryLabel: created.category,
         title: '',
         content: created.content,
-        images: created.imageUrl ? [created.imageUrl] : [],
+        images: cleanedMedia.filter((m) => m.type === 'image').map((m) => m.url),
+        media: cleanedMedia,
         createdAt: created.createdAt.toISOString(),
         isSponsored: false,
         likesCount: 0,
         commentsCount: 0,
         sharesCount: 0,
+        viewsCount: 0,
         likedByMe: false,
         meta: {},
       };
@@ -699,7 +1024,7 @@ export function registerSocialRoutes(
     }
   });
 
-  // Edit own Social Post (preserves likes, comments, shares and sets editedAt)
+  // Edit own Social Post (preserves likes, comments, shares, views and sets editedAt)
   app.put('/api/social/posts/:id', requireUserAuth, socialWriteLimiter, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
@@ -719,8 +1044,11 @@ export function registerSocialRoutes(
         return;
       }
 
+      const config = await getPlatformConfig();
+      const { limits } = getLimitsForUser(user, config);
+
       const content =
-        req.body?.content !== undefined ? cleanText(req.body.content, 1500) : existing.content;
+        req.body?.content !== undefined ? cleanText(req.body.content, 2000) : existing.content;
       const location =
         req.body?.location !== undefined
           ? cleanText(req.body.location, 60) || existing.location
@@ -730,20 +1058,63 @@ export function registerSocialRoutes(
           ? cleanText(req.body.category, 40) || existing.category
           : existing.category;
 
-      let imageUrl: string | null = existing.imageUrl;
-      if (req.body?.removeImage === true || req.body?.imageUrl === null || req.body?.imageUrl === '') {
-        imageUrl = null;
+      let nextMedia: PostMediaAttachment[] = Array.isArray(existing.mediaJson) && existing.mediaJson.length > 0
+        ? existing.mediaJson
+        : existing.imageUrl
+          ? [{ type: 'image', url: existing.imageUrl }]
+          : [];
+
+      if (Array.isArray(req.body?.media)) {
+        const rebuilt: PostMediaAttachment[] = [];
+        let imgCount = 0;
+        for (const m of req.body.media) {
+          if (!m || typeof m !== 'object' || typeof m.url !== 'string') continue;
+          const mType = m.type === 'video' ? 'video' : 'image';
+          const u = m.url.trim();
+          if (!u) continue;
+          if (mType === 'video') {
+            if (!u.startsWith('/api/media/files/')) continue;
+            rebuilt.push({
+              type: 'video',
+              url: u,
+              thumbnailUrl: typeof m.thumbnailUrl === 'string' ? sanitizeImageValue(m.thumbnailUrl) : null,
+              mimeType: typeof m.mimeType === 'string' ? m.mimeType : undefined,
+              sizeBytes: typeof m.sizeBytes === 'number' ? m.sizeBytes : undefined,
+            });
+          } else {
+            imgCount += 1;
+            if (imgCount > limits.maxPhotosPerPost) {
+              res.status(400).json({ error: `Max ${limits.maxPhotosPerPost} photos per post.` });
+              return;
+            }
+            if (u.startsWith('/api/media/files/')) {
+              rebuilt.push({ type: 'image', url: u });
+            } else {
+              const sanitized = sanitizeImageValue(u);
+              if (!sanitized) {
+                res.status(400).json({ error: 'Invalid or oversized image attachment.' });
+                return;
+              }
+              rebuilt.push({ type: 'image', url: sanitized });
+            }
+          }
+        }
+        nextMedia = rebuilt;
+      } else if (req.body?.removeImage === true || req.body?.imageUrl === null || req.body?.imageUrl === '') {
+        nextMedia = nextMedia.filter((m) => m.type !== 'image');
       } else if (typeof req.body?.imageUrl === 'string' && req.body.imageUrl.trim()) {
         const sanitized = sanitizeImageValue(req.body.imageUrl);
         if (!sanitized) {
           res.status(400).json({ error: 'Image is invalid or oversized. Use a compressed JPG, PNG, or WebP.' });
           return;
         }
-        imageUrl = sanitized;
+        nextMedia = [{ type: 'image', url: sanitized }, ...nextMedia.filter((m) => m.type === 'video')];
       }
 
-      if (!content && !imageUrl) {
-        res.status(400).json({ error: 'A post must have text or an image.' });
+      const nextPrimaryImage = nextMedia.find((m) => m.type === 'image')?.url ?? null;
+
+      if (!content && nextMedia.length === 0) {
+        res.status(400).json({ error: 'A post must have text or media.' });
         return;
       }
 
@@ -754,7 +1125,8 @@ export function registerSocialRoutes(
           content,
           location,
           category,
-          imageUrl,
+          imageUrl: nextPrimaryImage,
+          mediaJson: nextMedia,
           editedAt: now,
           updatedAt: now,
         })
@@ -792,17 +1164,21 @@ export function registerSocialRoutes(
         authorName: user.fullName,
         authorAvatar: user.avatar ?? updated.authorAvatar ?? null,
         authorVerified: user.verificationStatus === 'verified',
+        country: updated.country,
+        province: updated.province,
         location: updated.location,
         categoryLabel: updated.category,
         title: '',
         content: updated.content,
-        images: updated.imageUrl ? [updated.imageUrl] : [],
+        images: nextMedia.filter((m) => m.type === 'image').map((m) => m.url),
+        media: nextMedia,
         createdAt: updated.createdAt.toISOString(),
         editedAt: updated.editedAt ? updated.editedAt.toISOString() : now.toISOString(),
-        isSponsored: false,
+        isSponsored: Boolean(updated.isSponsored),
         likesCount: updated.likesCount,
         commentsCount: updated.commentsCount,
         sharesCount: updated.sharesCount,
+        viewsCount: updated.viewsCount ?? 0,
         likedByMe: myLikeRows.length > 0,
         savedByMe: mySaveRows.length > 0,
         meta: {},
@@ -904,6 +1280,27 @@ export function registerSocialRoutes(
       if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
         res.status(400).json({ error: 'Invalid item reference.' });
         return;
+      }
+
+      // Enforce daily interaction limit only when adding a new like
+      const [existingPre] = await db
+        .select({ id: socialLikes.id })
+        .from(socialLikes)
+        .where(
+          and(
+            eq(socialLikes.targetType, targetType),
+            eq(socialLikes.targetId, targetId),
+            eq(socialLikes.userId, user.id)
+          )
+        )
+        .limit(1);
+
+      if (!existingPre) {
+        const quotaCheck = await checkActionQuota(user, 'interaction');
+        if (!quotaCheck.allowed) {
+          res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
+          return;
+        }
       }
 
       const result = await db.transaction(async (tx) => {
@@ -1018,6 +1415,12 @@ export function registerSocialRoutes(
       }
       if (!content) {
         res.status(400).json({ error: 'Please write a comment before posting.' });
+        return;
+      }
+
+      const quotaCheck = await checkActionQuota(user, 'interaction');
+      if (!quotaCheck.allowed) {
+        res.status(429).json({ error: quotaCheck.error, quota: quotaCheck.quota });
         return;
       }
 
@@ -1192,28 +1595,39 @@ export function registerSocialRoutes(
           verificationStatus: member.verificationStatus,
           createdAt: member.createdAt,
         },
-        posts: userPosts.map((p) => ({
-          id: `social:${p.id}`,
-          itemType: 'social' as const,
-          targetId: p.id,
-          authorId: p.userId,
-          authorName: member.fullName,
-          authorAvatar: member.avatar ?? p.authorAvatar ?? null,
-          authorVerified: verified,
-          location: p.location,
-          categoryLabel: p.category,
-          title: '',
-          content: p.content,
-          images: p.imageUrl ? [p.imageUrl] : [],
-          createdAt: p.createdAt.toISOString(),
-          editedAt: p.editedAt ? p.editedAt.toISOString() : null,
-          isSponsored: false,
-          likesCount: p.likesCount,
-          commentsCount: p.commentsCount,
-          sharesCount: p.sharesCount,
-          likedByMe: false,
-          meta: {},
-        })),
+        posts: userPosts.map((p) => {
+          const media = Array.isArray(p.mediaJson) && p.mediaJson.length > 0
+            ? p.mediaJson
+            : p.imageUrl
+              ? [{ type: 'image' as const, url: p.imageUrl }]
+              : [];
+          return {
+            id: `social:${p.id}`,
+            itemType: 'social' as const,
+            targetId: p.id,
+            authorId: p.userId,
+            authorName: member.fullName,
+            authorAvatar: member.avatar ?? p.authorAvatar ?? null,
+            authorVerified: verified,
+            country: p.country,
+            province: p.province,
+            location: p.location,
+            categoryLabel: p.category,
+            title: '',
+            content: p.content,
+            images: media.filter((m) => m.type === 'image').map((m) => m.url),
+            media,
+            createdAt: p.createdAt.toISOString(),
+            editedAt: p.editedAt ? p.editedAt.toISOString() : null,
+            isSponsored: false,
+            likesCount: p.likesCount,
+            commentsCount: p.commentsCount,
+            sharesCount: p.sharesCount,
+            viewsCount: p.viewsCount ?? 0,
+            likedByMe: false,
+            meta: {},
+          };
+        }),
         jobs: userJobs.map((j) => ({ ...j, isVerified: verified })),
         houses: userHouses.map((h) => ({ ...h, isVerified: verified })),
         marketItems: userMarket.map((m) => ({ ...m, isVerified: verified })),
@@ -1424,6 +1838,359 @@ export function registerSocialRoutes(
     } catch (err) {
       console.error('Toggle saved listing error:', err);
       res.status(500).json({ error: 'Failed to update saved item.' });
+    }
+  });
+
+  // ============================================================================
+  // Genuine View Tracking (Deduplicated per 24h, Excludes Post Owner)
+  // ============================================================================
+  app.post('/api/feed/view', async (req, res) => {
+    try {
+      const targetType = cleanText(req.body?.targetType, 20) as SocialTargetType;
+      const targetId = parsePositiveId(req.body?.targetId);
+      if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
+        res.status(400).json({ error: 'Invalid view target.' });
+        return;
+      }
+
+      const viewer = await resolveUser(req);
+      const owner = await resolveTargetOwnerAndLabel(targetType, targetId);
+      if (!owner) {
+        res.status(404).json({ error: 'Item not found.' });
+        return;
+      }
+
+      // Never count owner's own views
+      if (viewer && owner.ownerId === viewer.id) {
+        res.json({ counted: false, reason: 'owner_excluded' });
+        return;
+      }
+
+      const viewerKey = buildViewerKey(req, viewer);
+      const now = new Date();
+      const cooldownCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+      const [existing] = await db
+        .select()
+        .from(contentViews)
+        .where(
+          and(
+            eq(contentViews.targetType, targetType),
+            eq(contentViews.targetId, targetId),
+            eq(contentViews.viewerKey, viewerKey)
+          )
+        )
+        .limit(1);
+
+      if (existing && existing.lastViewedAt > cooldownCutoff) {
+        res.json({ counted: false, reason: 'deduplicated' });
+        return;
+      }
+
+      if (existing) {
+        await db
+          .update(contentViews)
+          .set({ lastViewedAt: now })
+          .where(eq(contentViews.id, existing.id));
+      } else {
+        await db
+          .insert(contentViews)
+          .values({ targetType, targetId, viewerKey, lastViewedAt: now })
+          .onConflictDoNothing();
+      }
+
+      if (targetType === 'social') {
+        await db.update(socialPosts).set({ viewsCount: sql`${socialPosts.viewsCount} + 1` }).where(eq(socialPosts.id, targetId));
+      } else if (targetType === 'job') {
+        await db.update(jobs).set({ viewsCount: sql`${jobs.viewsCount} + 1` }).where(eq(jobs.id, targetId));
+      } else if (targetType === 'house') {
+        await db.update(houses).set({ viewsCount: sql`${houses.viewsCount} + 1` }).where(eq(houses.id, targetId));
+      } else if (targetType === 'market') {
+        await db.update(marketItems).set({ viewsCount: sql`${marketItems.viewsCount} + 1` }).where(eq(marketItems.id, targetId));
+      } else if (targetType === 'single') {
+        await db.update(datingProfiles).set({ viewsCount: sql`${datingProfiles.viewsCount} + 1` }).where(eq(datingProfiles.id, targetId));
+      }
+
+      res.json({ counted: true });
+    } catch (err) {
+      console.error('View tracking error:', err);
+      res.status(500).json({ error: 'Failed to record view.' });
+    }
+  });
+
+  // ============================================================================
+  // Sponsored Ad Impressions / Clicks & Admin Campaign Management
+  // ============================================================================
+  app.post('/api/sponsored/track', async (req, res) => {
+    try {
+      const campaignKey = cleanText(req.body?.campaignKey, 60);
+      const eventType = req.body?.eventType === 'click' ? 'click' : 'impression';
+      if (!campaignKey) {
+        res.status(400).json({ error: 'campaignKey is required.' });
+        return;
+      }
+
+      const viewer = await resolveUser(req);
+      const viewerKey = buildViewerKey(req, viewer);
+      const now = new Date();
+
+      if (eventType === 'impression') {
+        const cooldown = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+        const [recent] = await db
+          .select({ id: sponsoredEvents.id })
+          .from(sponsoredEvents)
+          .where(
+            and(
+              eq(sponsoredEvents.campaignKey, campaignKey),
+              eq(sponsoredEvents.viewerKey, viewerKey),
+              eq(sponsoredEvents.eventType, 'impression'),
+              gte(sponsoredEvents.createdAt, cooldown)
+            )
+          )
+          .limit(1);
+
+        if (recent) {
+          res.json({ tracked: false });
+          return;
+        }
+      }
+
+      await db.insert(sponsoredEvents).values({
+        campaignKey,
+        viewerKey,
+        eventType,
+        createdAt: now,
+      });
+
+      if (campaignKey.startsWith('campaign:')) {
+        const campId = parsePositiveId(campaignKey.replace('campaign:', ''));
+        if (campId) {
+          await db
+            .update(sponsoredCampaigns)
+            .set(
+              eventType === 'click'
+                ? { clicksCount: sql`${sponsoredCampaigns.clicksCount} + 1` }
+                : { impressionsCount: sql`${sponsoredCampaigns.impressionsCount} + 1` }
+            )
+            .where(eq(sponsoredCampaigns.id, campId));
+        }
+      }
+
+      res.json({ tracked: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to track sponsored event.' });
+    }
+  });
+
+  app.get('/api/sponsored/my-stats', requireUserAuth, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const [myCampaigns, mySponsoredJobs, mySponsoredHouses, mySponsoredMarket] = await Promise.all([
+        db.select().from(sponsoredCampaigns).where(eq(sponsoredCampaigns.userId, user.id)).orderBy(desc(sponsoredCampaigns.createdAt)),
+        db.select({ id: jobs.id, title: jobs.title, viewsCount: jobs.viewsCount, isSponsored: jobs.isSponsored, sponsoredUntil: jobs.sponsoredUntil }).from(jobs).where(and(eq(jobs.userId, user.id), eq(jobs.isSponsored, true))),
+        db.select({ id: houses.id, title: houses.title, viewsCount: houses.viewsCount, isSponsored: houses.isSponsored, sponsoredUntil: houses.sponsoredUntil }).from(houses).where(and(eq(houses.userId, user.id), eq(houses.isSponsored, true))),
+        db.select({ id: marketItems.id, title: marketItems.title, viewsCount: marketItems.viewsCount, isSponsored: marketItems.isSponsored, sponsoredUntil: marketItems.sponsoredUntil }).from(marketItems).where(and(eq(marketItems.userId, user.id), eq(marketItems.isSponsored, true))),
+      ]);
+
+      const sponsoredListingKeys = [
+        ...mySponsoredJobs.map((j) => ({ key: `job:${j.id}`, title: j.title, type: 'job', views: j.viewsCount, until: j.sponsoredUntil })),
+        ...mySponsoredHouses.map((h) => ({ key: `house:${h.id}`, title: h.title, type: 'house', views: h.viewsCount, until: h.sponsoredUntil })),
+        ...mySponsoredMarket.map((m) => ({ key: `market:${m.id}`, title: m.title, type: 'market', views: m.viewsCount, until: m.sponsoredUntil })),
+      ];
+
+      const eventAgg = sponsoredListingKeys.length
+        ? await db
+            .select({
+              campaignKey: sponsoredEvents.campaignKey,
+              eventType: sponsoredEvents.eventType,
+              c: count(),
+            })
+            .from(sponsoredEvents)
+            .where(inArray(sponsoredEvents.campaignKey, sponsoredListingKeys.map((x) => x.key)))
+            .groupBy(sponsoredEvents.campaignKey, sponsoredEvents.eventType)
+        : [];
+
+      const aggMap = new Map<string, { impressions: number; clicks: number }>();
+      for (const row of eventAgg) {
+        const cur = aggMap.get(row.campaignKey) || { impressions: 0, clicks: 0 };
+        if (row.eventType === 'click') cur.clicks = Number(row.c);
+        else cur.impressions = Number(row.c);
+        aggMap.set(row.campaignKey, cur);
+      }
+
+      res.json({
+        campaigns: myCampaigns,
+        sponsoredListings: sponsoredListingKeys.map((l) => ({
+          ...l,
+          impressionsCount: aggMap.get(l.key)?.impressions ?? 0,
+          clicksCount: aggMap.get(l.key)?.clicks ?? 0,
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load sponsored statistics.' });
+    }
+  });
+
+  app.get('/api/admin/sponsored-campaigns', requireAdminPerm(['manage_sponsorships', 'manage_settings']), async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          campaign: sponsoredCampaigns,
+          userName: users.fullName,
+        })
+        .from(sponsoredCampaigns)
+        .leftJoin(users, eq(sponsoredCampaigns.userId, users.id))
+        .orderBy(desc(sponsoredCampaigns.createdAt))
+        .limit(150);
+
+      res.json({
+        campaigns: rows.map((r) => ({
+          ...r.campaign,
+          userName: r.userName ?? 'Admin Campaign',
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load sponsored campaigns.' });
+    }
+  });
+
+  app.post('/api/admin/sponsored-campaigns', requireAdminPerm('manage_sponsorships'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const title = cleanText(req.body?.title, 120);
+      const description = cleanText(req.body?.description, 800);
+      const imageUrl = req.body?.imageUrl ? sanitizeImageValue(req.body.imageUrl) : null;
+      const ctaUrl = cleanText(req.body?.ctaUrl, 300) || null;
+      const ctaLabel = cleanText(req.body?.ctaLabel, 40) || 'Learn More';
+      const country = cleanText(req.body?.country, 60) || 'All';
+      const city = cleanText(req.body?.city, 60) || 'All';
+      const priceUsd = Math.max(0, Number(req.body?.priceUsd) || 0);
+      const durationDays = Math.max(1, Math.min(365, Math.round(Number(req.body?.durationDays) || 7)));
+      const startsAt = req.body?.startsAt ? new Date(req.body.startsAt) : new Date();
+      const endsAt = req.body?.endsAt
+        ? new Date(req.body.endsAt)
+        : new Date(startsAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+      if (title.length < 3 || description.length < 5) {
+        res.status(400).json({ error: 'Campaign title and description are required.' });
+        return;
+      }
+
+      const [created] = await db
+        .insert(sponsoredCampaigns)
+        .values({
+          targetType: 'banner',
+          title,
+          description,
+          imageUrl,
+          ctaUrl,
+          ctaLabel,
+          country,
+          city,
+          priceUsd,
+          durationDays,
+          approvalStatus: 'approved',
+          isActive: true,
+          startsAt,
+          endsAt,
+        })
+        .returning();
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'sponsored_campaign_created',
+        targetType: 'sponsored_campaign',
+        targetId: String(created.id),
+        summary: `${admin.fullName} created sponsored campaign "${created.title}" (${country}/${city}, ${durationDays}d)`,
+      });
+
+      res.status(201).json({ campaign: created });
+    } catch (err) {
+      console.error('Create campaign error:', err);
+      res.status(500).json({ error: 'Failed to create sponsored campaign.' });
+    }
+  });
+
+  app.patch('/api/admin/sponsored-campaigns/:id', requireAdminPerm('manage_sponsorships'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid campaign ID.' });
+        return;
+      }
+
+      const patch: Partial<typeof sponsoredCampaigns.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (typeof req.body?.isActive === 'boolean') patch.isActive = req.body.isActive;
+      if (['pending', 'approved', 'rejected'].includes(req.body?.approvalStatus)) {
+        patch.approvalStatus = req.body.approvalStatus;
+      }
+      if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+        patch.title = cleanText(req.body.title, 120);
+      }
+      if (typeof req.body?.description === 'string' && req.body.description.trim()) {
+        patch.description = cleanText(req.body.description, 800);
+      }
+      if (typeof req.body?.country === 'string') patch.country = cleanText(req.body.country, 60) || 'All';
+      if (typeof req.body?.city === 'string') patch.city = cleanText(req.body.city, 60) || 'All';
+      if (req.body?.endsAt) patch.endsAt = new Date(req.body.endsAt);
+
+      const [updated] = await db
+        .update(sponsoredCampaigns)
+        .set(patch)
+        .where(eq(sponsoredCampaigns.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Campaign not found.' });
+        return;
+      }
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'sponsored_campaign_updated',
+        targetType: 'sponsored_campaign',
+        targetId: String(id),
+        summary: `${admin.fullName} updated sponsored campaign "${updated.title}" (active=${updated.isActive}, status=${updated.approvalStatus})`,
+      });
+
+      res.json({ campaign: updated });
+    } catch {
+      res.status(500).json({ error: 'Failed to update campaign.' });
+    }
+  });
+
+  app.delete('/api/admin/sponsored-campaigns/:id', requireAdminPerm('manage_sponsorships'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid campaign ID.' });
+        return;
+      }
+      const [deleted] = await db.delete(sponsoredCampaigns).where(eq(sponsoredCampaigns.id, id)).returning();
+      if (!deleted) {
+        res.status(404).json({ error: 'Campaign not found.' });
+        return;
+      }
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'sponsored_campaign_deleted',
+        targetType: 'sponsored_campaign',
+        targetId: String(id),
+        summary: `${admin.fullName} deleted sponsored campaign "${deleted.title}"`,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to delete campaign.' });
     }
   });
 }

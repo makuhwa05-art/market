@@ -7,11 +7,12 @@ import {
   EMPLOYMENT_TYPES,
   HOUSE_FACILITIES,
   HOUSE_TYPES,
-  ZIMBABWE_LOCATIONS,
 } from '../types';
-import type { HouseListing, JobListing, MarketListing, TabType } from '../types';
+import type { HouseListing, JobListing, MarketListing, TabType, UserQuotaStatus } from '../types';
+import { findProvinceByCity, getSuburbsForCity } from '../data/locations';
 import { compressImageFile } from '../utils/imageCompression';
 import { isValidZimbabwePhone, normalizeZimbabwePhone } from '../utils/whatsapp';
+import { LocationSelector, type LocationValue } from './LocationSelector';
 
 export type EditTarget =
   | { type: 'job'; item: JobListing }
@@ -40,12 +41,13 @@ export function PostModal({
   onRequireAuth,
   onSaved,
 }: PostModalProps) {
-  const { user, loading: authLoading, authHeaders } = useAuth();
+  const { user, loading: authLoading, authHeaders, detectedLocation } = useAuth();
   const [postType, setPostType] = useState<TabType | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [error, setError] = useState('');
   const [photoStatus, setPhotoStatus] = useState('');
+  const [quotaStatus, setQuotaStatus] = useState<UserQuotaStatus | null>(null);
 
   const activeJobCats = jobCategories && jobCategories.length > 0 ? jobCategories : [...DEFAULT_JOB_CATEGORIES];
   const activeMarketCats =
@@ -60,7 +62,12 @@ export function PostModal({
   const [employer, setEmployer] = useState('');
   const [employmentType, setEmploymentType] = useState<string>('Full-time');
   const [jobCategory, setJobCategory] = useState<string>(activeJobCats[0] ?? 'Sales & Retail');
-  const [jobLocation, setJobLocation] = useState<string>('Harare');
+  const [jobLoc, setJobLoc] = useState<LocationValue>({
+    country: 'Zimbabwe',
+    province: 'Harare',
+    city: 'Harare',
+    suburb: '',
+  });
   const [salary, setSalary] = useState('');
   const [requirements, setRequirements] = useState('');
   const [jobDescription, setJobDescription] = useState('');
@@ -71,7 +78,12 @@ export function PostModal({
   const [itemPrice, setItemPrice] = useState('');
   const [currency, setCurrency] = useState<'USD' | 'ZiG'>('USD');
   const [itemCategory, setItemCategory] = useState<string>(activeMarketCats[0] ?? 'Electronics & Solar');
-  const [itemLocation, setItemLocation] = useState<string>('Harare');
+  const [marketLoc, setMarketLoc] = useState<LocationValue>({
+    country: 'Zimbabwe',
+    province: 'Harare',
+    city: 'Harare',
+    suburb: '',
+  });
   const [itemDescription, setItemDescription] = useState('');
   const [itemPhotos, setItemPhotos] = useState<string[]>([]);
   const [itemWhatsapp, setItemWhatsapp] = useState('');
@@ -80,13 +92,28 @@ export function PostModal({
   const [propertyType, setPropertyType] = useState<HouseListing['propertyType']>('House');
   const [houseTitle, setHouseTitle] = useState('');
   const [suburb, setSuburb] = useState('');
-  const [houseCity, setHouseCity] = useState<string>('Harare');
+  const [houseLoc, setHouseLoc] = useState<LocationValue>({
+    country: 'Zimbabwe',
+    province: 'Harare',
+    city: 'Harare',
+    suburb: '',
+  });
   const [housePrice, setHousePrice] = useState('');
   const [bedrooms, setBedrooms] = useState('2');
   const [facilities, setFacilities] = useState<string[]>([]);
   const [houseDescription, setHouseDescription] = useState('');
   const [housePhotos, setHousePhotos] = useState<string[]>([]);
   const [houseWhatsapp, setHouseWhatsapp] = useState('');
+
+  useEffect(() => {
+    if (!isOpen || !user) return;
+    fetch('/api/limits/me', { headers: { ...authHeaders() } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.quota) setQuotaStatus(d.quota);
+      })
+      .catch(() => {});
+  }, [isOpen, user, authHeaders]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -96,34 +123,52 @@ export function PostModal({
     if (editTarget) {
       if (editTarget.type === 'job') {
         const j = editTarget.item;
+        const c = j.country || 'Zimbabwe';
         setPostType('jobs');
         setJobTitle(j.title);
         setEmployer(j.employer);
         setEmploymentType(j.employmentType || 'Full-time');
         setJobCategory(j.category);
-        setJobLocation(j.location);
+        setJobLoc({
+          country: c,
+          province: j.province || findProvinceByCity(c, j.location) || 'Harare',
+          city: j.location,
+          suburb: '',
+        });
         setSalary(j.salary ?? '');
         setRequirements(j.requirements);
         setJobDescription(j.description);
         setJobWhatsapp(j.whatsapp);
       } else if (editTarget.type === 'market') {
         const m = editTarget.item;
+        const c = m.country || 'Zimbabwe';
         setPostType('market');
         setItemTitle(m.title);
         setItemPrice(String(m.price));
         setCurrency(m.currency);
         setItemCategory(m.category);
-        setItemLocation(m.location);
+        setMarketLoc({
+          country: c,
+          province: m.province || findProvinceByCity(c, m.location) || 'Harare',
+          city: m.location,
+          suburb: '',
+        });
         setItemDescription(m.description);
         setItemPhotos(m.photos);
         setItemWhatsapp(m.whatsapp);
       } else {
         const h = editTarget.item;
+        const c = h.country || 'Zimbabwe';
         setPostType('houses');
         setPropertyType(h.propertyType);
         setHouseTitle(h.title);
         setSuburb(h.suburb);
-        setHouseCity(h.city);
+        setHouseLoc({
+          country: c,
+          province: h.province || findProvinceByCity(c, h.city) || 'Harare',
+          city: h.city,
+          suburb: h.suburb,
+        });
         setHousePrice(String(h.price));
         setBedrooms(String(h.bedrooms));
         setFacilities(h.facilities);
@@ -136,13 +181,25 @@ export function PostModal({
 
     setPostType(null);
     const defaultPhone = user?.whatsapp || user?.phone || '';
-    const defaultCity = user?.city || 'Harare';
+    const defCountry = user?.country || detectedLocation?.detectedCountry || 'Zimbabwe';
+    const defCity = user?.city || detectedLocation?.suggestedCity || 'Harare';
+    const defProvince =
+      user?.province ||
+      findProvinceByCity(defCountry, defCity) ||
+      detectedLocation?.suggestedProvince ||
+      'Harare';
+    const baseLoc: LocationValue = {
+      country: defCountry,
+      province: defProvince,
+      city: defCity,
+      suburb: user?.suburb || '',
+    };
 
     setJobTitle('');
     setEmployer('');
     setEmploymentType('Full-time');
     setJobCategory(activeJobCats[0] ?? 'Sales & Retail');
-    setJobLocation(defaultCity);
+    setJobLoc(baseLoc);
     setSalary('');
     setRequirements('');
     setJobDescription('');
@@ -152,24 +209,26 @@ export function PostModal({
     setItemPrice('');
     setCurrency('USD');
     setItemCategory(activeMarketCats[0] ?? 'Electronics & Solar');
-    setItemLocation(defaultCity);
+    setMarketLoc(baseLoc);
     setItemDescription('');
     setItemPhotos([]);
     setItemWhatsapp(defaultPhone);
 
     setPropertyType('House');
     setHouseTitle('');
-    setSuburb('');
-    setHouseCity(defaultCity);
+    setSuburb(user?.suburb || '');
+    setHouseLoc(baseLoc);
     setHousePrice('');
     setBedrooms('2');
     setFacilities([]);
     setHouseDescription('');
     setHousePhotos([]);
     setHouseWhatsapp(defaultPhone);
-  }, [isOpen, editTarget, user]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, editTarget, user, detectedLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isOpen) return null;
+
+  const maxPhotosPerListing = quotaStatus?.limits.maxPhotosPerPost ?? 6;
 
   const handlePhotoUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -179,9 +238,9 @@ export function PostModal({
     if (files.length === 0) return;
 
     const currentPhotos = target === 'market' ? itemPhotos : housePhotos;
-    const remainingSlots = 4 - currentPhotos.length;
+    const remainingSlots = maxPhotosPerListing - currentPhotos.length;
     if (remainingSlots <= 0) {
-      setError('You can attach up to 4 photos per listing.');
+      setError(`You can attach up to ${maxPhotosPerListing} photos per listing.`);
       e.target.value = '';
       return;
     }
@@ -192,17 +251,17 @@ export function PostModal({
       let totalKb = 0;
       for (const file of files.slice(0, remainingSlots)) {
         const result = await compressImageFile(file, {
-          maxDimension: 1080,
-          quality: 0.84,
-          maxBytes: 170 * 1024,
+          maxDimension: 1200,
+          quality: 0.85,
+          maxBytes: 220 * 1024,
         });
         compressed.push(result.dataUrl);
         totalKb += result.sizeKb;
       }
       if (target === 'market') {
-        setItemPhotos((prev) => [...prev, ...compressed].slice(0, 4));
+        setItemPhotos((prev) => [...prev, ...compressed].slice(0, maxPhotosPerListing));
       } else {
-        setHousePhotos((prev) => [...prev, ...compressed].slice(0, 4));
+        setHousePhotos((prev) => [...prev, ...compressed].slice(0, maxPhotosPerListing));
       }
       setPhotoStatus(`Added ${compressed.length} optimized photo(s) (${totalKb} KB total)`);
     } catch (err) {
@@ -237,7 +296,7 @@ export function PostModal({
           propertyType,
           title: houseTitle,
           suburb,
-          city: houseCity,
+          city: houseLoc.city,
           price: housePrice,
           bedrooms: propertyType === 'Commercial' ? 0 : bedrooms,
           facilities,
@@ -277,7 +336,9 @@ export function PostModal({
           employer,
           employmentType,
           category: jobCategory,
-          location: jobLocation,
+          country: jobLoc.country,
+          province: jobLoc.province,
+          location: jobLoc.city,
           salary: salary || null,
           requirements,
           description: jobDescription,
@@ -328,7 +389,9 @@ export function PostModal({
           price: numericPrice,
           currency,
           category: itemCategory,
-          location: itemLocation,
+          country: marketLoc.country,
+          province: marketLoc.province,
+          location: marketLoc.city,
           description: itemDescription,
           photos: itemPhotos,
           whatsapp: normalizeZimbabwePhone(itemWhatsapp),
@@ -376,8 +439,10 @@ export function PostModal({
         body: JSON.stringify({
           propertyType,
           title: houseTitle,
+          country: houseLoc.country,
+          province: houseLoc.province,
           suburb,
-          city: houseCity,
+          city: houseLoc.city,
           price: numericPrice,
           bedrooms: propertyType === 'Commercial' ? 0 : Number(bedrooms),
           facilities,
@@ -525,11 +590,21 @@ export function PostModal({
               </button>
             </div>
           ) : (
-            <div className="flex items-start gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <Info className="w-4 h-4 text-[#1877F2] shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                All new and edited ads enter <strong>Pending Approval</strong> for quick moderation before appearing publicly. Track approval &amp; sponsor options in your Account menu.
-              </span>
+            <div className="space-y-2">
+              <div className="flex items-start gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <Info className="w-4 h-4 text-[#1877F2] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  All new and edited ads enter <strong>Pending Approval</strong> for quick moderation before appearing publicly. Track approval &amp; sponsor options in your Account menu.
+                </span>
+              </div>
+              {quotaStatus && (
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#1455B8] bg-[#EAF3FF] border border-[#C5DCFD] rounded-lg px-3 py-1.5">
+                  <span>{quotaStatus.tier === 'verified' ? 'Verified Member Allowance' : 'Standard Allowance'}</span>
+                  <span className="tabular-nums">
+                    {quotaStatus.remainingToday.listings}/{quotaStatus.limits.listingSubmissionsPerDay} listings left today · Max {maxPhotosPerListing} photos
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -581,7 +656,7 @@ export function PostModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">Category</label>
                   <select
@@ -597,20 +672,6 @@ export function PostModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Location</label>
-                  <select
-                    value={jobLocation}
-                    onChange={(e) => setJobLocation(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                  >
-                    {ZIMBABWE_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc}>
-                        {loc}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">Salary (Optional)</label>
                   <input
                     type="text"
@@ -621,6 +682,13 @@ export function PostModal({
                   />
                 </div>
               </div>
+
+              <LocationSelector
+                mode="input"
+                includeSuburb={false}
+                value={jobLoc}
+                onChange={setJobLoc}
+              />
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Job Description</label>
@@ -713,36 +781,27 @@ export function PostModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Category</label>
-                  <select
-                    value={itemCategory}
-                    onChange={(e) => setItemCategory(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                  >
-                    {activeMarketCats.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Location</label>
-                  <select
-                    value={itemLocation}
-                    onChange={(e) => setItemLocation(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                  >
-                    {ZIMBABWE_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc}>
-                        {loc}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Category</label>
+                <select
+                  value={itemCategory}
+                  onChange={(e) => setItemCategory(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                >
+                  {activeMarketCats.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
+
+              <LocationSelector
+                mode="input"
+                includeSuburb={false}
+                value={marketLoc}
+                onChange={setMarketLoc}
+              />
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Description</label>
@@ -759,14 +818,14 @@ export function PostModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-semibold text-slate-700">
-                    Photos (Up to 4, auto-compressed)
+                    Photos (Up to {maxPhotosPerListing}, auto-compressed)
                   </label>
                   {photoStatus && <span className="text-xs text-[#1455B8]">{photoStatus}</span>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {itemPhotos.map((src, idx) => (
-                    <div key={idx} className="relative w-20 h-16 rounded-lg overflow-hidden border border-slate-200">
-                      <img src={src} alt={`Upload ${idx + 1}`} className="w-full h-full object-cover" />
+                    <div key={idx} className="relative w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-[#F7F9FC]">
+                      <img src={src} alt={`Upload ${idx + 1}`} className="w-full h-full object-contain" />
                       <button
                         type="button"
                         aria-label="Remove photo"
@@ -777,7 +836,7 @@ export function PostModal({
                       </button>
                     </div>
                   ))}
-                  {itemPhotos.length < 4 && (
+                  {itemPhotos.length < maxPhotosPerListing && (
                     <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-[#1877F2] flex flex-col items-center justify-center text-slate-500 hover:text-[#1877F2] cursor-pointer transition-colors">
                       <ImagePlus className="w-5 h-5" aria-hidden="true" />
                       <span className="text-[10px] font-medium mt-0.5">Add</span>
@@ -865,31 +924,30 @@ export function PostModal({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <LocationSelector
+                mode="input"
+                includeSuburb={false}
+                value={houseLoc}
+                onChange={setHouseLoc}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Suburb</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Suburb / Area</label>
                   <input
                     type="text"
                     required
+                    list="house-suburb-suggestions"
                     value={suburb}
                     onChange={(e) => setSuburb(e.target.value)}
                     placeholder="e.g. Avondale"
                     className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">City / Town</label>
-                  <select
-                    value={houseCity}
-                    onChange={(e) => setHouseCity(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                  >
-                    {ZIMBABWE_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc}>
-                        {loc}
-                      </option>
+                  <datalist id="house-suburb-suggestions">
+                    {getSuburbsForCity(houseLoc.country, houseLoc.city).map((s) => (
+                      <option key={s} value={s} />
                     ))}
-                  </select>
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">Bedrooms</label>
@@ -954,14 +1012,14 @@ export function PostModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-semibold text-slate-700">
-                    Photos (Up to 4, auto-compressed)
+                    Photos (Up to {maxPhotosPerListing}, auto-compressed)
                   </label>
                   {photoStatus && <span className="text-xs text-[#1455B8]">{photoStatus}</span>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {housePhotos.map((src, idx) => (
-                    <div key={idx} className="relative w-20 h-16 rounded-lg overflow-hidden border border-slate-200">
-                      <img src={src} alt={`Property ${idx + 1}`} className="w-full h-full object-cover" />
+                    <div key={idx} className="relative w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-[#F7F9FC]">
+                      <img src={src} alt={`Property ${idx + 1}`} className="w-full h-full object-contain" />
                       <button
                         type="button"
                         aria-label="Remove photo"
@@ -972,7 +1030,7 @@ export function PostModal({
                       </button>
                     </div>
                   ))}
-                  {housePhotos.length < 4 && (
+                  {housePhotos.length < maxPhotosPerListing && (
                     <label className="w-20 h-16 rounded-lg border border-dashed border-slate-300 hover:border-[#1877F2] flex flex-col items-center justify-center text-slate-500 hover:text-[#1877F2] cursor-pointer transition-colors">
                       <ImagePlus className="w-5 h-5" aria-hidden="true" />
                       <span className="text-[10px] font-medium mt-0.5">Add</span>

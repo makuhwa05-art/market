@@ -2,6 +2,16 @@ export type TabType = 'social' | 'singles' | 'jobs' | 'houses' | 'market';
 export type SocialItemType = 'social' | 'house' | 'single' | 'job' | 'market';
 export type SocialCategoryFilter = 'all' | 'general' | 'houses' | 'singles' | 'jobs' | 'market';
 
+export type FeedSortMode = 'recommended' | 'popular' | 'latest';
+
+export interface MediaAttachment {
+  type: 'image' | 'video';
+  url: string;
+  thumbnailUrl?: string | null;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
 export interface SocialFeedItem {
   id: string;
   itemType: SocialItemType;
@@ -10,17 +20,25 @@ export interface SocialFeedItem {
   authorName: string;
   authorAvatar: string | null;
   authorVerified: boolean;
+  country?: string;
+  province?: string;
   location: string;
   categoryLabel: string;
   title: string;
   content: string;
   images: string[];
+  media?: MediaAttachment[];
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;
+  campaignKey?: string;
+  ctaUrl?: string | null;
+  ctaLabel?: string | null;
   likesCount: number;
   commentsCount: number;
   sharesCount: number;
+  viewsCount?: number;
+  popularityScore?: number;
   likedByMe: boolean;
   savedByMe?: boolean;
   meta: {
@@ -165,7 +183,13 @@ export interface UserProfile {
   fullName: string;
   phone: string;
   whatsapp: string;
+  country?: string;
+  province?: string;
   city: string;
+  suburb?: string;
+  locationManuallySet?: boolean;
+  preferredLanguage?: string;
+  autoTranslateChat?: boolean;
   bio?: string | null;
   avatar: string | null;
   datingOptIn?: 'unset' | 'yes' | 'no';
@@ -283,6 +307,8 @@ export interface JobListing {
   salary: string | null;
   employmentType: string;
   category: string;
+  country?: string;
+  province?: string;
   location: string;
   whatsapp: string;
   approvalStatus: ApprovalStatus;
@@ -290,6 +316,7 @@ export interface JobListing {
   lifecycleStatus: LifecycleStatus;
   isSponsored: boolean;
   sponsoredUntil: string | null;
+  viewsCount?: number;
   expiresAt: string | null;
   createdAt: string;
   isVerified?: boolean;
@@ -305,6 +332,8 @@ export interface MarketListing {
   currency: 'USD' | 'ZiG';
   description: string;
   category: string;
+  country?: string;
+  province?: string;
   location: string;
   photos: string[];
   whatsapp: string;
@@ -313,6 +342,7 @@ export interface MarketListing {
   lifecycleStatus: LifecycleStatus;
   isSponsored: boolean;
   sponsoredUntil: string | null;
+  viewsCount?: number;
   expiresAt: string | null;
   createdAt: string;
   isVerified?: boolean;
@@ -325,6 +355,8 @@ export interface HouseListing {
   authorName: string;
   propertyType: 'House' | 'Room' | 'Flat' | 'Apartment' | 'Cottage' | 'Commercial';
   title: string;
+  country?: string;
+  province?: string;
   suburb: string;
   city: string;
   price: number;
@@ -338,6 +370,7 @@ export interface HouseListing {
   lifecycleStatus: LifecycleStatus;
   isSponsored: boolean;
   sponsoredUntil: string | null;
+  viewsCount?: number;
   expiresAt: string | null;
   createdAt: string;
   isVerified?: boolean;
@@ -518,6 +551,140 @@ export interface PlatformMeta {
   datingAllowHivDisclosure?: boolean;
   paymentCapabilities?: PaymentCapabilities;
   paymentInstructions: string;
+  platformConfig?: PlatformConfigSummary;
+}
+
+export interface TierUsageLimits {
+  socialPostsPerDay: number;
+  maxPhotosPerPost: number;
+  maxVideosPerDay: number;
+  maxVideoSizeMb: number;
+  maxImageSizeMb: number;
+  listingSubmissionsPerDay: number;
+  dailyInteractionsLimit: number;
+}
+
+export interface PlatformConfig {
+  limits: {
+    verified: TierUsageLimits;
+    nonVerified: TierUsageLimits;
+  };
+  media: {
+    allowedImageTypes: string[];
+    allowedVideoTypes: string[];
+    allowVideoUploads: boolean;
+  };
+  languages: {
+    supported: string[];
+    defaultLanguage: string;
+    translationEnabled: boolean;
+  };
+  location: {
+    autoDetectCountry: boolean;
+    defaultCountry: string;
+  };
+  ranking: {
+    defaultSort: FeedSortMode;
+    likesWeight: number;
+    viewsWeight: number;
+    commentsWeight: number;
+    sharesWeight: number;
+    recencyDecayHours: number;
+  };
+  sponsored: {
+    enabled: boolean;
+    frequency: number;
+    maxPerFeed: number;
+    defaultPriceUsd: number;
+    defaultDurationDays: number;
+  };
+}
+
+export interface PlatformConfigSummary {
+  supportedLanguages: string[];
+  defaultLanguage: string;
+  translationEnabled: boolean;
+  translationConfigured: boolean;
+  autoDetectCountry: boolean;
+  defaultCountry: string;
+  defaultSort: FeedSortMode;
+  sponsoredEnabled: boolean;
+  sponsoredFrequency: number;
+  sponsoredMaxPerFeed: number;
+  allowVideoUploads: boolean;
+  allowedImageTypes: string[];
+  allowedVideoTypes: string[];
+}
+
+export interface UserQuotaStatus {
+  tier: 'verified' | 'non_verified';
+  limits: TierUsageLimits;
+  usedToday: {
+    socialPosts: number;
+    videos: number;
+    listings: number;
+    interactions: number;
+  };
+  remainingToday: {
+    socialPosts: number;
+    videos: number;
+    listings: number;
+    interactions: number;
+  };
+}
+
+export interface SponsoredCampaignItem {
+  id: number;
+  userId: number | null;
+  userName?: string | null;
+  targetType: 'job' | 'market' | 'house' | 'social' | 'banner';
+  targetId: number | null;
+  title: string;
+  description: string;
+  imageUrl: string | null;
+  ctaUrl: string | null;
+  ctaLabel: string;
+  country: string;
+  city: string;
+  priceUsd: number;
+  durationDays: number;
+  approvalStatus: 'pending' | 'approved' | 'rejected';
+  isActive: boolean;
+  startsAt: string;
+  endsAt: string | null;
+  impressionsCount: number;
+  clicksCount: number;
+  createdAt: string;
+}
+
+export interface ChatConversationItem {
+  id: number;
+  otherUser: {
+    id: number;
+    fullName: string;
+    avatar: string | null;
+    city: string;
+    country: string;
+    preferredLanguage: string;
+    isVerified: boolean;
+  };
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  unreadCount: number;
+}
+
+export interface ChatMessageItem {
+  id: number;
+  conversationId: number;
+  senderId: number;
+  recipientId: number;
+  originalText: string;
+  sourceLanguage: string;
+  translatedText: string | null;
+  targetLanguage: string;
+  translationsJson: Record<string, string>;
+  isRead: boolean;
+  createdAt: string;
 }
 
 export interface AdminAccount {

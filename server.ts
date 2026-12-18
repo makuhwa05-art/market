@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import http from 'node:http';
+import compression from 'compression';
 import express from 'express';
 import path from 'node:path';
 import { and, count, desc, eq, gte, ilike, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
@@ -27,6 +29,7 @@ import {
   sponsorshipPayments,
   sponsorshipPlans,
   users,
+  walletTopups,
   walletTransactions,
 } from './src/db/schema.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
@@ -53,6 +56,8 @@ import { registerMediaRoutes } from './server/mediaRoutes.ts';
 import { registerTranslationRoutes } from './server/translateService.ts';
 import { registerLocationRoutes } from './server/locationRoutes.ts';
 import { registerChatRoutes } from './server/chatRoutes.ts';
+import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
+import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
 import { findProvinceByCity } from './src/data/locations.ts';
 import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
@@ -246,12 +251,69 @@ async function getSettingValue(key: string, fallback: string): Promise<string> {
   return row?.value ?? fallback;
 }
 
+let metaCache: { payload: Record<string, unknown>; expiresAtMs: number } | null = null;
+function invalidateMetaCache() {
+  metaCache = null;
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   app.set('trust proxy', 1);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.path === '/api/realtime/stream') return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use(express.json({ limit: '6mb' }));
+
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/realtime/stream') {
+      next();
+      return;
+    }
+    const p = req.path;
+    const isPrivatePath =
+      p.startsWith('/auth') ||
+      p.startsWith('/wallet') ||
+      p.startsWith('/payments') ||
+      p.startsWith('/dating') ||
+      p.startsWith('/chat') ||
+      p.startsWith('/admin') ||
+      p.startsWith('/limits') ||
+      p.startsWith('/saved') ||
+      p.startsWith('/my-listings') ||
+      p.startsWith('/sponsored/my-stats');
+
+    if (isPrivatePath || req.method !== 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      next();
+      return;
+    }
+
+    if (p === '/meta' || p === '/config/public' || p.startsWith('/locations')) {
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    } else if (
+      p === '/jobs' ||
+      p === '/market' ||
+      p === '/houses' ||
+      p === '/social/feed' ||
+      p.startsWith('/users/')
+    ) {
+      res.setHeader('Vary', 'Authorization');
+      if (req.headers.authorization) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      }
+    }
+    next();
+  });
 
   const authRateLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -287,6 +349,12 @@ async function startServer() {
   // ============================================================================
   app.get('/api/meta', async (_req, res) => {
     try {
+      const nowMs = Date.now();
+      if (metaCache && metaCache.expiresAtMs > nowMs) {
+        res.json(metaCache.payload);
+        return;
+      }
+
       await ensureSeeded();
       const [
         allCats,
@@ -327,7 +395,7 @@ async function startServer() {
         getPublicPlatformConfigSummary(),
       ]);
 
-      res.json({
+      const payload = {
         siteName: siteName || 'BLUEYAD',
         siteTagline: 'CONNECT. DISCOVER. GROW.',
         siteDescription: 'Your world. Your people. Your opportunities.',
@@ -345,7 +413,9 @@ async function startServer() {
         paymentCapabilities: getGatewayCapabilities(),
         paymentInstructions,
         platformConfig: platformConfigSummary,
-      });
+      };
+      metaCache = { payload, expiresAtMs: nowMs + 20_000 };
+      res.json(payload);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load metadata.' });
     }
@@ -906,12 +976,32 @@ async function startServer() {
   app.put('/api/auth/profile', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      const fullName = cleanText(req.body?.fullName, 80);
-      const rawPhone = cleanText(req.body?.phone, 30);
-      const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
+      const fullName =
+        req.body?.fullName !== undefined ? cleanText(req.body.fullName, 80) : user.fullName;
+      const rawPhone =
+        req.body?.phone !== undefined ? cleanText(req.body.phone, 30) : user.phone;
+      const rawWhatsapp =
+        req.body?.whatsapp !== undefined
+          ? cleanText(req.body.whatsapp, 30) || rawPhone
+          : req.body?.phone !== undefined
+            ? rawPhone
+            : user.whatsapp || rawPhone;
       const country = cleanText(req.body?.country, 60) || user.country || 'Zimbabwe';
-      const city = cleanText(req.body?.city, 60);
-      const province = cleanText(req.body?.province, 60) || findProvinceByCity(country, city);
+      const city =
+        req.body?.city !== undefined ? cleanText(req.body.city, 60) : user.city;
+      const province =
+        req.body?.province !== undefined
+          ? cleanText(req.body.province, 60) || findProvinceByCity(country, city)
+          : req.body?.city !== undefined
+            ? findProvinceByCity(country, city)
+            : user.province || findProvinceByCity(country, city);
+      const locationManuallySet =
+        req.body?.city !== undefined ||
+        req.body?.country !== undefined ||
+        req.body?.province !== undefined ||
+        req.body?.suburb !== undefined
+          ? true
+          : user.locationManuallySet;
       const suburb = req.body?.suburb !== undefined ? cleanText(req.body.suburb, 80) : user.suburb;
       const preferredLanguage =
         req.body?.preferredLanguage !== undefined
@@ -967,7 +1057,7 @@ async function startServer() {
           province,
           city,
           suburb,
-          locationManuallySet: true,
+          locationManuallySet,
           preferredLanguage,
           autoTranslateChat,
           bio,
@@ -2187,8 +2277,10 @@ async function startServer() {
       const [
         totalUsers,
         verifiedUsers,
+        unverifiedUsers,
         pendingVerificationUsers,
         suspendedUsers,
+        totalSocialPosts,
         totalJobs,
         pendingJobs,
         approvedJobs,
@@ -2205,6 +2297,8 @@ async function startServer() {
         sponsoredMarket,
         sponsoredHouses,
         pendingPayments,
+        pendingCentralPayments,
+        pendingTopups,
         confirmedPayments,
         expiredSponsorships,
         openReports,
@@ -2213,12 +2307,15 @@ async function startServer() {
         pendingDatingRow,
         activeDatingSubsRow,
         centralRevenueRow,
+        walletTotalsRow,
         recentLogs,
       ] = await Promise.all([
         db.select({ c: count() }).from(users),
         db.select({ c: count() }).from(users).where(eq(users.verificationStatus, 'verified')),
+        db.select({ c: count() }).from(users).where(ne(users.verificationStatus, 'verified')),
         db.select({ c: count() }).from(users).where(eq(users.verificationStatus, 'pending')),
         db.select({ c: count() }).from(users).where(eq(users.accountStatus, 'suspended')),
+        db.select({ c: count() }).from(socialPosts),
         db.select({ c: count() }).from(jobs),
         db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'pending')),
         db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'approved')),
@@ -2235,6 +2332,8 @@ async function startServer() {
         db.select({ c: count() }).from(marketItems).where(eq(marketItems.isSponsored, true)),
         db.select({ c: count() }).from(houses).where(eq(houses.isSponsored, true)),
         db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'pending')),
+        db.select({ c: count() }).from(paymentTransactions).where(eq(paymentTransactions.status, 'pending')),
+        db.select({ c: count() }).from(walletTopups).where(eq(walletTopups.status, 'pending')),
         db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'confirmed')),
         db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'expired')),
         db.select({ c: count() }).from(reports).where(eq(reports.status, 'open')),
@@ -2249,15 +2348,22 @@ async function startServer() {
           .select({ total: sql<number>`COALESCE(SUM(${paymentTransactions.amountUsd}), 0)` })
           .from(paymentTransactions)
           .where(eq(paymentTransactions.status, 'paid')),
+        db.select({ total: sql<number>`COALESCE(SUM(${users.walletBalanceUsd}), 0)` }).from(users),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(12),
       ]);
+
+      const pendingTopupsCount = Number(pendingTopups[0]?.c ?? 0);
+      const pendingCentralCount = Number(pendingCentralPayments[0]?.c ?? 0);
+      const pendingSponsorCount = Number(pendingPayments[0]?.c ?? 0);
 
       res.json({
         stats: {
           totalUsers: Number(totalUsers[0]?.c ?? 0),
           verifiedUsers: Number(verifiedUsers[0]?.c ?? 0),
+          unverifiedUsers: Number(unverifiedUsers[0]?.c ?? 0),
           pendingVerificationUsers: Number(pendingVerificationUsers[0]?.c ?? 0),
           suspendedUsers: Number(suspendedUsers[0]?.c ?? 0),
+          totalSocialPosts: Number(totalSocialPosts[0]?.c ?? 0),
           totalJobs: Number(totalJobs[0]?.c ?? 0),
           totalMarket: Number(totalMarket[0]?.c ?? 0),
           totalHouses: Number(totalHouses[0]?.c ?? 0),
@@ -2277,7 +2383,9 @@ async function startServer() {
             Number(sponsoredJobs[0]?.c ?? 0) +
             Number(sponsoredMarket[0]?.c ?? 0) +
             Number(sponsoredHouses[0]?.c ?? 0),
-          pendingPayments: Number(pendingPayments[0]?.c ?? 0),
+          pendingPayments: pendingSponsorCount + pendingTopupsCount + pendingCentralCount,
+          pendingSponsorPayments: pendingSponsorCount,
+          pendingTopups: pendingTopupsCount,
           confirmedPayments: Number(confirmedPayments[0]?.c ?? 0),
           expiredSponsorships: Number(expiredSponsorships[0]?.c ?? 0),
           sponsorshipRevenueUsd: Number(revenueRow[0]?.total ?? 0),
@@ -2285,6 +2393,7 @@ async function startServer() {
           pendingDatingProfiles: Number(pendingDatingRow[0]?.c ?? 0),
           activeDatingSubscriptions: Number(activeDatingSubsRow[0]?.c ?? 0),
           centralRevenueUsd: Number(centralRevenueRow[0]?.total ?? 0),
+          totalWalletBalanceUsd: Number(walletTotalsRow[0]?.total ?? 0),
           openReports: Number(openReports[0]?.c ?? 0),
         },
         recentLogs,
@@ -3017,6 +3126,11 @@ async function startServer() {
         summary: `${admin.fullName} marked ${type} "${targetTitle}" as ${nextStatus}${reason ? ` (${reason})` : ''}`,
       });
 
+      emitRealtimeEvent({
+        type: 'listing:moderated',
+        payload: { listingType: type, listingId: id, approvalStatus: nextStatus },
+      });
+
       res.json({ ok: true, approvalStatus: nextStatus });
     } catch {
       res.status(500).json({ error: 'Failed to moderate listing.' });
@@ -3192,6 +3306,11 @@ async function startServer() {
         summary: `${admin.fullName} deleted ${type} #${id}`,
       });
 
+      emitRealtimeEvent({
+        type: 'listing:moderated',
+        payload: { listingType: type, listingId: id, approvalStatus: 'deleted' },
+      });
+
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete listing.' });
@@ -3298,6 +3417,7 @@ async function startServer() {
         summary: `${admin.fullName} created sponsorship plan "${name}" (${durationDays}d · $${priceUsd})`,
       });
 
+      invalidateMetaCache();
       res.status(201).json({ plan: created });
     } catch {
       res.status(500).json({ error: 'Failed to create sponsorship plan.' });
@@ -3331,6 +3451,7 @@ async function startServer() {
         res.status(404).json({ error: 'Sponsorship plan not found.' });
         return;
       }
+      invalidateMetaCache();
       res.json({ plan: updated });
     } catch {
       res.status(500).json({ error: 'Failed to update sponsorship plan.' });
@@ -3500,6 +3621,7 @@ async function startServer() {
         action: 'category_created',
         summary: `${admin.fullName} added ${section} category "${name}"`,
       });
+      invalidateMetaCache();
       res.status(201).json({ category: created });
     } catch {
       res.status(500).json({ error: 'Failed to create category.' });
@@ -3526,6 +3648,7 @@ async function startServer() {
         action: 'category_deleted',
         summary: `${admin.fullName} removed ${deleted.section} category "${deleted.name}"`,
       });
+      invalidateMetaCache();
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete category.' });
@@ -4022,6 +4145,7 @@ async function startServer() {
         summary: `${admin.fullName} updated platform settings and site branding (${siteName})`,
       });
 
+      invalidateMetaCache();
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to save settings.' });
@@ -4117,9 +4241,25 @@ async function startServer() {
     requireAdminPerm: (perm) => requireAdminPerm(perm) as express.RequestHandler,
   });
 
+  registerImageOptimizationRoutes(app);
+
+  registerRealtimeRoutes(app, {
+    resolveUser: resolveFirebaseUser,
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -4131,7 +4271,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`BLUEYAD server running on http://0.0.0.0:${PORT}`);
   });
 }

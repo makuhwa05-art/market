@@ -7,6 +7,8 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   CreditCard,
   Download,
@@ -22,6 +24,10 @@ import {
   Lock,
   LogOut,
   Megaphone,
+  Menu,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   RotateCcw,
@@ -29,6 +35,8 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  ThumbsUp,
   Trash2,
   Upload,
   UserCheck,
@@ -41,6 +49,7 @@ import {
 } from 'lucide-react';
 import type {
   AdminAccount,
+  AdminSocialPost,
   DatingPackage,
   DatingProfilePrivate,
   DatingSubscription,
@@ -83,12 +92,71 @@ type AdminSection =
   | 'config'
   | 'logs';
 
+type AdminNavGroupId =
+  | 'overview'
+  | 'users'
+  | 'content'
+  | 'finance'
+  | 'advertising'
+  | 'settings';
+
+const ADMIN_PAGE_SIZE = 15;
+
+function AdminPaginationBar({
+  page,
+  totalItems,
+  onPageChange,
+}: {
+  page: number;
+  totalItems: number;
+  onPageChange: (next: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / ADMIN_PAGE_SIZE));
+  if (totalItems <= ADMIN_PAGE_SIZE) return null;
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * ADMIN_PAGE_SIZE + 1;
+  const end = Math.min(totalItems, safePage * ADMIN_PAGE_SIZE);
+  return (
+    <div className="px-4 py-3 border-t border-[#E5EAF1] bg-[#F7F9FC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+      <span className="tabular-nums">
+        Showing <strong className="text-[#14213D]">{start}–{end}</strong> of{' '}
+        <strong className="text-[#14213D]">{totalItems}</strong>
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+          className="min-h-[34px] px-2.5 rounded-lg border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-[#14213D] font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+          Prev
+        </button>
+        <span className="px-2 font-semibold text-[#14213D] tabular-nums">
+          {safePage} / {totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+          className="min-h-[34px] px-2.5 rounded-lg border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-[#14213D] font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+        >
+          Next
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface OverviewResponse {
   stats: {
     totalUsers: number;
     verifiedUsers: number;
+    unverifiedUsers?: number;
     pendingVerificationUsers: number;
     suspendedUsers: number;
+    totalSocialPosts?: number;
     totalJobs: number;
     totalMarket: number;
     totalHouses: number;
@@ -97,6 +165,8 @@ interface OverviewResponse {
     rejectedListings: number;
     activeSponsorships: number;
     pendingPayments: number;
+    pendingSponsorPayments?: number;
+    pendingTopups?: number;
     confirmedPayments: number;
     expiredSponsorships: number;
     sponsorshipRevenueUsd: number;
@@ -104,6 +174,7 @@ interface OverviewResponse {
     pendingDatingProfiles: number;
     activeDatingSubscriptions: number;
     centralRevenueUsd: number;
+    totalWalletBalanceUsd?: number;
     openReports: number;
   };
   recentLogs: AuditLogRow[];
@@ -242,6 +313,12 @@ export function AdminDashboard({
 
   // Section & UI state
   const [section, setSection] = useState<AdminSection>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [contentSubTab, setContentSubTab] = useState<'listings' | 'social'>('listings');
+  const [socialPosts, setSocialPosts] = useState<AdminSocialPost[]>([]);
+  const [socialSearch, setSocialSearch] = useState('');
+  const [listPage, setListPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -582,15 +659,24 @@ export function AdminDashboard({
           }
         }
       } else if (section === 'listings') {
-        const params = new URLSearchParams({
-          type: listingTypeFilter,
-          approval: listingApprovalFilter,
-        });
-        if (listingSearch.trim()) params.set('q', listingSearch.trim());
-        const res = await fetch(`/api/admin/listings?${params.toString()}`, { headers: adminHeaders() });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load advertisements');
-        setListings(data.items ?? []);
+        if (contentSubTab === 'social') {
+          const params = new URLSearchParams();
+          if (socialSearch.trim()) params.set('q', socialSearch.trim());
+          const res = await fetch(`/api/admin/social?${params.toString()}`, { headers: adminHeaders() });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to load Social posts');
+          setSocialPosts(data.posts ?? []);
+        } else {
+          const params = new URLSearchParams({
+            type: listingTypeFilter,
+            approval: listingApprovalFilter,
+          });
+          if (listingSearch.trim()) params.set('q', listingSearch.trim());
+          const res = await fetch(`/api/admin/listings?${params.toString()}`, { headers: adminHeaders() });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to load advertisements');
+          setListings(data.items ?? []);
+        }
       } else if (section === 'sponsorships') {
         const res = await fetch('/api/admin/sponsorships', { headers: adminHeaders() });
         const data = await res.json();
@@ -735,6 +821,8 @@ export function AdminDashboard({
   }, [
     adminToken,
     section,
+    contentSubTab,
+    socialSearch,
     userSearch,
     userVerificationFilter,
     listingTypeFilter,
@@ -754,6 +842,31 @@ export function AdminDashboard({
     notificationChannelFilter,
     adminHeaders,
     hasPerm,
+  ]);
+
+  useEffect(() => {
+    setListPage(1);
+    setConfirmDeleteKey(null);
+  }, [
+    section,
+    contentSubTab,
+    socialSearch,
+    userSearch,
+    userVerificationFilter,
+    listingTypeFilter,
+    listingApprovalFilter,
+    listingSearch,
+    datingSearch,
+    datingGenderFilter,
+    datingApprovalFilter,
+    datingCountryFilter,
+    datingCityFilter,
+    topupSearch,
+    topupStatusFilter,
+    txSearch,
+    txFeatureFilter,
+    txGatewayFilter,
+    txStatusFilter,
   ]);
 
   useEffect(() => {
@@ -1751,7 +1864,8 @@ export function AdminDashboard({
       headers: adminHeaders(),
     });
     if (res.ok) {
-      setNotice('Reported Social post removed.');
+      setConfirmDeleteKey(null);
+      setNotice('Social post removed permanently.');
       loadSectionData();
     } else {
       const data = await res.json().catch(() => ({}));
@@ -1940,156 +2054,320 @@ export function AdminDashboard({
 
   const navItems: Array<{
     id: AdminSection;
+    group: AdminNavGroupId;
     label: string;
     icon: React.ReactNode;
     visible: boolean;
   }> = [
-    { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
-    { id: 'users', label: 'Users', icon: <Users className="w-4 h-4" />, visible: hasPerm('manage_users') },
+    { id: 'overview', group: 'overview', label: 'Dashboard KPIs', icon: <LayoutDashboard className="w-4 h-4 shrink-0" />, visible: true },
+    { id: 'users', group: 'users', label: 'All Users', icon: <Users className="w-4 h-4 shrink-0" />, visible: hasPerm('manage_users') },
     {
       id: 'verification',
-      label: 'Verification',
-      icon: <BadgeCheck className="w-4 h-4" />,
+      group: 'users',
+      label: 'Verification Queue',
+      icon: <BadgeCheck className="w-4 h-4 shrink-0" />,
       visible: hasPerm('verify_users'),
     },
     {
       id: 'listings',
-      label: 'Ads Moderation',
-      icon: <Layers className="w-4 h-4" />,
+      group: 'content',
+      label: 'Ads & Social Posts',
+      icon: <Layers className="w-4 h-4 shrink-0" />,
       visible: hasPerm('moderate_ads'),
     },
     {
       id: 'dating',
-      label: 'Dating / Singles',
-      icon: <Heart className="w-4 h-4" />,
+      group: 'content',
+      label: 'Singles Moderation',
+      icon: <Heart className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_dating'),
     },
     {
+      id: 'reports',
+      group: 'content',
+      label: 'Reported Content',
+      icon: <Flag className="w-4 h-4 shrink-0" />,
+      visible: hasPerm('manage_reports'),
+    },
+    {
       id: 'topups',
+      group: 'finance',
       label: 'Wallet Top-Ups',
-      icon: <Wallet className="w-4 h-4" />,
+      icon: <Wallet className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_payments') || hasPerm('manage_users'),
     },
     {
       id: 'transactions',
-      label: 'Central Payments',
-      icon: <CreditCard className="w-4 h-4" />,
+      group: 'finance',
+      label: 'Payments & Revenue',
+      icon: <CreditCard className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_payments'),
     },
     {
       id: 'sponsorships',
-      label: 'Sponsorship Plans',
-      icon: <Megaphone className="w-4 h-4" />,
+      group: 'advertising',
+      label: 'Sponsorships & Plans',
+      icon: <Megaphone className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_sponsorships') || hasPerm('manage_payments'),
     },
     {
-      id: 'reports',
-      label: 'Reports',
-      icon: <Flag className="w-4 h-4" />,
-      visible: hasPerm('manage_reports'),
-    },
-    {
       id: 'categories',
+      group: 'settings',
       label: 'Categories',
-      icon: <FolderTree className="w-4 h-4" />,
+      icon: <FolderTree className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_categories'),
     },
     {
-      id: 'admins',
-      label: 'Administrators',
-      icon: <ShieldCheck className="w-4 h-4" />,
-      visible: hasPerm('manage_admins'),
-    },
-    {
       id: 'config',
-      label: 'Platform Config',
-      icon: <SlidersHorizontal className="w-4 h-4" />,
+      group: 'settings',
+      label: 'Rules & Campaigns',
+      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
       visible: hasPerm('manage_settings') || hasPerm('manage_sponsorships'),
     },
     {
+      id: 'admins',
+      group: 'settings',
+      label: 'Admin Roles',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+      visible: hasPerm('manage_admins'),
+    },
+    {
       id: 'logs',
-      label: 'Logs & Settings',
-      icon: <Settings className="w-4 h-4" />,
+      group: 'settings',
+      label: 'Branding & Audit',
+      icon: <Settings className="w-4 h-4 shrink-0" />,
       visible: hasPerm('view_logs') || hasPerm('manage_settings'),
     },
   ];
 
+  const navGroups: Array<{ id: AdminNavGroupId; title: string }> = [
+    { id: 'overview', title: '1. Overview' },
+    { id: 'users', title: '2. Users' },
+    { id: 'content', title: '3. Content Management' },
+    { id: 'finance', title: '4. Finance' },
+    { id: 'advertising', title: '5. Advertising' },
+    { id: 'settings', title: '6. Platform Settings' },
+  ];
+
   const visibleNav = navItems.filter((n) => n.visible);
-  const sectionTitle = visibleNav.find((n) => n.id === section)?.label ?? 'Overview';
+  const sectionTitle =
+    section === 'listings' && contentSubTab === 'social'
+      ? 'Social Posts Moderation'
+      : visibleNav.find((n) => n.id === section)?.label ?? 'Dashboard KPIs';
+
+  const selectAdminSection = (next: AdminSection) => {
+    setSection(next);
+    setMobileDrawerOpen(false);
+    setNotice('');
+    setError('');
+  };
 
   return (
     <div className="min-h-screen bg-[#F7F9FC] text-[#14213D] flex flex-col lg:flex-row">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E5EAF1]">
-        <div className="h-14 px-5 flex items-center gap-2 border-b border-[#E5EAF1]">
-          {siteLogo && (
-            <img
-              src={siteLogo}
-              alt={siteName || 'BLUEYAD'}
-              className="h-7 w-auto max-w-[90px] object-contain shrink-0 rounded"
-            />
+      {/* Collapsible Desktop Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E5EAF1] transition-all duration-200 z-30 ${
+          sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
+        }`}
+      >
+        <div className="h-14 px-3.5 flex items-center justify-between gap-2 border-b border-[#E5EAF1]">
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2 min-w-0">
+              {siteLogo && (
+                <img
+                  src={siteLogo}
+                  alt={siteName || 'BLUEYAD'}
+                  className="h-7 w-auto max-w-[80px] object-contain shrink-0 rounded"
+                />
+              )}
+              <span className="font-display text-xs font-extrabold tracking-tight text-[#14213D] truncate">
+                {siteName || 'BLUEYAD'} Admin
+              </span>
+            </div>
           )}
-          <span className="font-display text-xs font-extrabold tracking-tight text-[#14213D] truncate">
-            {siteName || 'BLUEYAD'} Admin
-          </span>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="min-h-[36px] min-w-[36px] rounded-lg border border-[#E5EAF1] hover:bg-[#EAF3FF] text-[#64748B] hover:text-[#1877F2] flex items-center justify-center mx-auto shrink-0 transition-colors"
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
         </div>
-        <div className="px-4 py-3 border-b border-[#E5EAF1]">
-          <p className="text-xs font-bold text-[#14213D] truncate">{currentAdmin.fullName}</p>
-          {currentAdmin.email && (
-            <p className="text-[11px] text-[#64748B] truncate">{currentAdmin.email}</p>
-          )}
-          <p className="text-[11px] text-[#1877F2] font-semibold uppercase tracking-wider mt-0.5">
-            {currentAdmin.role.replace('_', ' ')}
-          </p>
-        </div>
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Admin sections">
-          {visibleNav.map((item) => {
-            const active = section === item.id;
+
+        {!sidebarCollapsed && (
+          <div className="px-4 py-3 border-b border-[#E5EAF1]">
+            <p className="text-xs font-bold text-[#14213D] truncate">{currentAdmin.fullName}</p>
+            {currentAdmin.email && (
+              <p className="text-[11px] text-[#64748B] truncate">{currentAdmin.email}</p>
+            )}
+            <p className="text-[11px] text-[#1877F2] font-semibold uppercase tracking-wider mt-0.5">
+              {currentAdmin.role.replace('_', ' ')}
+            </p>
+          </div>
+        )}
+
+        <nav className="flex-1 p-2.5 space-y-3 overflow-y-auto" aria-label="Admin sections">
+          {navGroups.map((grp) => {
+            const items = visibleNav.filter((n) => n.group === grp.id);
+            if (items.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  setNotice('');
-                  setError('');
-                }}
-                className={`w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2.5 text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-[#1877F2] text-white'
-                    : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#EAF3FF]/60'
-                }`}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
+              <div key={grp.id} className="space-y-1">
+                {!sidebarCollapsed ? (
+                  <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                    {grp.title}
+                  </p>
+                ) : (
+                  <div className="border-t border-[#E5EAF1] my-1" />
+                )}
+                {items.map((item) => {
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      onClick={() => selectAdminSection(item.id)}
+                      className={`w-full min-h-[38px] rounded-lg flex items-center text-xs font-semibold transition-colors ${
+                        sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                      } ${
+                        active
+                          ? 'bg-[#1877F2] text-white'
+                          : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#EAF3FF]/70'
+                      }`}
+                    >
+                      {item.icon}
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
-        <div className="p-3 border-t border-[#E5EAF1] space-y-1.5">
+
+        <div className="p-2.5 border-t border-[#E5EAF1] space-y-1.5">
           <button
             type="button"
             onClick={onExitAdmin}
-            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] hover:bg-[#d8e8ff] transition-colors"
+            title="Switch to Front Site"
+            className={`w-full min-h-[38px] rounded-lg flex items-center text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] hover:bg-[#d8e8ff] transition-colors ${
+              sidebarCollapsed ? 'justify-center px-2' : 'gap-2 px-3'
+            }`}
           >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            Switch to Front Site
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {!sidebarCollapsed && <span>Front Site</span>}
           </button>
           <button
             type="button"
             onClick={onAdminSignOut}
-            className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+            title="Sign Out"
+            className={`w-full min-h-[38px] rounded-lg flex items-center text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors ${
+              sidebarCollapsed ? 'justify-center px-2' : 'gap-2 px-3'
+            }`}
           >
-            <LogOut className="w-4 h-4" aria-hidden="true" />
-            Sign Out
+            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </button>
         </div>
       </aside>
 
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileDrawerOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 bg-[#14213D]/50 flex"
+          onClick={() => setMobileDrawerOpen(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-72 max-w-[85vw] bg-white h-full border-r border-[#E5EAF1] flex flex-col shadow-2xl"
+          >
+            <div className="h-14 px-4 border-b border-[#E5EAF1] flex items-center justify-between">
+              <span className="font-display text-sm font-extrabold text-[#14213D]">
+                {siteName || 'BLUEYAD'} Admin
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                aria-label="Close admin menu"
+                className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#64748B]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="px-4 py-3 border-b border-[#E5EAF1]">
+              <p className="text-xs font-bold text-[#14213D] truncate">{currentAdmin.fullName}</p>
+              <p className="text-[11px] text-[#1877F2] font-semibold uppercase tracking-wider">
+                {currentAdmin.role.replace('_', ' ')}
+              </p>
+            </div>
+            <nav className="flex-1 p-3 space-y-4 overflow-y-auto" aria-label="Mobile admin drawer">
+              {navGroups.map((grp) => {
+                const items = visibleNav.filter((n) => n.group === grp.id);
+                if (items.length === 0) return null;
+                return (
+                  <div key={grp.id} className="space-y-1">
+                    <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                      {grp.title}
+                    </p>
+                    {items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectAdminSection(item.id)}
+                        className={`w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2.5 text-xs font-semibold ${
+                          section === item.id
+                            ? 'bg-[#1877F2] text-white'
+                            : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#EAF3FF]'
+                        }`}
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+            </nav>
+            <div className="p-3 border-t border-[#E5EAF1] space-y-1.5">
+              <button
+                type="button"
+                onClick={onExitAdmin}
+                className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF]"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Front Site
+              </button>
+              <button
+                type="button"
+                onClick={onAdminSignOut}
+                className="w-full min-h-[40px] px-3 rounded-lg flex items-center gap-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Column */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-64'
+        }`}
+      >
         <header className="sticky top-0 z-20 h-14 bg-white border-b border-[#E5EAF1] px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-sm min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Open admin navigation drawer"
+              className="lg:hidden min-h-[38px] min-w-[38px] rounded-lg border border-[#E5EAF1] flex items-center justify-center text-[#14213D]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <span className="text-[#64748B] font-medium hidden sm:inline">Admin</span>
             <span className="text-slate-300 hidden sm:inline">/</span>
             <span className="font-bold text-[#14213D] truncate">{sectionTitle}</span>
@@ -2114,14 +2392,14 @@ export function AdminDashboard({
           </div>
         </header>
 
-        {/* Mobile Nav */}
+        {/* Compact Mobile Quick Group Switcher */}
         <div className="lg:hidden bg-white border-b border-[#E5EAF1] px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
           {visibleNav.map((item) => (
             <button
               key={item.id}
               type="button"
-              onClick={() => setSection(item.id)}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+              onClick={() => selectAdminSection(item.id)}
+              className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                 section === item.id ? 'bg-[#1877F2] text-white' : 'bg-[#F7F9FC] text-[#64748B]'
               }`}
             >
@@ -2151,91 +2429,174 @@ export function AdminDashboard({
             </div>
           )}
 
-          {/* OVERVIEW */}
+          {/* OVERVIEW — ALL 12 REAL-DB KPIS */}
           {section === 'overview' && overview && (
             <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Users</p>
-                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => hasPerm('manage_users') && selectAdminSection('users')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">1. Total Users</p>
+                  <p className="text-2xl font-extrabold text-[#14213D] mt-1 tabular-nums">
                     {overview.stats.totalUsers}
                   </p>
                   <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.verifiedUsers} verified · {overview.stats.suspendedUsers} suspended
+                    {overview.stats.suspendedUsers} suspended accounts
                   </p>
+                </button>
+
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">2. Verified Users</p>
+                  <p className="text-2xl font-extrabold text-[#1877F2] mt-1 tabular-nums">
+                    {overview.stats.verifiedUsers}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">Trusted badge accounts</p>
                 </div>
 
                 <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Listings Breakdown</p>
-                  <p className="text-2xl font-bold text-[#14213D] mt-1 tabular-nums">
-                    {overview.stats.totalJobs + overview.stats.totalMarket + overview.stats.totalHouses}
+                  <p className="text-xs font-semibold text-[#64748B]">3. Unverified Users</p>
+                  <p className="text-2xl font-extrabold text-[#14213D] mt-1 tabular-nums">
+                    {overview.stats.unverifiedUsers ??
+                      Math.max(0, overview.stats.totalUsers - overview.stats.verifiedUsers)}
                   </p>
-                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.totalJobs} Jobs · {overview.stats.totalMarket} Market · {overview.stats.totalHouses} Houses
-                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">Standard tier accounts</p>
                 </div>
 
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Approval Queue</p>
-                  <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
-                    {overview.stats.pendingListings} pending
-                  </p>
-                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.approvedListings} approved · {overview.stats.rejectedListings} rejected
-                  </p>
-                </div>
-
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Sponsorship Revenue</p>
-                  <p className="text-2xl font-bold text-[#1877F2] mt-1 tabular-nums">
-                    ${overview.stats.sponsorshipRevenueUsd.toLocaleString()}
-                  </p>
-                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.activeSponsorships} active · {overview.stats.pendingPayments} pending pay
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Pending Verification Requests</p>
-                  <p className="text-xl font-bold text-[#14213D] mt-1 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => hasPerm('verify_users') && selectAdminSection('verification')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">4. Pending Verifications</p>
+                  <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
                     {overview.stats.pendingVerificationUsers}
                   </p>
-                </div>
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Dating / Singles Members</p>
-                  <p className="text-xl font-bold text-[#1877F2] mt-1 tabular-nums">
-                    {overview.stats.datingMembers}
+                  <p className="text-xs text-[#64748B] mt-1">Awaiting badge review</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => hasPerm('manage_dating') && selectAdminSection('dating')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">5. Active Dating Subscriptions</p>
+                  <p className="text-2xl font-extrabold text-[#1877F2] mt-1 tabular-nums">
+                    {overview.stats.activeDatingSubscriptions}
                   </p>
                   <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.pendingDatingProfiles} pending · {overview.stats.activeDatingSubscriptions} active passes
+                    {overview.stats.datingMembers} Singles · {overview.stats.pendingDatingProfiles} pending
                   </p>
-                </div>
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
-                  <p className="text-xs font-semibold text-[#64748B]">Central Payments Total</p>
-                  <p className="text-xl font-bold text-[#1455B8] mt-1 tabular-nums">
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => hasPerm('manage_payments') && selectAdminSection('transactions')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">6. Total Revenue</p>
+                  <p className="text-2xl font-extrabold text-[#1455B8] mt-1 tabular-nums">
                     ${overview.stats.centralRevenueUsd.toLocaleString()} USD
                   </p>
                   <p className="text-xs text-[#64748B] mt-1 tabular-nums">
-                    {overview.stats.confirmedPayments} active / {overview.stats.expiredSponsorships} expired sponsors
+                    Sponsorships ${overview.stats.sponsorshipRevenueUsd.toLocaleString()}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => hasPerm('manage_users') && selectAdminSection('users')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">7. Total Wallet Balances</p>
+                  <p className="text-2xl font-extrabold text-[#14213D] mt-1 tabular-nums">
+                    ${Number(overview.stats.totalWalletBalanceUsd ?? 0).toFixed(2)} USD
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">Held across member wallets</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasPerm('moderate_ads')) {
+                      setContentSubTab('social');
+                      selectAdminSection('listings');
+                    }
+                  }}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">8. Total Social Posts</p>
+                  <p className="text-2xl font-extrabold text-[#1877F2] mt-1 tabular-nums">
+                    {overview.stats.totalSocialPosts ?? 0}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">Wall updates &amp; Reels</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasPerm('moderate_ads')) {
+                      setContentSubTab('listings');
+                      setListingApprovalFilter('pending');
+                      selectAdminSection('listings');
+                    }
+                  }}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">9. Pending Listings</p>
+                  <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
+                    {overview.stats.pendingListings}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
+                    {overview.stats.totalJobs} Jobs · {overview.stats.totalMarket} Mkt · {overview.stats.totalHouses} Hse
+                  </p>
+                </button>
+
+                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4">
+                  <p className="text-xs font-semibold text-[#64748B]">10. Approved Listings</p>
+                  <p className="text-2xl font-extrabold text-[#1455B8] mt-1 tabular-nums">
+                    {overview.stats.approvedListings}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
+                    {overview.stats.activeSponsorships} sponsored · {overview.stats.rejectedListings} rejected
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-semibold text-slate-500">Open Suspicious Reports</p>
+
+                <button
+                  type="button"
+                  onClick={() => (hasPerm('manage_payments') || hasPerm('manage_users')) && selectAdminSection('topups')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">11. Pending Payments</p>
+                  <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
+                    {overview.stats.pendingPayments}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1 tabular-nums">
+                    Top-ups: {overview.stats.pendingTopups ?? 0} · Sponsors: {overview.stats.pendingSponsorPayments ?? 0}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => hasPerm('manage_reports') && selectAdminSection('reports')}
+                  className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
+                >
+                  <p className="text-xs font-semibold text-[#64748B]">12. Open Reports</p>
                   <p
-                    className={`text-xl font-bold mt-1 tabular-nums ${
-                      overview.stats.openReports > 0 ? 'text-red-600' : 'text-slate-900'
+                    className={`text-2xl font-extrabold mt-1 tabular-nums ${
+                      overview.stats.openReports > 0 ? 'text-red-600' : 'text-[#14213D]'
                     }`}
                   >
                     {overview.stats.openReports}
                   </p>
-                </div>
+                  <p className="text-xs text-[#64748B] mt-1">Flagged user &amp; ad reports</p>
+                </button>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-slate-900">Recent Audit Activity</h2>
+              <div className="bg-white border border-[#E5EAF1] rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E5EAF1] flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-[#14213D]">Recent Audit Activity</h2>
                 </div>
                 <div className="divide-y divide-slate-100">
                   {overview.recentLogs.map((log) => (
@@ -2337,7 +2698,9 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {users.map((u) => (
+                    {users
+                      .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                      .map((u) => (
                       <tr key={u.id} className="hover:bg-[#F7F9FC]">
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2.5">
@@ -2492,6 +2855,11 @@ export function AdminDashboard({
                     ))}
                   </tbody>
                 </table>
+                <AdminPaginationBar
+                  page={listPage}
+                  totalItems={users.length}
+                  onPageChange={setListPage}
+                />
               </div>
 
               {/* Account Recovery Support Panel */}
@@ -2606,11 +2974,13 @@ export function AdminDashboard({
                 ))}
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
                 {users.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">No accounts match this verification filter.</p>
                 ) : (
-                  users.map((u) => (
+                  users
+                    .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                    .map((u) => (
                     <div key={u.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
@@ -2657,179 +3027,341 @@ export function AdminDashboard({
                     </div>
                   ))
                 )}
+                <AdminPaginationBar
+                  page={listPage}
+                  totalItems={users.length}
+                  onPageChange={setListPage}
+                />
               </div>
             </div>
           )}
 
-          {/* LISTINGS MODERATION (JOBS / MARKET / HOUSES) */}
+          {/* CONTENT MANAGEMENT (JOBS / MARKET / HOUSES & SOCIAL POSTS) */}
           {section === 'listings' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-                  <div className="relative flex-1 min-w-[180px] max-w-xs">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="search"
-                      value={listingSearch}
-                      onChange={(e) => setListingSearch(e.target.value)}
-                      placeholder="Search title, author, city..."
-                      className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-white border border-slate-200 text-sm"
-                    />
-                  </div>
-                  <select
-                    value={listingTypeFilter}
-                    onChange={(e) =>
-                      setListingTypeFilter(e.target.value as 'all' | 'jobs' | 'market' | 'houses')
-                    }
-                    className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
-                  >
-                    <option value="all">All Types</option>
-                    <option value="jobs">Jobs</option>
-                    <option value="market">Market</option>
-                    <option value="houses">Houses</option>
-                  </select>
-                  <select
-                    value={listingApprovalFilter}
-                    onChange={(e) => setListingApprovalFilter(e.target.value)}
-                    className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
-                  >
-                    <option value="all">All Approval States</option>
-                    <option value="pending">Pending Approval</option>
-                    <option value="approved">Approved</option>
-                    <option value="correction_requested">Corrections Requested</option>
-                    <option value="rejected">Rejected</option>
-                  </select>
-                </div>
-
+              {/* Content Management Sub-Tabs */}
+              <div className="bg-white border border-[#E5EAF1] rounded-xl p-1.5 inline-flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handlePurgeExpired}
-                  className="min-h-[40px] px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold whitespace-nowrap"
+                  onClick={() => setContentSubTab('listings')}
+                  className={`min-h-[38px] px-4 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    contentSubTab === 'listings'
+                      ? 'bg-[#1877F2] text-white'
+                      : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC]'
+                  }`}
                 >
-                  Remove Expired Ads
+                  <Layers className="w-3.5 h-3.5" />
+                  Jobs, Houses &amp; Marketplace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setContentSubTab('social')}
+                  className={`min-h-[38px] px-4 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    contentSubTab === 'social'
+                      ? 'bg-[#1877F2] text-white'
+                      : 'text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Social Posts
                 </button>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-                {listings.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">
-                    {loading ? 'Loading listings...' : 'No advertisements match your filters.'}
-                  </p>
-                ) : (
-                  listings.map((item) => (
-                    <div
-                      key={`${item.type}:${item.id}`}
-                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-bold uppercase tracking-wider text-slate-500">
-                            {item.type}
-                          </span>
-                          <span>·</span>
-                          <span
-                            className={`font-semibold uppercase ${
-                              item.approvalStatus === 'approved'
-                                ? 'text-[#1455B8]'
-                                : item.approvalStatus === 'rejected'
-                                  ? 'text-red-600'
-                                  : 'text-amber-700'
-                            }`}
-                          >
-                            {item.approvalStatus.replace('_', ' ')}
-                          </span>
-                          {item.isSponsored && (
-                            <>
-                              <span>·</span>
-                              <span className="font-bold text-amber-800">SPONSORED</span>
-                            </>
-                          )}
-                          <span>·</span>
-                          <span className="text-slate-500 capitalize">{item.lifecycleStatus}</span>
-                        </div>
-                        <h3 className="text-sm font-bold text-slate-900 truncate">{item.title}</h3>
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          {item.subtitle} · {item.location} · {item.priceLabel} · by {item.authorName} on{' '}
-                          {formatDateTime(item.createdAt)}
-                        </p>
-                        {item.moderationReason && (
-                          <p className="text-xs text-amber-900">Reason: {item.moderationReason}</p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewListing(item)}
-                          className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium inline-flex items-center gap-1"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          Preview
-                        </button>
-                        {item.approvalStatus !== 'approved' && (
-                          <button
-                            type="button"
-                            onClick={() => handleModerateListing(item, 'approve')}
-                            className="min-h-[34px] px-2.5 rounded-md bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Approve
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModerationDialog({ item, decision: 'request_correction' });
-                            setModerationReason('');
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
-                        >
-                          Request Fix
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModerationDialog({ item, decision: 'reject' });
-                            setModerationReason('');
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-md border border-red-200 hover:bg-red-50 text-red-700 text-xs font-semibold"
-                        >
-                          Reject
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingListing(item);
-                            setEditTitle(item.title);
-                            setEditDescription(String(item.raw.description ?? ''));
-                            setEditLifecycle(item.lifecycleStatus);
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        {confirmDeleteKey === `${item.type}:${item.id}` ? (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteListing(item.type, item.id)}
-                            className="min-h-[34px] px-2.5 rounded-md bg-red-600 text-white text-xs font-semibold"
-                          >
-                            Confirm Delete
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteKey(`${item.type}:${item.id}`)}
-                            className="min-h-[34px] px-2.5 rounded-md text-red-600 hover:bg-red-50 text-xs font-medium"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+              {contentSubTab === 'social' ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="relative flex-1 min-w-[220px] max-w-md">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        value={socialSearch}
+                        onChange={(e) => setSocialSearch(e.target.value)}
+                        placeholder="Search social content, author, city, or category..."
+                        className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-white border border-slate-200 text-sm"
+                      />
                     </div>
-                  ))
-                )}
-              </div>
+                    <span className="text-xs font-semibold text-[#64748B] tabular-nums">
+                      {socialPosts.length} post{socialPosts.length === 1 ? '' : 's'} loaded
+                    </span>
+                  </div>
+
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100 overflow-hidden">
+                    {socialPosts.length === 0 ? (
+                      <p className="p-8 text-center text-sm text-slate-500">
+                        {loading ? 'Loading social posts...' : 'No social posts match your search.'}
+                      </p>
+                    ) : (
+                      socialPosts
+                        .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                        .map((post) => (
+                          <div
+                            key={post.id}
+                            className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              {post.media?.[0] && (
+                                <div className="w-16 h-16 rounded-lg border border-[#E5EAF1] bg-[#F7F9FC] overflow-hidden shrink-0 flex items-center justify-center">
+                                  {post.media[0].type === 'video' ? (
+                                    post.media[0].thumbnailUrl ? (
+                                      <img
+                                        src={resolveAssetUrl(post.media[0].thumbnailUrl)}
+                                        alt=""
+                                        className="w-full h-full object-contain"
+                                      />
+                                    ) : (
+                                      <Sparkles className="w-5 h-5 text-[#1877F2]" />
+                                    )
+                                  ) : (
+                                    <img
+                                      src={resolveAssetUrl(post.media[0].url)}
+                                      alt=""
+                                      className="w-full h-full object-contain"
+                                    />
+                                  )}
+                                </div>
+                              )}
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-bold text-[#14213D]">{post.authorName}</span>
+                                  <span>·</span>
+                                  <span className="font-semibold uppercase text-[#1877F2]">{post.category}</span>
+                                  {post.isSponsored && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                                      Sponsored
+                                    </span>
+                                  )}
+                                  <span className="text-[#64748B]">
+                                    · {post.location}, {post.country} · {formatDateTime(post.createdAt)}
+                                  </span>
+                                </div>
+                                <p className="text-sm text-[#14213D] line-clamp-2 break-words">
+                                  {post.content || '(Media-only social post)'}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-3 text-xs text-[#64748B] tabular-nums">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Eye className="w-3.5 h-3.5 text-[#1877F2]" />
+                                    {post.viewsCount} views
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <ThumbsUp className="w-3.5 h-3.5 text-[#1877F2]" />
+                                    {post.likesCount} reactions
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <MessageSquare className="w-3.5 h-3.5 text-[#1877F2]" />
+                                    {post.commentsCount} comments
+                                  </span>
+                                  <span>{post.sharesCount} shares</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {confirmDeleteKey === `social:${post.id}` ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSocialPost(post.id)}
+                                  className="min-h-[36px] px-3 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                                >
+                                  Confirm Delete
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(`social:${post.id}`)}
+                                  className="min-h-[36px] px-3 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Remove Post
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))
+                    )}
+                    <AdminPaginationBar
+                      page={listPage}
+                      totalItems={socialPosts.length}
+                      onPageChange={setListPage}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                      <div className="relative flex-1 min-w-[180px] max-w-xs">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="search"
+                          value={listingSearch}
+                          onChange={(e) => setListingSearch(e.target.value)}
+                          placeholder="Search title, author, city..."
+                          className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-white border border-slate-200 text-sm"
+                        />
+                      </div>
+                      <select
+                        value={listingTypeFilter}
+                        onChange={(e) =>
+                          setListingTypeFilter(e.target.value as 'all' | 'jobs' | 'market' | 'houses')
+                        }
+                        className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
+                      >
+                        <option value="all">All Types</option>
+                        <option value="jobs">Jobs</option>
+                        <option value="market">Market</option>
+                        <option value="houses">Houses</option>
+                      </select>
+                      <select
+                        value={listingApprovalFilter}
+                        onChange={(e) => setListingApprovalFilter(e.target.value)}
+                        className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
+                      >
+                        <option value="all">All Approval States</option>
+                        <option value="pending">Pending Approval</option>
+                        <option value="approved">Approved</option>
+                        <option value="correction_requested">Corrections Requested</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handlePurgeExpired}
+                      className="min-h-[40px] px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold whitespace-nowrap"
+                    >
+                      Remove Expired Ads
+                    </button>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+                    {listings.length === 0 ? (
+                      <p className="p-8 text-center text-sm text-slate-500">
+                        {loading ? 'Loading listings...' : 'No advertisements match your filters.'}
+                      </p>
+                    ) : (
+                      listings
+                        .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                        .map((item) => (
+                        <div
+                          key={`${item.type}:${item.id}`}
+                          className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold uppercase tracking-wider text-slate-500">
+                                {item.type}
+                              </span>
+                              <span>·</span>
+                              <span
+                                className={`font-semibold uppercase ${
+                                  item.approvalStatus === 'approved'
+                                    ? 'text-[#1455B8]'
+                                    : item.approvalStatus === 'rejected'
+                                      ? 'text-red-600'
+                                      : 'text-amber-700'
+                                }`}
+                              >
+                                {item.approvalStatus.replace('_', ' ')}
+                              </span>
+                              {item.isSponsored && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-bold text-amber-800">SPONSORED</span>
+                                </>
+                              )}
+                              <span>·</span>
+                              <span className="text-slate-500 capitalize">{item.lifecycleStatus}</span>
+                            </div>
+                            <h3 className="text-sm font-bold text-slate-900 truncate">{item.title}</h3>
+                            <p className="text-xs text-slate-500 tabular-nums">
+                              {item.subtitle} · {item.location} · {item.priceLabel} · by {item.authorName} on{' '}
+                              {formatDateTime(item.createdAt)}
+                            </p>
+                            {item.moderationReason && (
+                              <p className="text-xs text-amber-900">Reason: {item.moderationReason}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewListing(item)}
+                              className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Preview
+                            </button>
+                            {item.approvalStatus !== 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleModerateListing(item, 'approve')}
+                                className="min-h-[34px] px-2.5 rounded-md bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Approve
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModerationDialog({ item, decision: 'request_correction' });
+                                setModerationReason('');
+                              }}
+                              className="min-h-[34px] px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
+                            >
+                              Request Fix
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModerationDialog({ item, decision: 'reject' });
+                                setModerationReason('');
+                              }}
+                              className="min-h-[34px] px-2.5 rounded-md border border-red-200 hover:bg-red-50 text-red-700 text-xs font-semibold"
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingListing(item);
+                                setEditTitle(item.title);
+                                setEditDescription(String(item.raw.description ?? ''));
+                                setEditLifecycle(item.lifecycleStatus);
+                              }}
+                              className="min-h-[34px] px-2.5 rounded-md border border-slate-200 hover:bg-slate-100 text-xs font-medium"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            {confirmDeleteKey === `${item.type}:${item.id}` ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteListing(item.type, item.id)}
+                                className="min-h-[34px] px-2.5 rounded-md bg-red-600 text-white text-xs font-semibold"
+                              >
+                                Confirm Delete
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(`${item.type}:${item.id}`)}
+                                className="min-h-[34px] px-2.5 rounded-md text-red-600 hover:bg-red-50 text-xs font-medium"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                    <AdminPaginationBar
+                      page={listPage}
+                      totalItems={listings.length}
+                      onPageChange={setListPage}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -3116,13 +3648,15 @@ export function AdminDashboard({
                   />
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+                <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
                   {datingData.profiles.length === 0 ? (
                     <p className="p-8 text-center text-sm text-slate-500">
                       No dating profiles match your filters.
                     </p>
                   ) : (
-                    datingData.profiles.map((p) => (
+                    datingData.profiles
+                      .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                      .map((p) => (
                       <div
                         key={p.id}
                         className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
@@ -3210,6 +3744,11 @@ export function AdminDashboard({
                       </div>
                     ))
                   )}
+                  <AdminPaginationBar
+                    page={listPage}
+                    totalItems={datingData.profiles.length}
+                    onPageChange={setListPage}
+                  />
                 </div>
               </div>
 
@@ -3341,13 +3880,15 @@ export function AdminDashboard({
                 </select>
               </div>
 
-              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100 overflow-hidden">
                 {topupData.topups.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">
                     No wallet top-up requests match your filters.
                   </p>
                 ) : (
-                  topupData.topups.map((topup) => (
+                  topupData.topups
+                    .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                    .map((topup) => (
                     <div
                       key={topup.id}
                       className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
@@ -3447,6 +3988,11 @@ export function AdminDashboard({
                     </div>
                   ))
                 )}
+                <AdminPaginationBar
+                  page={listPage}
+                  totalItems={topupData.topups.length}
+                  onPageChange={setListPage}
+                />
               </div>
             </div>
           )}
@@ -3580,13 +4126,15 @@ export function AdminDashboard({
                 </select>
               </div>
 
-              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100">
+              <div className="bg-white border border-[#E5EAF1] rounded-xl divide-y divide-slate-100 overflow-hidden">
                 {txData.transactions.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">
                     No payment transactions match your filters.
                   </p>
                 ) : (
-                  txData.transactions.map((tx) => (
+                  txData.transactions
+                    .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                    .map((tx) => (
                     <div
                       key={tx.id}
                       className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
@@ -3671,6 +4219,11 @@ export function AdminDashboard({
                     </div>
                   ))
                 )}
+                <AdminPaginationBar
+                  page={listPage}
+                  totalItems={txData.transactions.length}
+                  onPageChange={setListPage}
+                />
               </div>
             </div>
           )}
@@ -3788,7 +4341,9 @@ export function AdminDashboard({
                   {sponsorshipData.payments.length === 0 ? (
                     <p className="p-6 text-center text-sm text-slate-500">No payment requests submitted yet.</p>
                   ) : (
-                    sponsorshipData.payments.map((pay) => (
+                    sponsorshipData.payments
+                      .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                      .map((pay) => (
                       <div
                         key={pay.id}
                         className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
@@ -3859,6 +4414,11 @@ export function AdminDashboard({
                     ))
                   )}
                 </div>
+                <AdminPaginationBar
+                  page={listPage}
+                  totalItems={sponsorshipData.payments.length}
+                  onPageChange={setListPage}
+                />
               </div>
 
               {sponsorshipData.activeListings.length > 0 && (
@@ -3887,11 +4447,13 @@ export function AdminDashboard({
 
           {/* REPORTS */}
           {section === 'reports' && (
-            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
               {reports.length === 0 ? (
                 <p className="p-8 text-center text-sm text-slate-500">No suspicious listing reports submitted.</p>
               ) : (
-                reports.map((rep) => (
+                reports
+                  .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
+                  .map((rep) => (
                   <div key={rep.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 text-xs">
@@ -3967,6 +4529,11 @@ export function AdminDashboard({
                   </div>
                 ))
               )}
+              <AdminPaginationBar
+                page={listPage}
+                totalItems={reports.length}
+                onPageChange={setListPage}
+              />
             </div>
           )}
 

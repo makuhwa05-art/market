@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
   admins,
@@ -21,6 +21,12 @@ import {
   walletTopups,
   walletTransactions,
 } from '../src/db/schema.ts';
+import {
+  checkTargetSingleVisibleToViewer,
+  checkViewerSinglesAccess,
+  normalizeDatingGender,
+  oppositeGenderOf,
+} from './datingAccess.ts';
 import {
   captureAndVerifyPayPalOrder,
   createPayPalOrder,
@@ -267,8 +273,11 @@ export function registerDatingAndPaymentRoutes(
       ]);
 
       const profile = profileRows[0] ?? null;
+      const verifiedGender =
+        normalizeDatingGender(user.registeredGender) ?? normalizeDatingGender(profile?.gender);
+      const allowedTargetGender = verifiedGender ? oppositeGenderOf(verifiedGender) : null;
 
-      // Load chosen profiles (ONLY return WhatsApp if linked subscription is NOT refunded)
+      // Load chosen profiles (ONLY return opposite-gender 18+ selections whose linked subscription is NOT refunded)
       const selectionRows = await db
         .select({
           selection: datingSelections,
@@ -283,7 +292,13 @@ export function registerDatingAndPaymentRoutes(
         .where(eq(datingSelections.userId, user.id))
         .orderBy(desc(datingSelections.createdAt));
 
-      const validSelections = selectionRows.filter((r) => r.subStatus !== 'refunded');
+      const validSelections = selectionRows.filter(
+        (r) =>
+          r.subStatus !== 'refunded' &&
+          allowedTargetGender !== null &&
+          r.target.gender === allowedTargetGender &&
+          r.target.age >= 18
+      );
 
       const remainingSelections = activeSub
         ? activeSub.isUnlimited
@@ -295,6 +310,8 @@ export function registerDatingAndPaymentRoutes(
         datingEnabled: datingEnabled === 'true',
         allowHivDisclosure: allowHivDisclosure === 'true',
         datingOptIn: user.datingOptIn,
+        registeredGender: verifiedGender,
+        genderLocked: Boolean(verifiedGender),
         profile,
         activeSubscription: activeSub
           ? { ...activeSub, remainingSelections }
@@ -391,6 +408,17 @@ export function registerDatingAndPaymentRoutes(
         .where(eq(datingProfiles.userId, user.id))
         .limit(1);
 
+      const lockedGender =
+        normalizeDatingGender(user.registeredGender) ?? normalizeDatingGender(existing?.gender);
+      if (lockedGender && gender !== lockedGender) {
+        res.status(403).json({
+          error:
+            'Your registered dating gender is locked and cannot be switched. Contact an administrator if a correction is needed.',
+        });
+        return;
+      }
+
+      const finalGender = lockedGender ?? (gender as 'male' | 'female');
       const nextApprovalStatus = requireApproval ? 'pending' : 'approved';
       const now = new Date();
 
@@ -401,7 +429,7 @@ export function registerDatingAndPaymentRoutes(
           .set({
             displayName,
             age,
-            gender,
+            gender: finalGender,
             country,
             province,
             city,
@@ -429,7 +457,7 @@ export function registerDatingAndPaymentRoutes(
             userId: user.id,
             displayName,
             age,
-            gender,
+            gender: finalGender,
             country,
             province,
             city,
@@ -451,7 +479,7 @@ export function registerDatingAndPaymentRoutes(
 
       await db
         .update(users)
-        .set({ datingOptIn: 'yes', updatedAt: now })
+        .set({ datingOptIn: 'yes', registeredGender: finalGender, updatedAt: now })
         .where(eq(users.id, user.id));
 
       await logAudit({
@@ -505,30 +533,46 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const [viewerProfile] = await db
-        .select()
-        .from(datingProfiles)
-        .where(eq(datingProfiles.userId, user.id))
-        .limit(1);
+      const access = await checkViewerSinglesAccess(user.id);
+      if (!access.ok) {
+        if (access.reason === 'no_profile' || access.reason === 'opted_out') {
+          res.json({
+            requiresProfile: true,
+            profiles: [],
+            total: 0,
+            page: 1,
+            totalPages: 1,
+            activeSubscription: null,
+          });
+          return;
+        }
+        res.status(access.httpStatus).json({ error: access.error, profiles: [] });
+        return;
+      }
 
-      if (!viewerProfile) {
-        res.json({
-          requiresProfile: true,
+      const { viewerProfile, viewerGender, oppositeGender } = access;
+
+      // Reject any attempt to override gender visibility via URL query params or API parameters
+      const requestedTargetGender = [
+        req.query.gender,
+        req.query.targetGender,
+        req.query.oppositeGender,
+      ]
+        .map((v) => cleanText(v, 25).toLowerCase())
+        .find(Boolean);
+      const requestedViewerGender = cleanText(req.query.viewerGender, 25).toLowerCase();
+
+      if (
+        (requestedTargetGender && requestedTargetGender !== oppositeGender) ||
+        (requestedViewerGender && requestedViewerGender !== viewerGender)
+      ) {
+        res.status(403).json({
+          error: `Opposite-gender visibility is strictly enforced (${viewerGender} accounts can only view ${oppositeGender} profiles).`,
           profiles: [],
-          total: 0,
-          page: 1,
-          totalPages: 1,
-          activeSubscription: null,
         });
         return;
       }
 
-      if (viewerProfile.isSuspended) {
-        res.status(403).json({ error: 'Your dating profile is currently suspended.' });
-        return;
-      }
-
-      const oppositeGender = viewerProfile.gender === 'male' ? 'female' : 'male';
       const activeSub = await getActiveDatingSubscription(user.id);
 
       // Fetch block pairs in BOTH directions + viewer's already-chosen profile IDs
@@ -562,6 +606,7 @@ export function registerDatingAndPaymentRoutes(
 
       const conditions = [
         eq(datingProfiles.gender, oppositeGender),
+        gte(datingProfiles.age, 18),
         eq(datingProfiles.approvalStatus, 'approved'),
         eq(datingProfiles.isVisible, true),
         eq(datingProfiles.isSuspended, false),
@@ -609,9 +654,32 @@ export function registerDatingAndPaymentRoutes(
         .where(and(...conditions))
         .orderBy(...orderClause);
 
+      // Defense-in-depth runtime filter: never allow same-gender, underage (<18), or blocked profiles
       const visibleRows = rows.filter(
-        (r) => !blockedProfileIds.has(r.profile.id) && !blockedByUserIds.has(r.profile.userId)
+        (r) =>
+          r.profile.gender === oppositeGender &&
+          r.profile.gender !== viewerGender &&
+          r.profile.age >= 18 &&
+          !blockedProfileIds.has(r.profile.id) &&
+          !blockedByUserIds.has(r.profile.userId)
       );
+
+      if (sortRaw === 'recommended') {
+        const vCity = (viewerProfile.city || '').toLowerCase();
+        const vCountry = (viewerProfile.country || '').toLowerCase();
+        visibleRows.sort((a, b) => {
+          const score = (p: typeof datingProfiles.$inferSelect) => {
+            let s = (p.viewsCount ?? 0) * 0.4;
+            if (vCity && p.city.toLowerCase() === vCity) s += 25;
+            if (vCountry && p.country.toLowerCase() === vCountry) s += 10;
+            if (p.intention === viewerProfile.intention) s += 12;
+            return s;
+          };
+          const diff = score(b.profile) - score(a.profile);
+          if (Math.abs(diff) > 0.01) return diff;
+          return new Date(b.profile.createdAt).getTime() - new Date(a.profile.createdAt).getTime();
+        });
+      }
 
       const total = visibleRows.length;
       const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -657,7 +725,8 @@ export function registerDatingAndPaymentRoutes(
 
       res.json({
         requiresProfile: false,
-        viewerGender: viewerProfile.gender,
+        viewerGender,
+        allowedGender: oppositeGender,
         profiles: sanitizedProfiles,
         total,
         page,
@@ -686,40 +755,14 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const [viewerProfile] = await db
-        .select()
-        .from(datingProfiles)
-        .where(eq(datingProfiles.userId, user.id))
-        .limit(1);
-
-      if (!viewerProfile || viewerProfile.isSuspended) {
-        res.status(403).json({ error: 'Complete an active 18+ dating profile first.' });
+      const targetCheck = await checkTargetSingleVisibleToViewer(user.id, profileId);
+      if (!targetCheck.ok) {
+        res.status(targetCheck.httpStatus).json({ error: targetCheck.error });
         return;
       }
 
-      const [targetRow] = await db
-        .select({ profile: datingProfiles, ownerStatus: users.accountStatus })
-        .from(datingProfiles)
-        .innerJoin(users, eq(datingProfiles.userId, users.id))
-        .where(eq(datingProfiles.id, profileId))
-        .limit(1);
-
-      if (
-        !targetRow ||
-        targetRow.profile.approvalStatus !== 'approved' ||
-        !targetRow.profile.isVisible ||
-        targetRow.profile.isSuspended ||
-        targetRow.ownerStatus !== 'active'
-      ) {
-        res.status(404).json({ error: 'This profile is unavailable.' });
-        return;
-      }
-
-      const target = targetRow.profile;
-      if (target.userId === user.id || target.gender === viewerProfile.gender) {
-        res.status(403).json({ error: 'This profile is not eligible for your selection.' });
-        return;
-      }
+      const viewerProfile = targetCheck.access.viewerProfile;
+      const target = targetCheck.target;
 
       // Check block in either direction
       const [blockExists] = await db
@@ -1004,15 +1047,12 @@ export function registerDatingAndPaymentRoutes(
       const metadata: Record<string, unknown> = { manualMethod };
 
       if (featureType === 'dating_package') {
-        const [viewerProfile] = await db
-          .select()
-          .from(datingProfiles)
-          .where(eq(datingProfiles.userId, user.id))
-          .limit(1);
-
-        if (!viewerProfile || viewerProfile.age < 18 || !viewerProfile.termsAccepted) {
-          res.status(400).json({
-            error: 'Please complete your 18+ Singles profile and accept the Dating Terms before purchasing a package.',
+        const datingAccess = await checkViewerSinglesAccess(user.id);
+        if (!datingAccess.ok) {
+          res.status(datingAccess.httpStatus === 401 ? 401 : 400).json({
+            error:
+              datingAccess.error ||
+              'Please complete your 18+ Singles profile and accept the Dating Terms before purchasing a package.',
           });
           return;
         }
@@ -1791,7 +1831,7 @@ export function registerDatingAndPaymentRoutes(
       }
       await db
         .update(users)
-        .set({ datingOptIn: 'no', updatedAt: new Date() })
+        .set({ datingOptIn: 'no', registeredGender: null, updatedAt: new Date() })
         .where(eq(users.id, deleted.userId));
       await db
         .update(reports)

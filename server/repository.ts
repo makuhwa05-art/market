@@ -20,6 +20,8 @@ import {
   users,
 } from '../src/db/schema.ts';
 import { hashPassword } from './auth.ts';
+import { externalizeImagesArray } from './imageOptimizer.ts';
+import { emitRealtimeEvent } from './realtimeBus.ts';
 
 export const ALL_PERMISSIONS = [
   'manage_users',
@@ -646,8 +648,17 @@ async function runInitialSeed(): Promise<void> {
   }
 }
 
-export async function expireStaleSponsorships(): Promise<void> {
-  const now = new Date();
+let lastSponsorshipSweepMs = 0;
+let lastDatingSweepMs = 0;
+const SWEEP_THROTTLE_MS = 60_000;
+
+export async function expireStaleSponsorships(force = false): Promise<void> {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastSponsorshipSweepMs < SWEEP_THROTTLE_MS) {
+    return;
+  }
+  lastSponsorshipSweepMs = nowMs;
+  const now = new Date(nowMs);
   try {
     await Promise.all([
       db
@@ -672,8 +683,13 @@ export async function expireStaleSponsorships(): Promise<void> {
   }
 }
 
-export async function expireStaleDatingSubscriptions(): Promise<void> {
-  const now = new Date();
+export async function expireStaleDatingSubscriptions(force = false): Promise<void> {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastDatingSweepMs < SWEEP_THROTTLE_MS) {
+    return;
+  }
+  lastDatingSweepMs = nowMs;
+  const now = new Date(nowMs);
   try {
     await db
       .update(datingSubscriptions)
@@ -924,6 +940,18 @@ export async function notifyUser(params: {
     }
 
     await db.insert(notificationDeliveryLogs).values(logRows);
+
+    emitRealtimeEvent({
+      type: 'notification:new',
+      targetUserIds: [params.userId],
+      payload: {
+        notificationId: inserted?.id ?? null,
+        title: params.title,
+        message: params.message,
+        category: params.category,
+        createdAt: inserted?.createdAt ? inserted.createdAt.toISOString() : new Date().toISOString(),
+      },
+    });
   } catch (error) {
     console.error('Failed to write notification:', error);
   }
@@ -1128,6 +1156,7 @@ export async function getPublicMarketItems(params: {
     return {
       items: rows.map((r) => ({
         ...r.item,
+        photos: externalizeImagesArray(r.item.photos),
         isVerified: r.authorVerified === 'verified',
       })),
       total,
@@ -1218,6 +1247,7 @@ export async function getPublicHouses(params: {
     return {
       items: rows.map((r) => ({
         ...r.house,
+        photos: externalizeImagesArray(r.house.photos),
         isVerified: r.authorVerified === 'verified',
       })),
       total,

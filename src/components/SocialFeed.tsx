@@ -13,6 +13,7 @@ import {
   Home,
   ImagePlus,
   Languages,
+  LayoutDashboard,
   MapPin,
   Maximize2,
   MessageCircle,
@@ -25,27 +26,39 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  ThumbsUp,
   Trash2,
   UserCheck,
+  UserPlus,
   Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useOnlineStatus, useRealtimeEvent } from '../hooks/useRealtimeAndPWA';
 import type {
   FeedSortMode,
   MediaAttachment,
+  ReactionSummary,
+  ReactionType,
   SocialCategoryFilter,
   SocialComment,
   SocialFeedItem,
   TabType,
   UserQuotaStatus,
 } from '../types';
-import { resolveAssetUrl } from '../utils/assetResolver';
+import { resolveAssetUrl, resolveThumbUrl } from '../utils/assetResolver';
 import { compressImageFile } from '../utils/imageCompression';
+import {
+  enqueueOfflineAction,
+  getCachedData,
+  removeCachedKeysByPrefix,
+  setCachedData,
+} from '../utils/localCache';
 import { formatTimeAgo } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
+import { ReelsFeed } from './ReelsFeed';
 import { VideoPlayer } from './VideoPlayer';
 import type { DetailSelection } from './DetailModal';
 
@@ -55,6 +68,7 @@ interface SocialFeedProps {
   onToggleSave?: (targetType: 'job' | 'house' | 'market' | 'social', targetId: number) => void;
   onOpenPublicProfile?: (userId: number) => void;
   onOpenChat?: (userId: number) => void;
+  onOpenDashboard?: () => void;
   onNavigateTab: (tab: TabType) => void;
   onOpenDetail: (selection: DetailSelection) => void;
   onOpenPostModal: () => void;
@@ -62,6 +76,14 @@ interface SocialFeedProps {
 }
 
 const POST_CATEGORIES = ['Community', 'Opportunities', 'Advice', 'Events', 'Discussion'] as const;
+
+const REACTION_OPTIONS: Array<{ type: ReactionType; label: string; emoji: string }> = [
+  { type: 'like', label: 'Like', emoji: '👍' },
+  { type: 'love', label: 'Love', emoji: '❤️' },
+  { type: 'haha', label: 'Haha', emoji: '😂' },
+  { type: 'wow', label: 'Wow', emoji: '😮' },
+  { type: 'support', label: 'Support', emoji: '🤝' },
+];
 
 async function extractVideoPosterDataUrl(file: File): Promise<string | null> {
   return new Promise((resolve) => {
@@ -240,8 +262,10 @@ function AvatarBadge({
   if (src) {
     return (
       <img
-        src={resolveAssetUrl(src)}
+        src={resolveThumbUrl(src, 160) ?? resolveAssetUrl(src)}
         alt={name}
+        loading="lazy"
+        decoding="async"
         className={`${dim} rounded-full object-contain border border-[#E5EAF1] shrink-0 bg-[#EAF3FF]`}
       />
     );
@@ -263,6 +287,7 @@ export function SocialFeed({
   onToggleSave,
   onOpenPublicProfile,
   onOpenChat,
+  onOpenDashboard,
   onNavigateTab,
   onOpenDetail,
   onOpenPostModal,
@@ -278,8 +303,14 @@ export function SocialFeed({
     platformConfig,
     detectedLocation,
   } = useAuth();
+  const { online } = useOnlineStatus();
   const [items, setItems] = useState<SocialFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [backgroundUpdating, setBackgroundUpdating] = useState(false);
+  const [showingCachedOffline, setShowingCachedOffline] = useState(false);
+  const [pendingNewPosts, setPendingNewPosts] = useState<SocialFeedItem[]>([]);
+  const [offlineSyncNotice, setOfflineSyncNotice] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<SocialCategoryFilter>('all');
   const [sortMode, setSortMode] = useState<FeedSortMode>('recommended');
@@ -294,6 +325,9 @@ export function SocialFeed({
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [counts, setCounts] = useState({ general: 0, houses: 0, jobs: 0, market: 0, singles: 0 });
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const itemsRef = useRef<SocialFeedItem[]>([]);
+  itemsRef.current = items;
 
   // Tier usage quotas & media config
   const [quotaStatus, setQuotaStatus] = useState<UserQuotaStatus | null>(null);
@@ -360,16 +394,24 @@ export function SocialFeed({
   const [reportingId, setReportingId] = useState<number | null>(null);
   const [reportedIds, setReportedIds] = useState<Record<number, boolean>>({});
 
-  // Comments & sharing state keyed by composite item.id (e.g. "house:3")
+  // Comments, replies, reactions, follow & sharing state keyed by composite item.id
   const [openCommentsFor, setOpenCommentsFor] = useState<Record<string, boolean>>({});
   const [commentsByItem, setCommentsByItem] = useState<Record<string, SocialComment[]>>({});
   const [loadingComments, setLoadingComments] = useState<Record<string, boolean>>({});
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [replyingToByItem, setReplyingToByItem] = useState<
+    Record<string, { id: number; authorName: string } | null>
+  >({});
   const [postingComment, setPostingComment] = useState<Record<string, boolean>>({});
+  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
+  const [followPendingByAuthor, setFollowPendingByAuthor] = useState<Record<number, boolean>>({});
+  const [activeReelCommentsItemId, setActiveReelCommentsItemId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const FEED_FILTERS: Array<{ id: SocialCategoryFilter; label: string }> = [
     { id: 'all', label: t('feed.filter_all', 'All Feed') },
+    { id: 'following', label: 'Following' },
+    { id: 'reels', label: 'Reels' },
     { id: 'general', label: t('feed.filter_general', 'Community') },
     { id: 'houses', label: t('feed.filter_houses', 'Houses') },
     { id: 'singles', label: t('feed.filter_singles', 'Singles') },
@@ -428,42 +470,273 @@ export function SocialFeed({
     loadQuotas();
   }, [loadQuotas]);
 
-  const fetchFeed = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
+  const buildFeedCacheKey = useCallback(
+    (targetPage: number) =>
+      `social:${filter}:${sortMode}:${searchQuery || '_'}:${locFilter.country}:${locFilter.province}:${locFilter.city}:p${targetPage}`,
+    [filter, sortMode, searchQuery, locFilter]
+  );
+
+  const buildFeedQuery = useCallback(
+    (targetPage: number) => {
       const params = new URLSearchParams({
         filter,
         sort: sortMode,
-        page: String(page),
+        page: String(targetPage),
         limit: '14',
       });
       if (searchQuery) params.set('q', searchQuery);
       if (locFilter.country && locFilter.country !== 'All') params.set('country', locFilter.country);
       if (locFilter.province && locFilter.province !== 'All') params.set('province', locFilter.province);
       if (locFilter.city && locFilter.city !== 'All') params.set('location', locFilter.city);
+      return params.toString();
+    },
+    [filter, sortMode, searchQuery, locFilter]
+  );
 
-      const res = await fetch(`/api/social/feed?${params.toString()}`, {
+  const fetchFeed = useCallback(async () => {
+    const cacheKey = buildFeedCacheKey(page);
+    const isFirstPage = page === 1;
+    let hasCachedPreview = false;
+
+    setError('');
+    setShowingCachedOffline(false);
+
+    if (isFirstPage) {
+      const cached = await getCachedData<{
+        items: SocialFeedItem[];
+        totalPages: number;
+        counts?: { general: number; houses: number; jobs: number; market: number; singles: number };
+      }>(cacheKey);
+      if (cached && Array.isArray(cached.data?.items) && cached.data.items.length > 0) {
+        hasCachedPreview = true;
+        setItems(cached.data.items);
+        setTotalPages(cached.data.totalPages || 1);
+        if (cached.data.counts) setCounts(cached.data.counts);
+        setLoading(false);
+        setBackgroundUpdating(true);
+      } else if (itemsRef.current.length === 0) {
+        setLoading(true);
+      } else {
+        setBackgroundUpdating(true);
+      }
+    } else {
+      setLoadingMore(true);
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!isFirstPage) {
+        const cachedPage = await getCachedData<{ items: SocialFeedItem[] }>(cacheKey);
+        if (cachedPage && Array.isArray(cachedPage.data?.items)) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...cachedPage.data.items.filter((x) => !seen.has(x.id))];
+          });
+        }
+      }
+      setShowingCachedOffline(hasCachedPreview || itemsRef.current.length > 0);
+      setLoading(false);
+      setLoadingMore(false);
+      setBackgroundUpdating(false);
+      if (!hasCachedPreview && itemsRef.current.length === 0) {
+        setError('You appear to be offline and this feed is not cached yet.');
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/social/feed?${buildFeedQuery(page)}`, {
         headers: { ...authHeaders() },
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not load the Social feed.');
+        if (!hasCachedPreview && itemsRef.current.length === 0) {
+          setError(data.error || 'Could not load the Social feed.');
+        }
         return;
       }
-      setItems(Array.isArray(data.items) ? data.items : []);
-      setTotalPages(data.totalPages || 1);
+
+      const incoming: SocialFeedItem[] = Array.isArray(data.items) ? data.items : [];
+      const nextTotalPages = Math.max(1, Number(data.totalPages || 1));
+
+      if (isFirstPage) {
+        setItems(incoming);
+        setPendingNewPosts([]);
+      } else {
+        setItems((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...incoming.filter((x) => !seen.has(x.id))];
+        });
+      }
+      setTotalPages(nextTotalPages);
       if (data.counts) setCounts(data.counts);
+
+      void setCachedData(cacheKey, {
+        items: incoming,
+        totalPages: nextTotalPages,
+        counts: data.counts,
+      });
+
+      // Silently prefetch next page into IndexedDB so infinite scroll is instant
+      if (page < nextTotalPages && typeof navigator !== 'undefined' && navigator.onLine) {
+        const nextPage = page + 1;
+        const nextCacheKey = buildFeedCacheKey(nextPage);
+        void fetch(`/api/social/feed?${buildFeedQuery(nextPage)}`, {
+          headers: { ...authHeaders() },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((nextData) => {
+            if (nextData && Array.isArray(nextData.items)) {
+              void setCachedData(nextCacheKey, {
+                items: nextData.items,
+                totalPages: Math.max(1, Number(nextData.totalPages || nextTotalPages)),
+                counts: nextData.counts,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } catch {
-      setError('Network error while loading the Social feed.');
+      if (hasCachedPreview || itemsRef.current.length > 0) {
+        setShowingCachedOffline(true);
+      } else {
+        setError('Network error while loading the Social feed.');
+      }
     } finally {
       setLoading(false);
+      setLoadingMore(false);
+      setBackgroundUpdating(false);
     }
-  }, [filter, sortMode, page, searchQuery, locFilter, authHeaders]);
+  }, [page, buildFeedCacheKey, buildFeedQuery, authHeaders]);
 
   useEffect(() => {
     fetchFeed();
   }, [fetchFeed, refreshTrigger, user?.id]);
+
+  // Infinite scroll IntersectionObserver for bottom sentinel
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    if (loading || loadingMore || page >= totalPages || !online) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setPage((p) => (p < totalPages ? p + 1 : p));
+            break;
+          }
+        }
+      },
+      { rootMargin: '420px 0px', threshold: 0.01 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loading, loadingMore, page, totalPages, online]);
+
+  // Refresh feed counts gently after offline action queue finishes syncing
+  useEffect(() => {
+    const onQueueFlushed = () => {
+      setOfflineSyncNotice('Offline reactions and comments synced!');
+      window.setTimeout(() => setOfflineSyncNotice(''), 3200);
+      if (page === 1) void fetchFeed();
+    };
+    window.addEventListener('blueyad:queue-flushed', onQueueFlushed);
+    return () => window.removeEventListener('blueyad:queue-flushed', onQueueFlushed);
+  }, [fetchFeed, page]);
+
+  // Real-time Server-Sent Events subscription for instant feed updates
+  useRealtimeEvent(
+    ['post:created', 'post:updated', 'post:deleted', 'social:liked', 'social:commented', 'listing:moderated'],
+    (ev) => {
+      if (ev.type === 'post:created') {
+        const created = (ev.payload as { item?: SocialFeedItem }).item;
+        if (!created) return;
+        if (filter !== 'all' && filter !== 'general') return;
+        const alreadyVisible = itemsRef.current.some((x) => x.id === created.id);
+        if (alreadyVisible) return;
+        if (user?.id && created.authorId === user.id) {
+          setItems((prev) => (prev.some((x) => x.id === created.id) ? prev : [created, ...prev]));
+        } else {
+          setPendingNewPosts((prev) =>
+            prev.some((x) => x.id === created.id) ? prev : [created, ...prev]
+          );
+        }
+      } else if (ev.type === 'post:updated') {
+        const updated = (ev.payload as { item?: SocialFeedItem }).item;
+        if (!updated) return;
+        setItems((prev) =>
+          prev.map((x) => (x.id === updated.id ? { ...x, ...updated } : x))
+        );
+      } else if (ev.type === 'post:deleted') {
+        const postId = Number((ev.payload as { postId?: number }).postId);
+        if (postId) {
+          setItems((prev) => prev.filter((x) => x.id !== `social:${postId}`));
+          setPendingNewPosts((prev) => prev.filter((x) => x.id !== `social:${postId}`));
+        }
+      } else if (ev.type === 'social:liked') {
+        const p = ev.payload as {
+          targetType?: string;
+          targetId?: number;
+          likesCount?: number;
+          userId?: number;
+          liked?: boolean;
+          reactionType?: ReactionType | null;
+          reactionSummary?: ReactionSummary;
+        };
+        const compositeId = `${p.targetType}:${p.targetId}`;
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === compositeId
+              ? {
+                  ...x,
+                  likesCount: typeof p.likesCount === 'number' ? p.likesCount : x.likesCount,
+                  likedByMe: user?.id && p.userId === user.id ? Boolean(p.liked) : x.likedByMe,
+                  myReaction:
+                    user?.id && p.userId === user.id
+                      ? p.liked
+                        ? p.reactionType || 'like'
+                        : null
+                      : x.myReaction,
+                  reactionSummary: p.reactionSummary ?? x.reactionSummary,
+                }
+              : x
+          )
+        );
+      } else if (ev.type === 'social:commented') {
+        const p = ev.payload as {
+          targetType?: string;
+          targetId?: number;
+          commentsCount?: number;
+          comment?: SocialComment;
+        };
+        const compositeId = `${p.targetType}:${p.targetId}`;
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === compositeId
+              ? {
+                  ...x,
+                  commentsCount:
+                    typeof p.commentsCount === 'number' ? p.commentsCount : x.commentsCount + 1,
+                }
+              : x
+          )
+        );
+        if (p.comment && openCommentsFor[compositeId]) {
+          const incomingComment = p.comment;
+          setCommentsByItem((prev) => {
+            const existing = prev[compositeId] ?? [];
+            if (existing.some((c) => c.id === incomingComment.id)) return prev;
+            return { ...prev, [compositeId]: [...existing, incomingComment] };
+          });
+        }
+      } else if (ev.type === 'listing:moderated') {
+        void removeCachedKeysByPrefix('social:');
+        if (page === 1) {
+          void fetchFeed();
+        }
+      }
+    }
+  );
 
   const maxPhotosPerPost = quotaStatus?.limits.maxPhotosPerPost ?? 5;
   const maxVideoSizeMb = quotaStatus?.limits.maxVideoSizeMb ?? 25;
@@ -882,14 +1155,59 @@ export function SocialFeed({
     }
   };
 
-  const handleToggleLike = async (item: SocialFeedItem) => {
+  const handleToggleFollow = async (authorId: number) => {
+    if (!user) {
+      onOpenAuth('profile');
+      return;
+    }
+    if (!authorId || authorId === user.id || followPendingByAuthor[authorId]) return;
+    setFollowPendingByAuthor((prev) => ({ ...prev, [authorId]: true }));
+    try {
+      const res = await fetch(`/api/users/${authorId}/follow`, {
+        method: 'POST',
+        headers: { ...authHeaders() },
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const nextFollowing = Boolean(data.following);
+        const nextFollowersCount =
+          typeof data.followersCount === 'number' ? data.followersCount : undefined;
+        setItems((prev) =>
+          prev.map((x) =>
+            x.authorId === authorId
+              ? {
+                  ...x,
+                  authorFollowedByMe: nextFollowing,
+                  authorFollowersCount:
+                    nextFollowersCount !== undefined ? nextFollowersCount : x.authorFollowersCount,
+                }
+              : x
+          )
+        );
+      }
+    } finally {
+      setFollowPendingByAuthor((prev) => ({ ...prev, [authorId]: false }));
+    }
+  };
+
+  const handleToggleLike = async (item: SocialFeedItem, chosenReaction?: ReactionType) => {
     if (!user) {
       onOpenAuth('profile');
       return;
     }
 
     const prevLiked = item.likedByMe;
+    const prevReaction = item.myReaction ?? (prevLiked ? 'like' : null);
     const prevCount = item.likesCount;
+    const prevSummary = item.reactionSummary;
+    const nextReactionType: ReactionType = chosenReaction ?? prevReaction ?? 'like';
+    const isSwitchingReaction = Boolean(prevLiked && chosenReaction && chosenReaction !== prevReaction);
+    const optimisticLiked = isSwitchingReaction ? true : !prevLiked;
+    const optimisticCount = isSwitchingReaction
+      ? prevCount
+      : Math.max(0, prevCount + (prevLiked ? -1 : 1));
+
+    setReactionPickerFor(null);
 
     // Optimistic UI update
     setItems((prev) =>
@@ -897,13 +1215,26 @@ export function SocialFeed({
         x.id === item.id
           ? {
               ...x,
-              likedByMe: !prevLiked,
-              likesCount: Math.max(0, prevCount + (prevLiked ? -1 : 1)),
+              likedByMe: optimisticLiked,
+              myReaction: optimisticLiked ? nextReactionType : null,
+              likesCount: optimisticCount,
             }
           : x
       )
     );
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction('social_like', {
+        targetType: item.itemType,
+        targetId: item.targetId,
+        reactionType: nextReactionType,
+      });
+      setOfflineSyncNotice('Saved offline — reaction will sync when back online.');
+      window.setTimeout(() => setOfflineSyncNotice(''), 2800);
+      return;
+    }
+
+    let serverRejected = false;
     try {
       const res = await fetch('/api/social/like', {
         method: 'POST',
@@ -914,26 +1245,51 @@ export function SocialFeed({
         body: JSON.stringify({
           targetType: item.itemType,
           targetId: item.targetId,
+          reactionType: nextReactionType,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        serverRejected = true;
         throw new Error(data.error || 'Failed');
       }
       setItems((prev) =>
         prev.map((x) =>
           x.id === item.id
-            ? { ...x, likedByMe: Boolean(data.liked), likesCount: Number(data.likesCount ?? 0) }
+            ? {
+                ...x,
+                likedByMe: Boolean(data.liked),
+                myReaction: data.liked ? ((data.reactionType as ReactionType) || nextReactionType) : null,
+                likesCount: Number(data.likesCount ?? 0),
+                reactionSummary: data.reactionSummary ?? x.reactionSummary,
+              }
             : x
         )
       );
     } catch {
-      // Roll back
-      setItems((prev) =>
-        prev.map((x) =>
-          x.id === item.id ? { ...x, likedByMe: prevLiked, likesCount: prevCount } : x
-        )
-      );
+      if (serverRejected) {
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === item.id
+              ? {
+                  ...x,
+                  likedByMe: prevLiked,
+                  myReaction: prevReaction,
+                  likesCount: prevCount,
+                  reactionSummary: prevSummary,
+                }
+              : x
+          )
+        );
+      } else {
+        await enqueueOfflineAction('social_like', {
+          targetType: item.itemType,
+          targetId: item.targetId,
+          reactionType: nextReactionType,
+        });
+        setOfflineSyncNotice('Saved offline — reaction will sync automatically.');
+        window.setTimeout(() => setOfflineSyncNotice(''), 2800);
+      }
     }
   };
 
@@ -951,6 +1307,8 @@ export function SocialFeed({
       if (res.ok && Array.isArray(data.comments)) {
         setCommentsByItem((prev) => ({ ...prev, [item.id]: data.comments }));
       }
+    } catch {
+      // ignore offline comments fetch failure
     } finally {
       setLoadingComments((prev) => ({ ...prev, [item.id]: false }));
     }
@@ -964,6 +1322,44 @@ export function SocialFeed({
     }
     const text = (commentDrafts[item.id] ?? '').trim();
     if (!text) return;
+    const replyTarget = replyingToByItem[item.id] ?? null;
+
+    const queueCommentLocally = async () => {
+      const tempComment: SocialComment = {
+        id: -Date.now(),
+        targetType: item.itemType,
+        targetId: item.targetId,
+        userId: user.id,
+        parentCommentId: replyTarget?.id ?? null,
+        authorName: user.fullName,
+        authorAvatar: user.avatar ?? null,
+        authorVerified: user.verificationStatus === 'verified',
+        content: text,
+        createdAt: new Date().toISOString(),
+      };
+      setCommentsByItem((prev) => ({
+        ...prev,
+        [item.id]: [...(prev[item.id] ?? []), tempComment],
+      }));
+      setCommentDrafts((prev) => ({ ...prev, [item.id]: '' }));
+      setReplyingToByItem((prev) => ({ ...prev, [item.id]: null }));
+      setItems((prev) =>
+        prev.map((x) => (x.id === item.id ? { ...x, commentsCount: x.commentsCount + 1 } : x))
+      );
+      await enqueueOfflineAction('social_comment', {
+        targetType: item.itemType,
+        targetId: item.targetId,
+        parentCommentId: replyTarget?.id ?? null,
+        content: text,
+      });
+      setOfflineSyncNotice('Comment saved offline — will post automatically when online.');
+      window.setTimeout(() => setOfflineSyncNotice(''), 3000);
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueCommentLocally();
+      return;
+    }
 
     setPostingComment((prev) => ({ ...prev, [item.id]: true }));
     try {
@@ -976,16 +1372,19 @@ export function SocialFeed({
         body: JSON.stringify({
           targetType: item.itemType,
           targetId: item.targetId,
+          parentCommentId: replyTarget?.id ?? null,
           content: text,
         }),
       });
       const data = await res.json();
       if (res.ok && data.comment) {
-        setCommentsByItem((prev) => ({
-          ...prev,
-          [item.id]: [...(prev[item.id] ?? []), data.comment],
-        }));
+        setCommentsByItem((prev) => {
+          const existing = prev[item.id] ?? [];
+          if (existing.some((c) => c.id === data.comment.id)) return prev;
+          return { ...prev, [item.id]: [...existing, data.comment] };
+        });
         setCommentDrafts((prev) => ({ ...prev, [item.id]: '' }));
+        setReplyingToByItem((prev) => ({ ...prev, [item.id]: null }));
         setItems((prev) =>
           prev.map((x) =>
             x.id === item.id
@@ -994,6 +1393,8 @@ export function SocialFeed({
           )
         );
       }
+    } catch {
+      await queueCommentLocally();
     } finally {
       setPostingComment((prev) => ({ ...prev, [item.id]: false }));
     }
@@ -1109,6 +1510,19 @@ export function SocialFeed({
             </div>
 
             <div className="space-y-1 pt-1 border-t border-[#E5EAF1]">
+              {onOpenDashboard && (
+                <button
+                  type="button"
+                  onClick={onOpenDashboard}
+                  className="w-full min-h-[40px] px-3 rounded-lg text-left text-xs font-bold text-[#1455B8] bg-[#EAF3FF]/70 hover:bg-[#EAF3FF] flex items-center justify-between transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <LayoutDashboard className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                    My Dashboard
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenAuth('profile')}
@@ -1478,6 +1892,47 @@ export function SocialFeed({
           />
         </section>
 
+        {/* Instant Cache / Live Update / Offline Sync Banners */}
+        {(backgroundUpdating || showingCachedOffline || offlineSyncNotice || pendingNewPosts.length > 0) && (
+          <div className="space-y-2">
+            {pendingNewPosts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const toInsert = [...pendingNewPosts];
+                  setPendingNewPosts([]);
+                  setItems((prev) => {
+                    const seen = new Set(prev.map((x) => x.id));
+                    return [...toInsert.filter((x) => !seen.has(x.id)), ...prev];
+                  });
+                }}
+                className="w-full min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                {pendingNewPosts.length === 1
+                  ? '1 new update available — Tap to view'
+                  : `${pendingNewPosts.length} new updates available — Tap to view`}
+              </button>
+            )}
+            {backgroundUpdating && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#EAF3FF] border border-[#CFE2FF] text-xs font-semibold text-[#1455B8] flex items-center justify-between">
+                <span>Updating feed...</span>
+                <span className="w-2 h-2 rounded-full bg-[#1877F2] animate-pulse" aria-hidden="true" />
+              </div>
+            )}
+            {showingCachedOffline && !backgroundUpdating && (
+              <div className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900">
+                Showing cached posts from device storage.
+              </div>
+            )}
+            {offlineSyncNotice && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#EAF3FF] border border-[#CFE2FF] text-xs font-semibold text-[#1455B8]">
+                {offlineSyncNotice}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Feed Stream */}
         {loading ? (
           <div className="space-y-4">
@@ -1498,7 +1953,7 @@ export function SocialFeed({
               </div>
             ))}
           </div>
-        ) : error ? (
+        ) : error && items.length === 0 ? (
           <div className="bg-white border border-red-200 rounded-2xl p-6 text-center space-y-2">
             <p className="text-sm font-semibold text-red-700">{error}</p>
             <button
@@ -1511,14 +1966,164 @@ export function SocialFeed({
           </div>
         ) : items.length === 0 ? (
           <div className="bg-white border border-[#E5EAF1] rounded-2xl p-8 text-center space-y-2">
-            <p className="text-base font-bold text-[#14213D]">No updates found</p>
-            <p className="text-xs text-[#64748B]">
-              Try switching filters or share the first update in your city.
+            <p className="text-base font-bold text-[#14213D]">
+              {filter === 'following'
+                ? 'You are not following anyone yet'
+                : filter === 'reels'
+                  ? 'No video Reels found'
+                  : 'No updates found'}
             </p>
+            <p className="text-xs text-[#64748B]">
+              {filter === 'following'
+                ? 'Follow creators and community members in All Feed to see their updates here.'
+                : 'Try switching filters or share the first update in your city.'}
+            </p>
+          </div>
+        ) : filter === 'reels' ? (
+          <div className="space-y-4">
+            <ReelsFeed
+              items={items}
+              currentUserId={user?.id ?? null}
+              followPendingByAuthor={followPendingByAuthor}
+              onFollowToggle={handleToggleFollow}
+              onReact={handleToggleLike}
+              onOpenComments={(reelItem) => {
+                setActiveReelCommentsItemId(reelItem.id);
+                if (!openCommentsFor[reelItem.id]) {
+                  void handleToggleComments(reelItem);
+                }
+              }}
+              onShare={handleShare}
+              onOpenPublicProfile={onOpenPublicProfile}
+              onTrackView={handleTrackView}
+              onExpandVideo={(media, index, title) => setLightbox({ items: media, index, title })}
+              onShowAllFeed={() => {
+                setFilter('all');
+                setPage(1);
+              }}
+            />
+            {activeReelCommentsItemId && (() => {
+              const targetItem = items.find((x) => x.id === activeReelCommentsItemId);
+              if (!targetItem) return null;
+              const reelComments = commentsByItem[targetItem.id] ?? [];
+              const topLevel = reelComments.filter((c) => !c.parentCommentId);
+              const repliesByParent = reelComments.reduce<Record<number, SocialComment[]>>((acc, c) => {
+                if (c.parentCommentId) {
+                  acc[c.parentCommentId] = acc[c.parentCommentId] ?? [];
+                  acc[c.parentCommentId].push(c);
+                }
+                return acc;
+              }, {});
+              const replyTarget = replyingToByItem[targetItem.id] ?? null;
+
+              return (
+                <section className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-[#14213D]">
+                      Comments on {targetItem.authorName}&apos;s Reel ({targetItem.commentsCount})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setActiveReelCommentsItemId(null)}
+                      className="text-xs font-semibold text-[#64748B] hover:text-[#14213D]"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {loadingComments[targetItem.id] ? (
+                    <p className="text-xs text-[#64748B]">Loading comments...</p>
+                  ) : topLevel.length === 0 ? (
+                    <p className="text-xs text-[#64748B]">No comments yet. Be the first to comment!</p>
+                  ) : (
+                    <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                      {topLevel.map((c) => (
+                        <div key={c.id} className="space-y-1.5">
+                          <div className="flex items-start gap-2">
+                            <AvatarBadge src={c.authorAvatar} name={c.authorName} size="sm" />
+                            <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
+                                  {c.authorName}
+                                  {c.authorVerified && <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2]" />}
+                                </span>
+                                <span className="text-[11px] text-[#64748B]">{formatTimeAgo(c.createdAt)}</span>
+                              </div>
+                              <p className="text-xs text-[#14213D] mt-0.5">{c.content}</p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReplyingToByItem((prev) => ({
+                                    ...prev,
+                                    [targetItem.id]: { id: c.id, authorName: c.authorName },
+                                  }))
+                                }
+                                className="mt-1 text-[11px] font-semibold text-[#1877F2] hover:underline"
+                              >
+                                Reply
+                              </button>
+                            </div>
+                          </div>
+                          {(repliesByParent[c.id] ?? []).map((reply) => (
+                            <div key={reply.id} className="ml-6 pl-3 border-l-2 border-[#E5EAF1] flex items-start gap-2">
+                              <AvatarBadge src={reply.authorAvatar} name={reply.authorName} size="sm" />
+                              <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
+                                    {reply.authorName}
+                                    {reply.authorVerified && <BadgeCheck className="w-3 h-3 text-[#1877F2]" />}
+                                  </span>
+                                  <span className="text-[11px] text-[#64748B]">{formatTimeAgo(reply.createdAt)}</span>
+                                </div>
+                                <p className="text-xs text-[#14213D] mt-0.5">{reply.content}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <form onSubmit={(e) => handleSubmitComment(e, targetItem)} className="space-y-1.5">
+                    {replyTarget && (
+                      <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#EAF3FF] text-[11px] font-semibold text-[#1455B8]">
+                        <span>Replying to {replyTarget.authorName}</span>
+                        <button
+                          type="button"
+                          onClick={() => setReplyingToByItem((prev) => ({ ...prev, [targetItem.id]: null }))}
+                          className="underline"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={commentDrafts[targetItem.id] ?? ''}
+                        onFocus={() => {
+                          if (!authLoading && !user) onOpenAuth('profile');
+                        }}
+                        onChange={(e) =>
+                          setCommentDrafts((prev) => ({ ...prev, [targetItem.id]: e.target.value }))
+                        }
+                        placeholder={replyTarget ? `Reply to ${replyTarget.authorName}...` : 'Write a comment...'}
+                        className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={postingComment[targetItem.id] || !(commentDrafts[targetItem.id] ?? '').trim()}
+                        className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        Send
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              );
+            })()}
           </div>
         ) : (
           <div className="space-y-4">
-            {items.map((item) => {
+            {items.map((item, itemIdx) => {
               const isOwnSocial = item.itemType === 'social' && user?.id === item.authorId;
               const commentsOpen = Boolean(openCommentsFor[item.id]);
               const commentsList = commentsByItem[item.id] ?? [];
@@ -1614,7 +2219,34 @@ export function SocialFeed({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.authorId > 0 &&
+                        item.itemType !== 'single' &&
+                        user?.id !== item.authorId && (
+                          <button
+                            type="button"
+                            disabled={Boolean(followPendingByAuthor[item.authorId])}
+                            onClick={() => handleToggleFollow(item.authorId)}
+                            className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                              item.authorFollowedByMe
+                                ? 'bg-[#EAF3FF] text-[#1455B8] border border-[#CFE2FF] hover:bg-[#D8E8FF]'
+                                : 'bg-white border border-[#E5EAF1] text-[#14213D] hover:bg-[#EAF3FF] hover:text-[#1455B8]'
+                            }`}
+                          >
+                            {item.authorFollowedByMe ? (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span className="hidden sm:inline">Following</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span className="hidden sm:inline">Follow</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
                       {item.authorId > 0 &&
                         item.itemType !== 'single' &&
                         user?.id !== item.authorId &&
@@ -1623,7 +2255,7 @@ export function SocialFeed({
                             type="button"
                             onClick={() => onOpenChat(item.authorId)}
                             title={`Message ${item.authorName}`}
-                            className="min-h-[32px] px-2.5 rounded-lg bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1"
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                           >
                             <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
                             <span className="hidden sm:inline">Message</span>
@@ -1917,6 +2549,7 @@ export function SocialFeed({
                                   alt={item.title || item.authorName}
                                   variant={item.itemType}
                                   photoCount={mediaList.length}
+                                  priority={itemIdx < 2}
                                 />
                               </button>
                               <button
@@ -1945,13 +2578,14 @@ export function SocialFeed({
                                   title: item.authorName,
                                 })
                               }
-                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] relative group"
+                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] relative group min-h-[180px]"
                             >
                               <img
-                                src={resolveAssetUrl(mediaList[0].url)}
+                                src={resolveThumbUrl(mediaList[0].url, 480) ?? resolveAssetUrl(mediaList[0].url)}
                                 alt={item.authorName}
                                 className="w-full max-h-[380px] object-contain mx-auto"
-                                loading="lazy"
+                                loading={itemIdx < 2 ? 'eager' : 'lazy'}
+                                decoding="async"
                               />
                               <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-slate-900/70 text-white text-[11px] font-semibold inline-flex items-center gap-1">
                                 <Maximize2 className="w-3 h-3" />
@@ -1990,13 +2624,14 @@ export function SocialFeed({
                                         title: item.title || item.authorName,
                                       })
                                     }
-                                    className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] w-full flex items-center justify-center group"
+                                    className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] w-full min-h-[160px] flex items-center justify-center group"
                                   >
                                     <img
-                                      src={resolveAssetUrl(m.url)}
+                                      src={resolveThumbUrl(m.url, 480) ?? resolveAssetUrl(m.url)}
                                       alt={item.title || `Attachment ${idx + 1}`}
                                       className="w-full max-h-[420px] object-contain mx-auto"
-                                      loading="lazy"
+                                      loading={itemIdx < 2 && idx === 0 ? 'eager' : 'lazy'}
+                                      decoding="async"
                                     />
                                     <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/65 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100 inline-flex items-center gap-1">
                                       <Maximize2 className="w-3 h-3" />
@@ -2012,25 +2647,103 @@ export function SocialFeed({
                     </>
                   )}
 
+                  {/* Wall Views & Reaction Breakdown Line */}
+                  <div className="px-4 py-2 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] bg-white">
+                    <span className="inline-flex items-center gap-1.5 tabular-nums font-medium">
+                      <Eye className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                      <span>{item.viewsCount ?? 0} Views</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.likesCount} Likes</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.commentsCount} Comments</span>
+                    </span>
+                    {item.reactionSummary && item.likesCount > 0 && (
+                      <span className="inline-flex items-center gap-1.5 tabular-nums">
+                        {REACTION_OPTIONS.filter((opt) => (item.reactionSummary?.[opt.type] ?? 0) > 0).map(
+                          (opt) => (
+                            <span key={opt.type} className="inline-flex items-center gap-0.5">
+                              <span>{opt.emoji}</span>
+                              <span>{item.reactionSummary?.[opt.type]}</span>
+                            </span>
+                          )
+                        )}
+                      </span>
+                    )}
+                  </div>
+
                   {/* Engagement & Action Bar */}
-                  <div className="px-4 py-2.5 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 bg-[#F7F9FC]/60">
+                  <div className="px-4 py-2 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 bg-[#F7F9FC]/60 relative">
                     <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLike(item)}
-                        className={`min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold transition-colors ${
-                          item.likedByMe
-                            ? 'bg-[#EAF3FF] text-[#1877F2]'
-                            : 'text-[#64748B] hover:text-[#14213D] hover:bg-white'
-                        }`}
+                      <div
+                        className="relative"
+                        onMouseLeave={() =>
+                          setReactionPickerFor((curr) => (curr === item.id ? null : curr))
+                        }
                       >
-                        <Heart
-                          className={`w-4 h-4 ${item.likedByMe ? 'fill-[#1877F2] text-[#1877F2]' : ''}`}
-                          aria-hidden="true"
-                        />
-                        <span className="tabular-nums">{item.likesCount}</span>
-                        <span className="hidden sm:inline">{t('action.like', 'Like')}</span>
-                      </button>
+                        {reactionPickerFor === item.id && (
+                          <div
+                            className="absolute bottom-full left-0 mb-1.5 z-20 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-white border border-[#E5EAF1] shadow-lg"
+                            role="group"
+                            aria-label="Choose a reaction"
+                          >
+                            {REACTION_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.type}
+                                type="button"
+                                onClick={() => handleToggleLike(item, opt.type)}
+                                title={opt.label}
+                                aria-label={opt.label}
+                                className={`min-h-[34px] min-w-[34px] rounded-full flex items-center justify-center text-base transition-transform hover:scale-125 ${
+                                  item.myReaction === opt.type ? 'bg-[#EAF3FF]' : 'hover:bg-[#F7F9FC]'
+                                }`}
+                              >
+                                {opt.emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="inline-flex items-center">
+                          <button
+                            type="button"
+                            onMouseEnter={() => setReactionPickerFor(item.id)}
+                            onClick={() => handleToggleLike(item)}
+                            className={`min-h-[40px] px-2.5 rounded-l-lg inline-flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+                              item.likedByMe
+                                ? 'bg-[#EAF3FF] text-[#1877F2]'
+                                : 'text-[#64748B] hover:text-[#14213D] hover:bg-white'
+                            }`}
+                          >
+                            {item.likedByMe && item.myReaction ? (
+                              <span className="text-sm leading-none" aria-hidden="true">
+                                {REACTION_OPTIONS.find((r) => r.type === item.myReaction)?.emoji || '👍'}
+                              </span>
+                            ) : (
+                              <ThumbsUp className="w-4 h-4" aria-hidden="true" />
+                            )}
+                            <span className="tabular-nums">{item.likesCount}</span>
+                            <span className="hidden sm:inline">
+                              {item.likedByMe && item.myReaction
+                                ? REACTION_OPTIONS.find((r) => r.type === item.myReaction)?.label || 'Like'
+                                : t('action.like', 'Like')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReactionPickerFor((curr) => (curr === item.id ? null : item.id))
+                            }
+                            aria-label="Open reactions picker"
+                            title="More reactions"
+                            className={`min-h-[40px] px-1.5 rounded-r-lg border-l border-[#E5EAF1] text-[10px] font-bold transition-colors ${
+                              item.likedByMe
+                                ? 'bg-[#EAF3FF] text-[#1877F2]'
+                                : 'text-[#64748B] hover:text-[#14213D] hover:bg-white'
+                            }`}
+                          >
+                            ▾
+                          </button>
+                        </div>
+                      </div>
 
                       <button
                         type="button"
@@ -2061,14 +2774,6 @@ export function SocialFeed({
                           {copiedId === item.id ? t('action.shared', 'Shared') : t('action.share', 'Share')}
                         </span>
                       </button>
-
-                      <span
-                        className="min-h-[40px] px-2 inline-flex items-center gap-1 text-xs font-medium text-[#64748B] tabular-nums"
-                        title="Genuine unique views"
-                      >
-                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{item.viewsCount ?? 0}</span>
-                      </span>
 
                       {item.itemType !== 'single' && onToggleSave && item.targetId > 0 && (
                         <button
@@ -2180,97 +2885,161 @@ export function SocialFeed({
                       </form>
                     )}
 
-                  {/* Expandable Comments Section */}
-                  {commentsOpen && (
-                    <div className="px-4 py-3 border-t border-[#E5EAF1] bg-white space-y-3">
-                      {loadingComments[item.id] ? (
-                        <p className="text-xs text-[#64748B]">Loading comments...</p>
-                      ) : commentsList.length === 0 ? (
-                        <p className="text-xs text-[#64748B]">
-                          No comments yet. Start the conversation!
-                        </p>
-                      ) : (
-                        <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                          {commentsList.map((c) => (
-                            <div key={c.id} className="flex items-start gap-2.5">
-                              <AvatarBadge src={c.authorAvatar} name={c.authorName} size="sm" />
-                              <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
-                                    {c.authorName}
-                                    {c.authorVerified && (
-                                      <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2]" />
-                                    )}
-                                  </span>
-                                  <span className="text-[11px] text-[#64748B]">
-                                    {formatTimeAgo(c.createdAt)}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed">
-                                  {c.content}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                  {/* Expandable Comments Section with Threaded Replies */}
+                  {commentsOpen && (() => {
+                    const topLevelComments = commentsList.filter((c) => !c.parentCommentId);
+                    const repliesMap = commentsList.reduce<Record<number, SocialComment[]>>((acc, c) => {
+                      if (c.parentCommentId) {
+                        acc[c.parentCommentId] = acc[c.parentCommentId] ?? [];
+                        acc[c.parentCommentId].push(c);
+                      }
+                      return acc;
+                    }, {});
+                    const replyTarget = replyingToByItem[item.id] ?? null;
 
-                      <form
-                        onSubmit={(e) => handleSubmitComment(e, item)}
-                        className="flex items-center gap-2"
-                      >
-                        <input
-                          type="text"
-                          value={commentDrafts[item.id] ?? ''}
-                          onFocus={() => {
-                            if (!authLoading && !user) onOpenAuth('profile');
-                          }}
-                          onChange={(e) =>
-                            setCommentDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
-                          }
-                          placeholder={
-                            user
-                              ? 'Write a comment...'
-                              : authLoading
-                                ? 'Loading...'
-                                : 'Sign in to comment...'
-                          }
-                          className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1877F2]"
-                        />
-                        <button
-                          type="submit"
-                          disabled={postingComment[item.id] || !(commentDrafts[item.id] ?? '').trim()}
-                          className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-50"
+                    return (
+                      <div className="px-4 py-3 border-t border-[#E5EAF1] bg-white space-y-3">
+                        {loadingComments[item.id] ? (
+                          <p className="text-xs text-[#64748B]">Loading comments...</p>
+                        ) : topLevelComments.length === 0 ? (
+                          <p className="text-xs text-[#64748B]">
+                            No comments yet. Start the conversation!
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                            {topLevelComments.map((c) => (
+                              <div key={c.id} className="space-y-1.5">
+                                <div className="flex items-start gap-2.5">
+                                  <AvatarBadge src={c.authorAvatar} name={c.authorName} size="sm" />
+                                  <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
+                                        {c.authorName}
+                                        {c.authorVerified && (
+                                          <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2]" />
+                                        )}
+                                      </span>
+                                      <span className="text-[11px] text-[#64748B]">
+                                        {formatTimeAgo(c.createdAt)}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed">
+                                      {c.content}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReplyingToByItem((prev) => ({
+                                          ...prev,
+                                          [item.id]: { id: c.id, authorName: c.authorName },
+                                        }))
+                                      }
+                                      className="mt-1 text-[11px] font-semibold text-[#1877F2] hover:underline"
+                                    >
+                                      Reply
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {(repliesMap[c.id] ?? []).map((reply) => (
+                                  <div
+                                    key={reply.id}
+                                    className="ml-6 pl-3 border-l-2 border-[#E5EAF1] flex items-start gap-2"
+                                  >
+                                    <AvatarBadge
+                                      src={reply.authorAvatar}
+                                      name={reply.authorName}
+                                      size="sm"
+                                    />
+                                    <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-1.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
+                                          {reply.authorName}
+                                          {reply.authorVerified && (
+                                            <BadgeCheck className="w-3 h-3 text-[#1877F2]" />
+                                          )}
+                                        </span>
+                                        <span className="text-[11px] text-[#64748B]">
+                                          {formatTimeAgo(reply.createdAt)}
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed">
+                                        {reply.content}
+                                      </p>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <form
+                          onSubmit={(e) => handleSubmitComment(e, item)}
+                          className="space-y-1.5"
                         >
-                          Send
-                        </button>
-                      </form>
-                    </div>
-                  )}
+                          {replyTarget && (
+                            <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#EAF3FF] text-[11px] font-semibold text-[#1455B8]">
+                              <span>Replying to {replyTarget.authorName}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReplyingToByItem((prev) => ({ ...prev, [item.id]: null }))
+                                }
+                                className="underline"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={commentDrafts[item.id] ?? ''}
+                              onFocus={() => {
+                                if (!authLoading && !user) onOpenAuth('profile');
+                              }}
+                              onChange={(e) =>
+                                setCommentDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                              }
+                              placeholder={
+                                replyTarget
+                                  ? `Reply to ${replyTarget.authorName}...`
+                                  : user
+                                    ? 'Write a comment...'
+                                    : authLoading
+                                      ? 'Loading...'
+                                      : 'Sign in to comment...'
+                              }
+                              className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1877F2]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={postingComment[item.id] || !(commentDrafts[item.id] ?? '').trim()}
+                              className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-50"
+                            >
+                              Send
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    );
+                  })()}
                 </article>
               );
             })}
 
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between pt-2">
+            {/* Infinite Scroll Sentinel & Load More Button */}
+            <div ref={loadMoreSentinelRef} className="h-2 w-full" aria-hidden="true" />
+            {page < totalPages && (
+              <div className="flex items-center justify-center pt-1">
                 <button
                   type="button"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="min-h-[42px] px-4 rounded-xl border border-[#E5EAF1] bg-white text-xs font-semibold text-[#14213D] hover:bg-[#F7F9FC] disabled:opacity-40"
-                >
-                  Previous
-                </button>
-                <span className="text-xs font-medium text-[#64748B] tabular-nums">
-                  Page {page} of {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={page >= totalPages}
+                  disabled={loadingMore}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="min-h-[42px] px-4 rounded-xl border border-[#E5EAF1] bg-white text-xs font-semibold text-[#14213D] hover:bg-[#F7F9FC] disabled:opacity-40"
+                  className="min-h-[44px] px-5 rounded-xl border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-xs font-bold text-[#1455B8] disabled:opacity-50 transition-colors"
                 >
-                  Next
+                  {loadingMore ? 'Loading more updates...' : 'Load More Updates'}
                 </button>
               </div>
             )}

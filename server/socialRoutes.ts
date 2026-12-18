@@ -6,10 +6,13 @@ import {
   contentViews,
   datingBlocks,
   datingProfiles,
+  datingSelections,
+  datingSubscriptions,
   houses,
   jobs,
   marketItems,
   mediaAssets,
+  paymentTransactions,
   platformSettings,
   savedListings,
   socialComments,
@@ -18,10 +21,18 @@ import {
   socialShares,
   sponsoredCampaigns,
   sponsoredEvents,
+  sponsorshipPayments,
+  userFollows,
   users,
+  walletTopups,
+  walletTransactions,
   type PostMediaAttachment,
 } from '../src/db/schema.ts';
 import { sanitizeImageValue } from './phone.ts';
+import {
+  checkTargetSingleVisibleToViewer,
+  checkViewerSinglesAccess,
+} from './datingAccess.ts';
 import {
   checkActionQuota,
   getLimitsForUser,
@@ -35,6 +46,16 @@ import {
   type AdminPermission,
 } from './repository.ts';
 import { createRateLimiter, getClientIp } from './security.ts';
+import { externalizeImageUrl, externalizeImagesArray } from './imageOptimizer.ts';
+import { emitRealtimeEvent } from './realtimeBus.ts';
+
+function externalizeMediaList(media: PostMediaAttachment[]): PostMediaAttachment[] {
+  return media.map((m) =>
+    m.type === 'video'
+      ? { ...m, thumbnailUrl: externalizeImageUrl(m.thumbnailUrl) }
+      : { ...m, url: externalizeImageUrl(m.url) || m.url }
+  );
+}
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = { id: number; username: string; fullName: string; role: string; permissions: string[] };
@@ -48,7 +69,25 @@ interface AuthedAdminRequest extends express.Request {
 }
 
 export type SocialTargetType = 'social' | 'house' | 'single' | 'job' | 'market';
+export type ViewTargetType = SocialTargetType | 'profile';
+export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'support';
+export type ReactionSummary = Record<ReactionType, number>;
+
 const VALID_TARGET_TYPES = new Set<SocialTargetType>(['social', 'house', 'single', 'job', 'market']);
+const VALID_VIEW_TYPES = new Set<ViewTargetType>(['social', 'house', 'single', 'job', 'market', 'profile']);
+const VALID_REACTIONS = new Set<ReactionType>(['like', 'love', 'haha', 'wow', 'support']);
+
+function emptyReactionSummary(): ReactionSummary {
+  return { like: 0, love: 0, haha: 0, wow: 0, support: 0 };
+}
+
+function isLikelyBotRequest(req: express.Request): boolean {
+  const ua = String(req.headers['user-agent'] || '').toLowerCase();
+  if (!ua) return false;
+  return /googlebot|bingbot|yandex|baiduspider|duckduckbot|slurp|crawler|spider|mediapartners|bingpreview|ahrefsbot|semrushbot|mj12bot|dotbot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|headlesschrome|lighthouse/.test(
+    ua
+  );
+}
 
 function cleanText(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
@@ -80,6 +119,8 @@ export interface UnifiedSocialItem {
   authorName: string;
   authorAvatar: string | null;
   authorVerified: boolean;
+  authorFollowedByMe?: boolean;
+  authorFollowersCount?: number;
   country?: string;
   province?: string;
   location: string;
@@ -100,6 +141,8 @@ export interface UnifiedSocialItem {
   viewsCount: number;
   popularityScore?: number;
   likedByMe: boolean;
+  myReaction?: ReactionType | null;
+  reactionSummary?: ReactionSummary;
   savedByMe?: boolean;
   meta: {
     price?: number;
@@ -121,42 +164,58 @@ export interface UnifiedSocialItem {
 }
 
 async function resolveTargetOwnerAndLabel(
-  targetType: SocialTargetType,
+  targetType: ViewTargetType,
   targetId: number
-): Promise<{ ownerId: number | null; label: string } | null> {
+): Promise<{ ownerId: number | null; label: string; currentViews?: number } | null> {
   if (targetType === 'social') {
     const [row] = await db
-      .select({ ownerId: socialPosts.userId, content: socialPosts.content })
+      .select({ ownerId: socialPosts.userId, content: socialPosts.content, viewsCount: socialPosts.viewsCount })
       .from(socialPosts)
       .where(eq(socialPosts.id, targetId))
       .limit(1);
     if (!row) return null;
     const snippet = row.content ? `"${row.content.slice(0, 40)}${row.content.length > 40 ? '...' : ''}"` : 'Social post';
-    return { ownerId: row.ownerId, label: snippet };
+    return { ownerId: row.ownerId, label: snippet, currentViews: row.viewsCount };
   }
   if (targetType === 'house') {
-    const [row] = await db.select({ ownerId: houses.userId, title: houses.title }).from(houses).where(eq(houses.id, targetId)).limit(1);
-    return row ? { ownerId: row.ownerId, label: `property "${row.title}"` } : null;
+    const [row] = await db
+      .select({ ownerId: houses.userId, title: houses.title, viewsCount: houses.viewsCount })
+      .from(houses)
+      .where(eq(houses.id, targetId))
+      .limit(1);
+    return row ? { ownerId: row.ownerId, label: `property "${row.title}"`, currentViews: row.viewsCount } : null;
   }
   if (targetType === 'job') {
-    const [row] = await db.select({ ownerId: jobs.userId, title: jobs.title }).from(jobs).where(eq(jobs.id, targetId)).limit(1);
-    return row ? { ownerId: row.ownerId, label: `job "${row.title}"` } : null;
+    const [row] = await db
+      .select({ ownerId: jobs.userId, title: jobs.title, viewsCount: jobs.viewsCount })
+      .from(jobs)
+      .where(eq(jobs.id, targetId))
+      .limit(1);
+    return row ? { ownerId: row.ownerId, label: `job "${row.title}"`, currentViews: row.viewsCount } : null;
   }
   if (targetType === 'market') {
     const [row] = await db
-      .select({ ownerId: marketItems.userId, title: marketItems.title })
+      .select({ ownerId: marketItems.userId, title: marketItems.title, viewsCount: marketItems.viewsCount })
       .from(marketItems)
       .where(eq(marketItems.id, targetId))
       .limit(1);
-    return row ? { ownerId: row.ownerId, label: `listing "${row.title}"` } : null;
+    return row ? { ownerId: row.ownerId, label: `listing "${row.title}"`, currentViews: row.viewsCount } : null;
   }
   if (targetType === 'single') {
     const [row] = await db
-      .select({ ownerId: datingProfiles.userId })
+      .select({ ownerId: datingProfiles.userId, viewsCount: datingProfiles.viewsCount })
       .from(datingProfiles)
       .where(eq(datingProfiles.id, targetId))
       .limit(1);
-    return row ? { ownerId: row.ownerId, label: 'Singles profile' } : null;
+    return row ? { ownerId: row.ownerId, label: 'Singles profile', currentViews: row.viewsCount } : null;
+  }
+  if (targetType === 'profile') {
+    const [row] = await db
+      .select({ ownerId: users.id, fullName: users.fullName, viewsCount: users.profileViewsCount })
+      .from(users)
+      .where(eq(users.id, targetId))
+      .limit(1);
+    return row ? { ownerId: row.ownerId, label: `${row.fullName}'s profile`, currentViews: row.viewsCount } : null;
   }
   return null;
 }
@@ -206,14 +265,33 @@ export function registerSocialRoutes(
 
       const datingEnabled = (await getSetting('dating_enabled', 'true')) === 'true';
 
-      // Check viewer dating profile & blocks for opposite-gender Singles visibility
-      let viewerGender: string | null = null;
+      // Check verified adult (18+) Singles access & opposite-gender rule + blocks
+      const singlesAccess = viewer ? await checkViewerSinglesAccess(viewer.id) : null;
+      const verifiedSinglesAccess = singlesAccess && singlesAccess.ok ? singlesAccess : null;
+      const requestedGenderOverride = [
+        req.query.gender,
+        req.query.targetGender,
+        req.query.oppositeGender,
+      ]
+        .map((v) => cleanText(v, 25).toLowerCase())
+        .find(Boolean);
+
+      if (filter === 'singles' && requestedGenderOverride) {
+        if (!verifiedSinglesAccess || requestedGenderOverride !== verifiedSinglesAccess.oppositeGender) {
+          res.status(403).json({
+            error: 'Opposite-gender visibility is strictly enforced in Singles and cannot be bypassed via URL parameters.',
+            items: [],
+          });
+          return;
+        }
+      }
+
       const blockedProfileIds = new Set<number>();
       const blockedByUserIds = new Set<number>();
+      const followedUserIds = new Set<number>();
 
       if (viewer) {
-        const [vpRows, blocksAsBlocker, blocksAsTarget] = await Promise.all([
-          db.select().from(datingProfiles).where(eq(datingProfiles.userId, viewer.id)).limit(1),
+        const [blocksAsBlocker, blocksAsTarget, myFollows] = await Promise.all([
           db
             .select({ profileId: datingBlocks.blockedProfileId })
             .from(datingBlocks)
@@ -222,21 +300,43 @@ export function registerSocialRoutes(
             .select({ blockerUserId: datingBlocks.blockerUserId })
             .from(datingBlocks)
             .where(eq(datingBlocks.blockedUserId, viewer.id)),
+          db
+            .select({ followingUserId: userFollows.followingUserId })
+            .from(userFollows)
+            .where(eq(userFollows.followerUserId, viewer.id)),
         ]);
-        if (vpRows[0]?.gender === 'male' || vpRows[0]?.gender === 'female') {
-          viewerGender = vpRows[0].gender;
-        }
         blocksAsBlocker.forEach((b) => blockedProfileIds.add(b.profileId));
         blocksAsTarget.forEach((b) => blockedByUserIds.add(b.blockerUserId));
+        myFollows.forEach((f) => followedUserIds.add(f.followingUserId));
       }
 
-      const includeGeneral = filter === 'all' || filter === 'general';
-      const includeHouses = filter === 'all' || filter === 'houses';
-      const includeJobs = filter === 'all' || filter === 'jobs';
-      const includeMarket = filter === 'all' || filter === 'market';
-      const includeSingles = (filter === 'all' || filter === 'singles') && datingEnabled;
+      const followingMode = filter === 'following';
+      const reelsMode = filter === 'reels';
+      const followedIdsArray = Array.from(followedUserIds);
+
+      if (followingMode && (!viewer || followedIdsArray.length === 0)) {
+        res.json({
+          items: [],
+          total: 0,
+          page,
+          totalPages: 1,
+          sortMode,
+          counts: { general: 0, reels: 0, houses: 0, jobs: 0, market: 0, singles: 0 },
+        });
+        return;
+      }
+
+      const includeGeneral = filter === 'all' || filter === 'general' || reelsMode || followingMode;
+      const includeHouses = filter === 'all' || filter === 'houses' || followingMode;
+      const includeJobs = filter === 'all' || filter === 'jobs' || followingMode;
+      const includeMarket = filter === 'all' || filter === 'market' || followingMode;
+      // STRICT OPPOSITE-GENDER VISIBILITY: Never include Singles profiles unless viewer has verified 18+ opposite-gender access!
+      const includeSingles =
+        (filter === 'all' || filter === 'singles') && datingEnabled && verifiedSinglesAccess !== null;
 
       const qPattern = q ? `%${q}%` : '';
+
+      const bucketCap = Math.min(120, Math.max(24, page * limit + 10));
 
       const [generalRows, houseRows, jobRows, marketRows, singleRows, campaignRows, recentSponsoredImpressions] =
         await Promise.all([
@@ -254,6 +354,10 @@ export function registerSocialRoutes(
                   and(
                     eq(socialPosts.isApproved, true),
                     eq(users.accountStatus, 'active'),
+                    ...(followingMode ? [inArray(socialPosts.userId, followedIdsArray)] : []),
+                    ...(reelsMode
+                      ? [sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${socialPosts.mediaJson}) AS m WHERE m->>'type' = 'video')`]
+                      : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(socialPosts.country, countryFilter)]
                       : []),
@@ -276,7 +380,7 @@ export function registerSocialRoutes(
                   )
                 )
                 .orderBy(desc(socialPosts.createdAt))
-                .limit(60)
+                .limit(bucketCap)
             : Promise.resolve([]),
 
           includeHouses
@@ -295,6 +399,7 @@ export function registerSocialRoutes(
                     or(eq(houses.lifecycleStatus, 'active'), eq(houses.lifecycleStatus, 'rented')),
                     or(sql`${houses.expiresAt} IS NULL`, gte(houses.expiresAt, now)),
                     or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(followingMode ? [inArray(houses.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(houses.country, countryFilter)]
                       : []),
@@ -335,6 +440,7 @@ export function registerSocialRoutes(
                     or(eq(jobs.lifecycleStatus, 'active'), eq(jobs.lifecycleStatus, 'filled')),
                     or(sql`${jobs.expiresAt} IS NULL`, gte(jobs.expiresAt, now)),
                     or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(followingMode ? [inArray(jobs.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(jobs.country, countryFilter)]
                       : []),
@@ -375,6 +481,7 @@ export function registerSocialRoutes(
                     or(eq(marketItems.lifecycleStatus, 'active'), eq(marketItems.lifecycleStatus, 'sold')),
                     or(sql`${marketItems.expiresAt} IS NULL`, gte(marketItems.expiresAt, now)),
                     or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    ...(followingMode ? [inArray(marketItems.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(marketItems.country, countryFilter)]
                       : []),
@@ -399,7 +506,7 @@ export function registerSocialRoutes(
                 .limit(45)
             : Promise.resolve([]),
 
-          includeSingles
+          includeSingles && verifiedSinglesAccess
             ? db
                 .select({
                   profile: datingProfiles,
@@ -413,10 +520,9 @@ export function registerSocialRoutes(
                     eq(datingProfiles.isVisible, true),
                     eq(datingProfiles.isSuspended, false),
                     eq(users.accountStatus, 'active'),
-                    ...(viewer ? [ne(datingProfiles.userId, viewer.id)] : []),
-                    ...(viewerGender
-                      ? [eq(datingProfiles.gender, viewerGender === 'male' ? 'female' : 'male')]
-                      : []),
+                    gte(datingProfiles.age, 18),
+                    ne(datingProfiles.userId, verifiedSinglesAccess.userId),
+                    eq(datingProfiles.gender, verifiedSinglesAccess.oppositeGender),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(datingProfiles.country, countryFilter)]
                       : []),
@@ -492,13 +598,14 @@ export function registerSocialRoutes(
           : p.imageUrl
             ? [{ type: 'image' as const, url: p.imageUrl }]
             : [];
+        const extMedia = externalizeMediaList(rawMedia);
         combined.push({
           id: `social:${p.id}`,
           itemType: 'social',
           targetId: p.id,
           authorId: p.userId,
           authorName: p.authorName,
-          authorAvatar: r.userAvatar ?? p.authorAvatar ?? null,
+          authorAvatar: externalizeImageUrl(r.userAvatar ?? p.authorAvatar ?? null),
           authorVerified: r.userVerified === 'verified',
           country: p.country,
           province: p.province,
@@ -506,8 +613,8 @@ export function registerSocialRoutes(
           categoryLabel: p.category || 'Community',
           title: '',
           content: p.content,
-          images: rawMedia.filter((m) => m.type === 'image').map((m) => m.url),
-          media: rawMedia,
+          images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
+          media: extMedia,
           createdAt: p.createdAt.toISOString(),
           editedAt: p.editedAt ? p.editedAt.toISOString() : null,
           isSponsored: Boolean(p.isSponsored && (!p.sponsoredUntil || p.sponsoredUntil >= now)),
@@ -524,14 +631,14 @@ export function registerSocialRoutes(
 
       for (const r of houseRows) {
         const h = r.house;
-        const photos = Array.isArray(h.photos) ? h.photos : [];
+        const photos = externalizeImagesArray(Array.isArray(h.photos) ? h.photos : []);
         combined.push({
           id: `house:${h.id}`,
           itemType: 'house',
           targetId: h.id,
           authorId: h.userId ?? 0,
           authorName: h.authorName || r.userName || 'Property Owner',
-          authorAvatar: r.userAvatar ?? null,
+          authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
           authorVerified: r.userVerified === 'verified',
           country: h.country,
           province: h.province,
@@ -558,7 +665,7 @@ export function registerSocialRoutes(
             city: h.city,
             lifecycleStatus: h.lifecycleStatus,
           },
-          rawItem: { ...h, isVerified: r.userVerified === 'verified' },
+          rawItem: { ...h, photos, isVerified: r.userVerified === 'verified' },
         });
       }
 
@@ -570,7 +677,7 @@ export function registerSocialRoutes(
           targetId: j.id,
           authorId: j.userId ?? 0,
           authorName: j.employer || j.authorName,
-          authorAvatar: r.userAvatar ?? null,
+          authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
           authorVerified: r.userVerified === 'verified',
           country: j.country,
           province: j.province,
@@ -600,14 +707,14 @@ export function registerSocialRoutes(
 
       for (const r of marketRows) {
         const m = r.item;
-        const photos = Array.isArray(m.photos) ? m.photos : [];
+        const photos = externalizeImagesArray(Array.isArray(m.photos) ? m.photos : []);
         combined.push({
           id: `market:${m.id}`,
           itemType: 'market',
           targetId: m.id,
           authorId: m.userId ?? 0,
           authorName: m.authorName,
-          authorAvatar: r.userAvatar ?? null,
+          authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
           authorVerified: r.userVerified === 'verified',
           country: m.country,
           province: m.province,
@@ -630,13 +737,23 @@ export function registerSocialRoutes(
             currency: m.currency,
             lifecycleStatus: m.lifecycleStatus,
           },
-          rawItem: { ...m, isVerified: r.userVerified === 'verified' },
+          rawItem: { ...m, photos, isVerified: r.userVerified === 'verified' },
         });
       }
 
       for (const r of singleRows) {
         const p = r.profile;
+        if (!verifiedSinglesAccess) continue;
+        if (
+          p.gender !== verifiedSinglesAccess.oppositeGender ||
+          p.gender === verifiedSinglesAccess.viewerGender ||
+          p.age < 18 ||
+          p.userId === verifiedSinglesAccess.userId
+        ) {
+          continue;
+        }
         if (blockedProfileIds.has(p.id) || blockedByUserIds.has(p.userId)) continue;
+        const extPhoto = externalizeImageUrl(p.photo);
         // STRICT PRIVACY: Never include WhatsApp or HIV status in Social feed!
         combined.push({
           id: `single:${p.id}`,
@@ -644,7 +761,7 @@ export function registerSocialRoutes(
           targetId: p.id,
           authorId: p.userId,
           authorName: `${p.displayName}, ${p.age}`,
-          authorAvatar: p.photo,
+          authorAvatar: extPhoto,
           authorVerified: r.userVerified === 'verified',
           country: p.country,
           province: p.province,
@@ -652,8 +769,8 @@ export function registerSocialRoutes(
           categoryLabel: 'Singles',
           title: `${p.displayName} · ${p.age} yrs`,
           content: p.description,
-          images: p.photo ? [p.photo] : [],
-          media: p.photo ? [{ type: 'image' as const, url: p.photo }] : [],
+          images: extPhoto ? [extPhoto] : [],
+          media: extPhoto ? [{ type: 'image' as const, url: extPhoto }] : [],
           createdAt: p.createdAt.toISOString(),
           isSponsored: false,
           likesCount: 0,
@@ -672,17 +789,21 @@ export function registerSocialRoutes(
         });
       }
 
-      // Hydrate exact Likes, Comments, Shares & Bookmarks across candidate items before ranking
+      // Hydrate exact Likes/Reactions, Comments, Shares, Follows & Bookmarks scoped to candidate items
       if (combined.length > 0) {
-        const [likeAgg, commentAgg, shareAgg, myLikes, mySaves] = await Promise.all([
+        const candidateIds = Array.from(new Set(combined.map((item) => item.targetId)));
+        const authorIds = Array.from(new Set(combined.map((item) => item.authorId).filter((id) => id > 0)));
+        const [likeAgg, commentAgg, shareAgg, followerAgg, myLikes, mySaves] = await Promise.all([
           db
             .select({
               targetType: socialLikes.targetType,
               targetId: socialLikes.targetId,
+              reactionType: socialLikes.reactionType,
               c: count(),
             })
             .from(socialLikes)
-            .groupBy(socialLikes.targetType, socialLikes.targetId),
+            .where(inArray(socialLikes.targetId, candidateIds))
+            .groupBy(socialLikes.targetType, socialLikes.targetId, socialLikes.reactionType),
           db
             .select({
               targetType: socialComments.targetType,
@@ -690,6 +811,7 @@ export function registerSocialRoutes(
               c: count(),
             })
             .from(socialComments)
+            .where(inArray(socialComments.targetId, candidateIds))
             .groupBy(socialComments.targetType, socialComments.targetId),
           db
             .select({
@@ -698,15 +820,27 @@ export function registerSocialRoutes(
               c: count(),
             })
             .from(socialShares)
+            .where(inArray(socialShares.targetId, candidateIds))
             .groupBy(socialShares.targetType, socialShares.targetId),
+          authorIds.length > 0
+            ? db
+                .select({
+                  followingUserId: userFollows.followingUserId,
+                  c: count(),
+                })
+                .from(userFollows)
+                .where(inArray(userFollows.followingUserId, authorIds))
+                .groupBy(userFollows.followingUserId)
+            : Promise.resolve([]),
           viewer
             ? db
                 .select({
                   targetType: socialLikes.targetType,
                   targetId: socialLikes.targetId,
+                  reactionType: socialLikes.reactionType,
                 })
                 .from(socialLikes)
-                .where(eq(socialLikes.userId, viewer.id))
+                .where(and(eq(socialLikes.userId, viewer.id), inArray(socialLikes.targetId, candidateIds)))
             : Promise.resolve([]),
           viewer
             ? db
@@ -715,25 +849,48 @@ export function registerSocialRoutes(
                   targetId: savedListings.targetId,
                 })
                 .from(savedListings)
-                .where(eq(savedListings.userId, viewer.id))
+                .where(and(eq(savedListings.userId, viewer.id), inArray(savedListings.targetId, candidateIds)))
             : Promise.resolve([]),
         ]);
 
-        const likeMap = new Map(likeAgg.map((x) => [`${x.targetType}:${x.targetId}`, Number(x.c)]));
+        const likeTotalMap = new Map<string, number>();
+        const reactionSummaryMap = new Map<string, ReactionSummary>();
+        for (const row of likeAgg) {
+          const k = `${row.targetType}:${row.targetId}`;
+          const cnt = Number(row.c);
+          likeTotalMap.set(k, (likeTotalMap.get(k) ?? 0) + cnt);
+          const summary = reactionSummaryMap.get(k) ?? emptyReactionSummary();
+          const rType = VALID_REACTIONS.has(row.reactionType as ReactionType)
+            ? (row.reactionType as ReactionType)
+            : 'like';
+          summary[rType] += cnt;
+          reactionSummaryMap.set(k, summary);
+        }
+
         const commentMap = new Map(commentAgg.map((x) => [`${x.targetType}:${x.targetId}`, Number(x.c)]));
         const shareMap = new Map(shareAgg.map((x) => [`${x.targetType}:${x.targetId}`, Number(x.c)]));
-        const myLikeSet = new Set(myLikes.map((x) => `${x.targetType}:${x.targetId}`));
+        const followerCountMap = new Map(followerAgg.map((x) => [x.followingUserId, Number(x.c)]));
+        const myReactionMap = new Map<string, ReactionType>(
+          myLikes.map((x) => [
+            `${x.targetType}:${x.targetId}`,
+            VALID_REACTIONS.has(x.reactionType as ReactionType) ? (x.reactionType as ReactionType) : 'like',
+          ])
+        );
         const mySaveSet = new Set(mySaves.map((x) => `${x.targetType}:${x.targetId}`));
 
         const { likesWeight, viewsWeight, commentsWeight, sharesWeight, recencyDecayHours } = config.ranking;
         const viewerCountry = (countryFilter && countryFilter !== 'All' ? countryFilter : viewer?.country || '').toLowerCase();
 
         for (const item of combined) {
-          item.likesCount = likeMap.get(item.id) ?? item.likesCount;
+          item.likesCount = likeTotalMap.get(item.id) ?? item.likesCount;
+          item.reactionSummary = reactionSummaryMap.get(item.id) ?? emptyReactionSummary();
+          item.myReaction = myReactionMap.get(item.id) ?? null;
+          item.likedByMe = Boolean(item.myReaction);
           item.commentsCount = commentMap.get(item.id) ?? item.commentsCount;
           item.sharesCount = shareMap.get(item.id) ?? item.sharesCount;
-          item.likedByMe = myLikeSet.has(item.id);
           item.savedByMe = mySaveSet.has(item.id);
+          item.authorFollowersCount = followerCountMap.get(item.authorId) ?? 0;
+          item.authorFollowedByMe = viewer ? followedUserIds.has(item.authorId) : false;
 
           const engagement =
             item.likesCount * likesWeight +
@@ -775,21 +932,22 @@ export function registerSocialRoutes(
             const hay = `${c.title} ${c.description} ${c.city} ${c.country}`.toLowerCase();
             if (!hay.includes(q.toLowerCase())) continue;
           }
+          const extCampImg = externalizeImageUrl(c.imageUrl);
           sponsoredPool.push({
             id: `campaign:${c.id}`,
             itemType: 'social',
             targetId: c.targetId ?? c.id,
             authorId: c.userId ?? 0,
             authorName: row.userName || 'Sponsored Partner',
-            authorAvatar: row.userAvatar ?? null,
+            authorAvatar: externalizeImageUrl(row.userAvatar ?? null),
             authorVerified: row.userVerified === 'verified',
             country: c.country,
             location: c.city === 'All' ? c.country : `${c.city}, ${c.country}`,
             categoryLabel: 'Sponsored Promotion',
             title: c.title,
             content: c.description,
-            images: c.imageUrl ? [c.imageUrl] : [],
-            media: c.imageUrl ? [{ type: 'image', url: c.imageUrl }] : [],
+            images: extCampImg ? [extCampImg] : [],
+            media: extCampImg ? [{ type: 'image', url: extCampImg }] : [],
             createdAt: c.startsAt.toISOString(),
             isSponsored: true,
             campaignKey: `campaign:${c.id}`,
@@ -860,6 +1018,7 @@ export function registerSocialRoutes(
         page,
         totalPages,
         sortMode,
+        requiresSinglesProfile: filter === 'singles' && datingEnabled && verifiedSinglesAccess === null,
         counts: {
           general: generalRows.length,
           houses: houseRows.length,
@@ -991,13 +1150,14 @@ export function registerSocialRoutes(
         summary: `${user.fullName} published a Social post (${location})`,
       });
 
+      const extMedia = externalizeMediaList(cleanedMedia);
       const item: UnifiedSocialItem = {
         id: `social:${created.id}`,
         itemType: 'social',
         targetId: created.id,
         authorId: user.id,
         authorName: user.fullName,
-        authorAvatar: user.avatar ?? null,
+        authorAvatar: externalizeImageUrl(user.avatar ?? null),
         authorVerified: user.verificationStatus === 'verified',
         country: created.country,
         province: created.province,
@@ -1005,8 +1165,8 @@ export function registerSocialRoutes(
         categoryLabel: created.category,
         title: '',
         content: created.content,
-        images: cleanedMedia.filter((m) => m.type === 'image').map((m) => m.url),
-        media: cleanedMedia,
+        images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
+        media: extMedia,
         createdAt: created.createdAt.toISOString(),
         isSponsored: false,
         likesCount: 0,
@@ -1016,6 +1176,11 @@ export function registerSocialRoutes(
         likedByMe: false,
         meta: {},
       };
+
+      emitRealtimeEvent({
+        type: 'post:created',
+        payload: { item },
+      });
 
       res.status(201).json({ item });
     } catch (err) {
@@ -1156,13 +1321,14 @@ export function registerSocialRoutes(
         summary: `${user.fullName} edited social post #${id}`,
       });
 
+      const extMedia = externalizeMediaList(nextMedia);
       const item: UnifiedSocialItem = {
         id: `social:${updated.id}`,
         itemType: 'social',
         targetId: updated.id,
         authorId: updated.userId,
         authorName: user.fullName,
-        authorAvatar: user.avatar ?? updated.authorAvatar ?? null,
+        authorAvatar: externalizeImageUrl(user.avatar ?? updated.authorAvatar ?? null),
         authorVerified: user.verificationStatus === 'verified',
         country: updated.country,
         province: updated.province,
@@ -1170,8 +1336,8 @@ export function registerSocialRoutes(
         categoryLabel: updated.category,
         title: '',
         content: updated.content,
-        images: nextMedia.filter((m) => m.type === 'image').map((m) => m.url),
-        media: nextMedia,
+        images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
+        media: extMedia,
         createdAt: updated.createdAt.toISOString(),
         editedAt: updated.editedAt ? updated.editedAt.toISOString() : now.toISOString(),
         isSponsored: Boolean(updated.isSponsored),
@@ -1183,6 +1349,11 @@ export function registerSocialRoutes(
         savedByMe: mySaveRows.length > 0,
         meta: {},
       };
+
+      emitRealtimeEvent({
+        type: 'post:updated',
+        payload: { item },
+      });
 
       res.json({ item });
     } catch (err) {
@@ -1229,9 +1400,75 @@ export function registerSocialRoutes(
         summary: `${user.fullName} deleted social post #${id}`,
       });
 
+      emitRealtimeEvent({
+        type: 'post:deleted',
+        payload: { id: `social:${id}`, targetType: 'social', targetId: id },
+      });
+
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete post.' });
+    }
+  });
+
+  // Admin list social posts (searchable & paginated for Content Management)
+  app.get('/api/admin/social', requireAdminPerm('moderate_ads'), async (req, res) => {
+    try {
+      const q = cleanText(req.query.q, 100);
+      const qPat = q ? `%${q}%` : '';
+      const rows = await db
+        .select({
+          post: socialPosts,
+          userAvatar: users.avatar,
+        })
+        .from(socialPosts)
+        .leftJoin(users, eq(socialPosts.userId, users.id))
+        .where(
+          qPat
+            ? or(
+                ilike(socialPosts.content, qPat),
+                ilike(socialPosts.authorName, qPat),
+                ilike(socialPosts.location, qPat),
+                ilike(socialPosts.category, qPat)
+              )
+            : undefined
+        )
+        .orderBy(desc(socialPosts.createdAt))
+        .limit(200);
+
+      res.json({
+        posts: rows.map((r) => {
+          const p = r.post;
+          const media = externalizeMediaList(
+            Array.isArray(p.mediaJson) && p.mediaJson.length > 0
+              ? p.mediaJson
+              : p.imageUrl
+                ? [{ type: 'image' as const, url: p.imageUrl }]
+                : []
+          );
+          return {
+            id: p.id,
+            userId: p.userId,
+            authorName: p.authorName,
+            authorAvatar: externalizeImageUrl(r.userAvatar ?? p.authorAvatar ?? null),
+            country: p.country,
+            location: p.location,
+            category: p.category,
+            content: p.content,
+            images: media.filter((m) => m.type === 'image').map((m) => m.url),
+            media,
+            likesCount: p.likesCount,
+            commentsCount: p.commentsCount,
+            sharesCount: p.sharesCount,
+            viewsCount: p.viewsCount ?? 0,
+            isSponsored: p.isSponsored,
+            isApproved: p.isApproved,
+            createdAt: p.createdAt.toISOString(),
+          };
+        }),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load social posts.' });
     }
   });
 
@@ -1264,25 +1501,54 @@ export function registerSocialRoutes(
         targetId: String(id),
         summary: `${admin.fullName} removed social post #${id} by ${deleted.authorName}`,
       });
+      emitRealtimeEvent({
+        type: 'post:deleted',
+        payload: { id: `social:${id}`, targetType: 'social', targetId: id },
+      });
+
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to remove post.' });
     }
   });
 
-  // Toggle Like on any feed item (Social / House / Single / Job / Market)
+  // Toggle Reaction / Like on any feed item (Social / House / Single / Job / Market)
   app.post('/api/social/like', requireUserAuth, socialWriteLimiter, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       const targetType = cleanText(req.body?.targetType, 20) as SocialTargetType;
       const targetId = parsePositiveId(req.body?.targetId);
+      const explicitReactionProvided = typeof req.body?.reactionType === 'string' && req.body.reactionType.trim() !== '';
+      const rawReaction = cleanText(req.body?.reactionType, 20).toLowerCase() as ReactionType;
+      const nextReaction: ReactionType = VALID_REACTIONS.has(rawReaction) ? rawReaction : 'like';
 
       if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
         res.status(400).json({ error: 'Invalid item reference.' });
         return;
       }
 
-      // Enforce daily interaction limit only when adding a new like
+      if (targetType === 'single') {
+        const viewer = await resolveUser(req);
+        const check = await checkTargetSingleVisibleToViewer(viewer?.id, targetId);
+        if (!check.ok) {
+          res.status(check.httpStatus).json({ error: check.error, comments: [] });
+          return;
+        }
+      }
+      if (explicitReactionProvided && !VALID_REACTIONS.has(rawReaction)) {
+        res.status(400).json({ error: 'Invalid reaction type.' });
+        return;
+      }
+
+      if (targetType === 'single') {
+        const check = await checkTargetSingleVisibleToViewer(user.id, targetId);
+        if (!check.ok) {
+          res.status(check.httpStatus).json({ error: check.error });
+          return;
+        }
+      }
+
+      // Enforce daily interaction limit only when adding a brand new reaction
       const [existingPre] = await db
         .select({ id: socialLikes.id })
         .from(socialLikes)
@@ -1317,51 +1583,96 @@ export function registerSocialRoutes(
           .limit(1);
 
         let liked = false;
+        let myReaction: ReactionType | null = null;
+        let createdNew = false;
+
         if (existing) {
-          await tx.delete(socialLikes).where(eq(socialLikes.id, existing.id));
-          liked = false;
+          if (explicitReactionProvided && existing.reactionType !== nextReaction) {
+            await tx
+              .update(socialLikes)
+              .set({ reactionType: nextReaction })
+              .where(eq(socialLikes.id, existing.id));
+            liked = true;
+            myReaction = nextReaction;
+          } else {
+            await tx.delete(socialLikes).where(eq(socialLikes.id, existing.id));
+            liked = false;
+            myReaction = null;
+          }
         } else {
           await tx
             .insert(socialLikes)
-            .values({ targetType, targetId, userId: user.id })
+            .values({ targetType, targetId, userId: user.id, reactionType: nextReaction })
             .onConflictDoNothing();
           liked = true;
+          myReaction = nextReaction;
+          createdNew = true;
         }
 
-        const [agg] = await tx
-          .select({ c: count() })
+        const aggRows = await tx
+          .select({ reactionType: socialLikes.reactionType, c: count() })
           .from(socialLikes)
-          .where(and(eq(socialLikes.targetType, targetType), eq(socialLikes.targetId, targetId)));
+          .where(and(eq(socialLikes.targetType, targetType), eq(socialLikes.targetId, targetId)))
+          .groupBy(socialLikes.reactionType);
 
-        const likesCount = Number(agg?.c ?? 0);
+        const reactionSummary = emptyReactionSummary();
+        let likesCount = 0;
+        for (const r of aggRows) {
+          const cnt = Number(r.c ?? 0);
+          likesCount += cnt;
+          const rt = VALID_REACTIONS.has(r.reactionType as ReactionType)
+            ? (r.reactionType as ReactionType)
+            : 'like';
+          reactionSummary[rt] += cnt;
+        }
+
         if (targetType === 'social') {
           await tx.update(socialPosts).set({ likesCount }).where(eq(socialPosts.id, targetId));
         }
 
-        return { liked, likesCount };
+        return { liked, myReaction, likesCount, reactionSummary, createdNew };
       });
 
-      if (result.liked) {
+      if (result.createdNew) {
         const owner = await resolveTargetOwnerAndLabel(targetType, targetId);
         if (owner?.ownerId && owner.ownerId !== user.id) {
           await notifyUser({
             userId: owner.ownerId,
-            title: targetType === 'social' ? 'New Like on Your Post' : 'New Like on Your Listing',
-            message: `${user.fullName} liked your ${owner.label}.`,
+            title: targetType === 'social' ? 'New Reaction on Your Post' : 'New Reaction on Your Listing',
+            message: `${user.fullName} reacted (${result.myReaction || 'like'}) to your ${owner.label}.`,
             category: 'social',
             sendExternal: false,
           });
         }
       }
 
-      res.json(result);
+      emitRealtimeEvent({
+        type: 'social:liked',
+        payload: {
+          id: `${targetType}:${targetId}`,
+          targetType,
+          targetId,
+          likesCount: result.likesCount,
+          reactionSummary: result.reactionSummary,
+          reactionType: result.myReaction,
+          actorUserId: user.id,
+          liked: result.liked,
+        },
+      });
+
+      res.json({
+        liked: result.liked,
+        myReaction: result.myReaction,
+        likesCount: result.likesCount,
+        reactionSummary: result.reactionSummary,
+      });
     } catch (err) {
       console.error('Social like error:', err);
-      res.status(500).json({ error: 'Could not update like.' });
+      res.status(500).json({ error: 'Could not update reaction.' });
     }
   });
 
-  // Fetch Comments for any feed item
+  // Fetch Comments (including threaded replies via parentCommentId)
   app.get('/api/social/comments', async (req, res) => {
     try {
       const targetType = cleanText(req.query.targetType, 20) as SocialTargetType;
@@ -1381,7 +1692,7 @@ export function registerSocialRoutes(
         .leftJoin(users, eq(socialComments.userId, users.id))
         .where(and(eq(socialComments.targetType, targetType), eq(socialComments.targetId, targetId)))
         .orderBy(socialComments.createdAt)
-        .limit(100);
+        .limit(150);
 
       res.json({
         comments: rows.map((r) => ({
@@ -1389,8 +1700,9 @@ export function registerSocialRoutes(
           targetType: r.comment.targetType,
           targetId: r.comment.targetId,
           userId: r.comment.userId,
+          parentCommentId: r.comment.parentCommentId ?? null,
           authorName: r.comment.authorName,
-          authorAvatar: r.userAvatar ?? r.comment.authorAvatar ?? null,
+          authorAvatar: externalizeImageUrl(r.userAvatar ?? r.comment.authorAvatar ?? null),
           authorVerified: r.userVerified === 'verified',
           content: r.comment.content,
           createdAt: r.comment.createdAt,
@@ -1401,13 +1713,17 @@ export function registerSocialRoutes(
     }
   });
 
-  // Add Comment to any feed item
+  // Add Comment or Reply to any feed item
   app.post('/api/social/comments', requireUserAuth, socialWriteLimiter, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       const targetType = cleanText(req.body?.targetType, 20) as SocialTargetType;
       const targetId = parsePositiveId(req.body?.targetId);
       const content = cleanText(req.body?.content, 800);
+      const parentCommentId =
+        req.body?.parentCommentId !== undefined && req.body?.parentCommentId !== null
+          ? parsePositiveId(req.body.parentCommentId)
+          : null;
 
       if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
         res.status(400).json({ error: 'Invalid item reference.' });
@@ -1416,6 +1732,36 @@ export function registerSocialRoutes(
       if (!content) {
         res.status(400).json({ error: 'Please write a comment before posting.' });
         return;
+      }
+      if (req.body?.parentCommentId && !parentCommentId) {
+        res.status(400).json({ error: 'Invalid parent comment reference.' });
+        return;
+      }
+
+      if (targetType === 'single') {
+        const check = await checkTargetSingleVisibleToViewer(user.id, targetId);
+        if (!check.ok) {
+          res.status(check.httpStatus).json({ error: check.error });
+          return;
+        }
+      }
+
+      if (parentCommentId) {
+        const [parentRow] = await db
+          .select({ id: socialComments.id })
+          .from(socialComments)
+          .where(
+            and(
+              eq(socialComments.id, parentCommentId),
+              eq(socialComments.targetType, targetType),
+              eq(socialComments.targetId, targetId)
+            )
+          )
+          .limit(1);
+        if (!parentRow) {
+          res.status(400).json({ error: 'Parent comment not found.' });
+          return;
+        }
       }
 
       const quotaCheck = await checkActionQuota(user, 'interaction');
@@ -1430,6 +1776,7 @@ export function registerSocialRoutes(
           targetType,
           targetId,
           userId: user.id,
+          parentCommentId: parentCommentId ?? null,
           authorName: user.fullName,
           authorAvatar: user.avatar ?? null,
           content,
@@ -1450,18 +1797,37 @@ export function registerSocialRoutes(
       if (owner?.ownerId && owner.ownerId !== user.id) {
         await notifyUser({
           userId: owner.ownerId,
-          title: targetType === 'social' ? 'New Comment on Your Post' : 'New Comment on Your Listing',
-          message: `${user.fullName} commented on your ${owner.label}: "${content.slice(0, 90)}${content.length > 90 ? '...' : ''}"`,
+          title: parentCommentId
+            ? 'New Reply on Your Post'
+            : targetType === 'social'
+              ? 'New Comment on Your Post'
+              : 'New Comment on Your Listing',
+          message: `${user.fullName} ${parentCommentId ? 'replied' : 'commented'} on your ${owner.label}: "${content.slice(0, 90)}${content.length > 90 ? '...' : ''}"`,
           category: 'social',
           sendExternal: false,
         });
       }
 
-      res.status(201).json({
-        comment: {
-          ...inserted,
-          authorVerified: user.verificationStatus === 'verified',
+      const serializedComment = {
+        ...inserted,
+        parentCommentId: inserted.parentCommentId ?? null,
+        authorAvatar: externalizeImageUrl(inserted.authorAvatar),
+        authorVerified: user.verificationStatus === 'verified',
+      };
+
+      emitRealtimeEvent({
+        type: 'social:commented',
+        payload: {
+          id: `${targetType}:${targetId}`,
+          targetType,
+          targetId,
+          commentsCount,
+          comment: serializedComment,
         },
+      });
+
+      res.status(201).json({
+        comment: serializedComment,
         commentsCount,
       });
     } catch (err) {
@@ -1481,6 +1847,13 @@ export function registerSocialRoutes(
       }
 
       const viewer = await resolveUser(req);
+      if (targetType === 'single') {
+        const check = await checkTargetSingleVisibleToViewer(viewer?.id, targetId);
+        if (!check.ok) {
+          res.status(check.httpStatus).json({ error: check.error });
+          return;
+        }
+      }
       await db.insert(socialShares).values({
         targetType,
         targetId,
@@ -1504,8 +1877,74 @@ export function registerSocialRoutes(
   });
 
   // ============================================================================
-  // Public User Profile (strictly respects privacy — never exposes email/phone/wallet/Singles)
+  // Follow / Unfollow Members & Public User Profile (strict privacy respected)
   // ============================================================================
+  app.post('/api/users/:id/follow', requireUserAuth, socialWriteLimiter, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const targetUserId = parsePositiveId(req.params.id);
+      if (!targetUserId) {
+        res.status(400).json({ error: 'Invalid user ID.' });
+        return;
+      }
+      if (targetUserId === user.id) {
+        res.status(400).json({ error: 'You cannot follow your own account.' });
+        return;
+      }
+
+      const [targetUser] = await db
+        .select({ id: users.id, fullName: users.fullName, accountStatus: users.accountStatus })
+        .from(users)
+        .where(eq(users.id, targetUserId))
+        .limit(1);
+
+      if (!targetUser || targetUser.accountStatus !== 'active') {
+        res.status(404).json({ error: 'Member account not found.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(userFollows)
+        .where(and(eq(userFollows.followerUserId, user.id), eq(userFollows.followingUserId, targetUserId)))
+        .limit(1);
+
+      let following = false;
+      if (existing) {
+        await db.delete(userFollows).where(eq(userFollows.id, existing.id));
+        following = false;
+      } else {
+        await db
+          .insert(userFollows)
+          .values({ followerUserId: user.id, followingUserId: targetUserId })
+          .onConflictDoNothing();
+        following = true;
+
+        await notifyUser({
+          userId: targetUserId,
+          title: 'New Follower on BLUEYAD',
+          message: `${user.fullName} started following your profile and updates.`,
+          category: 'social',
+          sendExternal: false,
+        });
+      }
+
+      const [agg] = await db
+        .select({ c: count() })
+        .from(userFollows)
+        .where(eq(userFollows.followingUserId, targetUserId));
+
+      res.json({
+        following,
+        followersCount: Number(agg?.c ?? 0),
+        targetUserId,
+      });
+    } catch (err) {
+      console.error('Follow toggle error:', err);
+      res.status(500).json({ error: 'Failed to update follow status.' });
+    }
+  });
+
   app.get('/api/users/:id/public-profile', async (req, res) => {
     try {
       await ensureSeeded();
@@ -1517,15 +1956,19 @@ export function registerSocialRoutes(
         return;
       }
 
+      const viewer = await resolveUser(req);
+
       const [member] = await db
         .select({
           id: users.id,
           fullName: users.fullName,
           city: users.city,
+          country: users.country,
           bio: users.bio,
           avatar: users.avatar,
           verificationStatus: users.verificationStatus,
           accountStatus: users.accountStatus,
+          profileViewsCount: users.profileViewsCount,
           createdAt: users.createdAt,
         })
         .from(users)
@@ -1538,7 +1981,7 @@ export function registerSocialRoutes(
       }
 
       const now = new Date();
-      const [userPosts, userJobs, userHouses, userMarket] = await Promise.all([
+      const [userPosts, userJobs, userHouses, userMarket, followersAgg, followingAgg, followRow] = await Promise.all([
         db
           .select()
           .from(socialPosts)
@@ -1581,34 +2024,101 @@ export function registerSocialRoutes(
           )
           .orderBy(desc(marketItems.createdAt))
           .limit(20),
+        db.select({ c: count() }).from(userFollows).where(eq(userFollows.followingUserId, id)),
+        db.select({ c: count() }).from(userFollows).where(eq(userFollows.followerUserId, id)),
+        viewer
+          ? db
+              .select({ id: userFollows.id })
+              .from(userFollows)
+              .where(and(eq(userFollows.followerUserId, viewer.id), eq(userFollows.followingUserId, id)))
+              .limit(1)
+          : Promise.resolve([]),
       ]);
 
+      const postIds = userPosts.map((p) => p.id);
+      const [postLikeAgg, viewerPostLikes] = postIds.length
+        ? await Promise.all([
+            db
+              .select({
+                targetId: socialLikes.targetId,
+                reactionType: socialLikes.reactionType,
+                c: count(),
+              })
+              .from(socialLikes)
+              .where(and(eq(socialLikes.targetType, 'social'), inArray(socialLikes.targetId, postIds)))
+              .groupBy(socialLikes.targetId, socialLikes.reactionType),
+            viewer
+              ? db
+                  .select({ targetId: socialLikes.targetId, reactionType: socialLikes.reactionType })
+                  .from(socialLikes)
+                  .where(
+                    and(
+                      eq(socialLikes.targetType, 'social'),
+                      eq(socialLikes.userId, viewer.id),
+                      inArray(socialLikes.targetId, postIds)
+                    )
+                  )
+              : Promise.resolve([]),
+          ])
+        : [[], []];
+
+      const postReactionMap = new Map<number, ReactionSummary>();
+      for (const row of postLikeAgg) {
+        const s = postReactionMap.get(row.targetId) ?? emptyReactionSummary();
+        const rt = VALID_REACTIONS.has(row.reactionType as ReactionType)
+          ? (row.reactionType as ReactionType)
+          : 'like';
+        s[rt] += Number(row.c ?? 0);
+        postReactionMap.set(row.targetId, s);
+      }
+      const viewerReactionMap = new Map<number, ReactionType>(
+        viewerPostLikes.map((x) => [
+          x.targetId,
+          VALID_REACTIONS.has(x.reactionType as ReactionType) ? (x.reactionType as ReactionType) : 'like',
+        ])
+      );
+
+      const followersCount = Number(followersAgg[0]?.c ?? 0);
+      const followingCount = Number(followingAgg[0]?.c ?? 0);
+      const followedByMe = followRow.length > 0;
       const verified = member.verificationStatus === 'verified';
+      const extMemberAvatar = externalizeImageUrl(member.avatar ?? null);
+
       res.json({
         profile: {
           id: member.id,
           fullName: member.fullName,
           city: member.city,
+          country: member.country,
           bio: member.bio ?? null,
-          avatar: member.avatar ?? null,
+          avatar: extMemberAvatar,
           isVerified: verified,
           verificationStatus: member.verificationStatus,
+          profileViewsCount: member.profileViewsCount ?? 0,
+          followersCount,
+          followingCount,
+          followedByMe,
           createdAt: member.createdAt,
         },
         posts: userPosts.map((p) => {
-          const media = Array.isArray(p.mediaJson) && p.mediaJson.length > 0
-            ? p.mediaJson
-            : p.imageUrl
-              ? [{ type: 'image' as const, url: p.imageUrl }]
-              : [];
+          const media = externalizeMediaList(
+            Array.isArray(p.mediaJson) && p.mediaJson.length > 0
+              ? p.mediaJson
+              : p.imageUrl
+                ? [{ type: 'image' as const, url: p.imageUrl }]
+                : []
+          );
+          const myReaction = viewerReactionMap.get(p.id) ?? null;
           return {
             id: `social:${p.id}`,
             itemType: 'social' as const,
             targetId: p.id,
             authorId: p.userId,
             authorName: member.fullName,
-            authorAvatar: member.avatar ?? p.authorAvatar ?? null,
+            authorAvatar: extMemberAvatar ?? externalizeImageUrl(p.authorAvatar),
             authorVerified: verified,
+            authorFollowersCount: followersCount,
+            authorFollowedByMe: followedByMe,
             country: p.country,
             province: p.province,
             location: p.location,
@@ -1624,13 +2134,15 @@ export function registerSocialRoutes(
             commentsCount: p.commentsCount,
             sharesCount: p.sharesCount,
             viewsCount: p.viewsCount ?? 0,
-            likedByMe: false,
+            likedByMe: Boolean(myReaction),
+            myReaction,
+            reactionSummary: postReactionMap.get(p.id) ?? emptyReactionSummary(),
             meta: {},
           };
         }),
         jobs: userJobs.map((j) => ({ ...j, isVerified: verified })),
-        houses: userHouses.map((h) => ({ ...h, isVerified: verified })),
-        marketItems: userMarket.map((m) => ({ ...m, isVerified: verified })),
+        houses: userHouses.map((h) => ({ ...h, photos: externalizeImagesArray(h.photos), isVerified: verified })),
+        marketItems: userMarket.map((m) => ({ ...m, photos: externalizeImagesArray(m.photos), isVerified: verified })),
       });
     } catch (err) {
       console.error('Public profile error:', err);
@@ -1842,18 +2354,30 @@ export function registerSocialRoutes(
   });
 
   // ============================================================================
-  // Genuine View Tracking (Deduplicated per 24h, Excludes Post Owner)
+  // Genuine Wall View Tracking (24h Deduplicated, Excludes Owner & Bots)
   // ============================================================================
   app.post('/api/feed/view', async (req, res) => {
     try {
-      const targetType = cleanText(req.body?.targetType, 20) as SocialTargetType;
+      const targetType = cleanText(req.body?.targetType, 20) as ViewTargetType;
       const targetId = parsePositiveId(req.body?.targetId);
-      if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
+      if (!VALID_VIEW_TYPES.has(targetType) || !targetId) {
         res.status(400).json({ error: 'Invalid view target.' });
         return;
       }
 
+      if (isLikelyBotRequest(req)) {
+        res.json({ counted: false, reason: 'bot_excluded' });
+        return;
+      }
+
       const viewer = await resolveUser(req);
+      if (targetType === 'single') {
+        const check = await checkTargetSingleVisibleToViewer(viewer?.id, targetId);
+        if (!check.ok) {
+          res.json({ counted: false, reason: 'restricted_single_target' });
+          return;
+        }
+      }
       const owner = await resolveTargetOwnerAndLabel(targetType, targetId);
       if (!owner) {
         res.status(404).json({ error: 'Item not found.' });
@@ -1862,7 +2386,11 @@ export function registerSocialRoutes(
 
       // Never count owner's own views
       if (viewer && owner.ownerId === viewer.id) {
-        res.json({ counted: false, reason: 'owner_excluded' });
+        res.json({
+          counted: false,
+          reason: 'owner_excluded',
+          viewsCount: owner.currentViews ?? 0,
+        });
         return;
       }
 
@@ -1883,7 +2411,11 @@ export function registerSocialRoutes(
         .limit(1);
 
       if (existing && existing.lastViewedAt > cooldownCutoff) {
-        res.json({ counted: false, reason: 'deduplicated' });
+        res.json({
+          counted: false,
+          reason: 'deduplicated',
+          viewsCount: owner.currentViews ?? 0,
+        });
         return;
       }
 
@@ -1899,22 +2431,234 @@ export function registerSocialRoutes(
           .onConflictDoNothing();
       }
 
+      let updatedViewsCount = (owner.currentViews ?? 0) + 1;
+
       if (targetType === 'social') {
-        await db.update(socialPosts).set({ viewsCount: sql`${socialPosts.viewsCount} + 1` }).where(eq(socialPosts.id, targetId));
+        const [u] = await db
+          .update(socialPosts)
+          .set({ viewsCount: sql`${socialPosts.viewsCount} + 1` })
+          .where(eq(socialPosts.id, targetId))
+          .returning({ viewsCount: socialPosts.viewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
       } else if (targetType === 'job') {
-        await db.update(jobs).set({ viewsCount: sql`${jobs.viewsCount} + 1` }).where(eq(jobs.id, targetId));
+        const [u] = await db
+          .update(jobs)
+          .set({ viewsCount: sql`${jobs.viewsCount} + 1` })
+          .where(eq(jobs.id, targetId))
+          .returning({ viewsCount: jobs.viewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
       } else if (targetType === 'house') {
-        await db.update(houses).set({ viewsCount: sql`${houses.viewsCount} + 1` }).where(eq(houses.id, targetId));
+        const [u] = await db
+          .update(houses)
+          .set({ viewsCount: sql`${houses.viewsCount} + 1` })
+          .where(eq(houses.id, targetId))
+          .returning({ viewsCount: houses.viewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
       } else if (targetType === 'market') {
-        await db.update(marketItems).set({ viewsCount: sql`${marketItems.viewsCount} + 1` }).where(eq(marketItems.id, targetId));
+        const [u] = await db
+          .update(marketItems)
+          .set({ viewsCount: sql`${marketItems.viewsCount} + 1` })
+          .where(eq(marketItems.id, targetId))
+          .returning({ viewsCount: marketItems.viewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
       } else if (targetType === 'single') {
-        await db.update(datingProfiles).set({ viewsCount: sql`${datingProfiles.viewsCount} + 1` }).where(eq(datingProfiles.id, targetId));
+        const [u] = await db
+          .update(datingProfiles)
+          .set({ viewsCount: sql`${datingProfiles.viewsCount} + 1` })
+          .where(eq(datingProfiles.id, targetId))
+          .returning({ viewsCount: datingProfiles.viewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
+      } else if (targetType === 'profile') {
+        const [u] = await db
+          .update(users)
+          .set({ profileViewsCount: sql`${users.profileViewsCount} + 1` })
+          .where(eq(users.id, targetId))
+          .returning({ viewsCount: users.profileViewsCount });
+        if (u) updatedViewsCount = u.viewsCount;
       }
 
-      res.json({ counted: true });
+      res.json({ counted: true, viewsCount: updatedViewsCount });
     } catch (err) {
       console.error('View tracking error:', err);
       res.status(500).json({ error: 'Failed to record view.' });
+    }
+  });
+
+  // ============================================================================
+  // User Personal Dashboard ("My Dashboard") Analytics & Management Summary
+  // ============================================================================
+  app.get('/api/dashboard/me', requireUserAuth, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const [
+        myPosts,
+        myJobs,
+        myHouses,
+        myMarket,
+        mySubs,
+        selectionsAgg,
+        myPayments,
+        myTopups,
+        myWalletTxs,
+        followersAgg,
+        followingAgg,
+      ] = await Promise.all([
+        db.select().from(socialPosts).where(eq(socialPosts.userId, user.id)).orderBy(desc(socialPosts.createdAt)).limit(60),
+        db.select().from(jobs).where(eq(jobs.userId, user.id)).orderBy(desc(jobs.createdAt)).limit(60),
+        db.select().from(houses).where(eq(houses.userId, user.id)).orderBy(desc(houses.createdAt)).limit(60),
+        db.select().from(marketItems).where(eq(marketItems.userId, user.id)).orderBy(desc(marketItems.createdAt)).limit(60),
+        db
+          .select()
+          .from(datingSubscriptions)
+          .where(eq(datingSubscriptions.userId, user.id))
+          .orderBy(desc(datingSubscriptions.createdAt))
+          .limit(30),
+        db
+          .select({ c: count() })
+          .from(datingSelections)
+          .where(eq(datingSelections.userId, user.id)),
+        db
+          .select()
+          .from(paymentTransactions)
+          .where(eq(paymentTransactions.userId, user.id))
+          .orderBy(desc(paymentTransactions.createdAt))
+          .limit(50),
+        db
+          .select()
+          .from(walletTopups)
+          .where(eq(walletTopups.userId, user.id))
+          .orderBy(desc(walletTopups.createdAt))
+          .limit(40),
+        db
+          .select()
+          .from(walletTransactions)
+          .where(eq(walletTransactions.userId, user.id))
+          .orderBy(desc(walletTransactions.createdAt))
+          .limit(40),
+        db.select({ c: count() }).from(userFollows).where(eq(userFollows.followingUserId, user.id)),
+        db.select({ c: count() }).from(userFollows).where(eq(userFollows.followerUserId, user.id)),
+      ]);
+
+      // Anonymized recent 7-day view trend count across user's owned items & profile
+      const cutoff7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const viewTrendConditions = [
+        and(eq(contentViews.targetType, 'profile'), eq(contentViews.targetId, user.id), gte(contentViews.lastViewedAt, cutoff7d)),
+      ];
+      const postIds = myPosts.map((p) => p.id);
+      const jobIds = myJobs.map((j) => j.id);
+      const houseIds = myHouses.map((h) => h.id);
+      const marketIds = myMarket.map((m) => m.id);
+      if (postIds.length) {
+        viewTrendConditions.push(and(eq(contentViews.targetType, 'social'), inArray(contentViews.targetId, postIds), gte(contentViews.lastViewedAt, cutoff7d)));
+      }
+      if (jobIds.length) {
+        viewTrendConditions.push(and(eq(contentViews.targetType, 'job'), inArray(contentViews.targetId, jobIds), gte(contentViews.lastViewedAt, cutoff7d)));
+      }
+      if (houseIds.length) {
+        viewTrendConditions.push(and(eq(contentViews.targetType, 'house'), inArray(contentViews.targetId, houseIds), gte(contentViews.lastViewedAt, cutoff7d)));
+      }
+      if (marketIds.length) {
+        viewTrendConditions.push(and(eq(contentViews.targetType, 'market'), inArray(contentViews.targetId, marketIds), gte(contentViews.lastViewedAt, cutoff7d)));
+      }
+
+      const [views7dRow] = await db
+        .select({ c: count() })
+        .from(contentViews)
+        .where(or(...viewTrendConditions));
+
+      const totalPostViews = myPosts.reduce((sum, p) => sum + (p.viewsCount ?? 0), 0);
+      const totalListingViews =
+        myJobs.reduce((s, j) => s + (j.viewsCount ?? 0), 0) +
+        myHouses.reduce((s, h) => s + (h.viewsCount ?? 0), 0) +
+        myMarket.reduce((s, m) => s + (m.viewsCount ?? 0), 0);
+      const profileViews = user.profileViewsCount ?? 0;
+
+      const allListings = [...myJobs, ...myHouses, ...myMarket];
+      const approvedAds = allListings.filter((x) => x.approvalStatus === 'approved').length;
+      const pendingAds = allListings.filter((x) => x.approvalStatus === 'pending').length;
+      const rejectedAds = allListings.filter((x) => x.approvalStatus === 'rejected').length;
+      const activeAds = allListings.filter(
+        (x) => x.approvalStatus === 'approved' && (x.lifecycleStatus || 'active') === 'active'
+      ).length;
+
+      res.json({
+        overview: {
+          totalSocialPosts: myPosts.length,
+          totalPostViews,
+          totalListingViews,
+          profileViews,
+          totalWallViews: totalPostViews + totalListingViews + profileViews,
+          viewsLast7Days: Number(views7dRow?.c ?? 0),
+          totalLikesReceived: myPosts.reduce((s, p) => s + (p.likesCount ?? 0), 0),
+          totalCommentsReceived: myPosts.reduce((s, p) => s + (p.commentsCount ?? 0), 0),
+          totalShares: myPosts.reduce((s, p) => s + (p.sharesCount ?? 0), 0),
+          followersCount: Number(followersAgg[0]?.c ?? 0),
+          followingCount: Number(followingAgg[0]?.c ?? 0),
+          activeAds,
+          pendingAds,
+          approvedAds,
+          rejectedAds,
+          activeSubscriptions: mySubs.filter((s) => s.status === 'active').length,
+          walletBalanceUsd: Number(user.walletBalanceUsd ?? 0),
+        },
+        myPosts: myPosts.map((p) => {
+          const media = externalizeMediaList(
+            Array.isArray(p.mediaJson) && p.mediaJson.length > 0
+              ? p.mediaJson
+              : p.imageUrl
+                ? [{ type: 'image' as const, url: p.imageUrl }]
+                : []
+          );
+          return {
+            id: `social:${p.id}`,
+            itemType: 'social' as const,
+            targetId: p.id,
+            authorId: p.userId,
+            authorName: user.fullName,
+            authorAvatar: externalizeImageUrl(user.avatar ?? p.authorAvatar ?? null),
+            authorVerified: user.verificationStatus === 'verified',
+            country: p.country,
+            province: p.province,
+            location: p.location,
+            categoryLabel: p.category,
+            title: '',
+            content: p.content,
+            images: media.filter((m) => m.type === 'image').map((m) => m.url),
+            media,
+            createdAt: p.createdAt.toISOString(),
+            editedAt: p.editedAt ? p.editedAt.toISOString() : null,
+            isSponsored: Boolean(p.isSponsored),
+            likesCount: p.likesCount,
+            commentsCount: p.commentsCount,
+            sharesCount: p.sharesCount,
+            viewsCount: p.viewsCount ?? 0,
+            likedByMe: false,
+            meta: {},
+          };
+        }),
+        myJobs: myJobs.map((j) => ({ ...j, isVerified: user.verificationStatus === 'verified' })),
+        myHouses: myHouses.map((h) => ({
+          ...h,
+          photos: externalizeImagesArray(h.photos),
+          isVerified: user.verificationStatus === 'verified',
+        })),
+        myMarket: myMarket.map((m) => ({
+          ...m,
+          photos: externalizeImagesArray(m.photos),
+          isVerified: user.verificationStatus === 'verified',
+        })),
+        mySubscriptions: mySubs.map((s) => ({
+          ...s,
+          remainingSelections: s.isUnlimited ? null : Math.max(0, (s.selectionLimit ?? 0) - s.selectionsUsed),
+        })),
+        datingSelectionsCount: Number(selectionsAgg[0]?.c ?? 0),
+        myPayments,
+        myTopups,
+        myWalletTransactions: myWalletTxs,
+      });
+    } catch (err) {
+      console.error('User dashboard error:', err);
+      res.status(500).json({ error: 'Could not load your dashboard right now.' });
     }
   });
 

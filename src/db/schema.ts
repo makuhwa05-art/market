@@ -2,6 +2,7 @@ import { relations } from 'drizzle-orm';
 import {
   boolean,
   doublePrecision,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -29,11 +30,13 @@ export const users = pgTable('users', {
   bio: text('bio'),
   avatar: text('avatar'),
   datingOptIn: text('dating_opt_in').notNull().default('unset'), // 'unset' | 'yes' | 'no'
+  registeredGender: text('registered_gender'), // 'male' | 'female' (locked once registered)
   verificationStatus: text('verification_status').notNull().default('unverified'),
   verificationNote: text('verification_note'),
   accountStatus: text('account_status').notNull().default('active'),
   tokenVersion: integer('token_version').notNull().default(1),
   walletBalanceUsd: doublePrecision('wallet_balance_usd').notNull().default(0),
+  profileViewsCount: integer('profile_views_count').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -46,86 +49,107 @@ export const categories = pgTable('categories', {
   sortOrder: integer('sort_order').notNull().default(0),
 });
 
-export const jobs = pgTable('jobs', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
-  authorUid: text('author_uid').notNull(),
-  authorName: text('author_name').notNull(),
-  title: text('title').notNull(),
-  employer: text('employer').notNull(),
-  description: text('description').notNull(),
-  requirements: text('requirements').notNull(),
-  salary: text('salary'),
-  employmentType: text('employment_type').notNull().default('Full-time'),
-  category: text('category').notNull(),
-  country: text('country').notNull().default('Zimbabwe'),
-  province: text('province').notNull().default(''),
-  location: text('location').notNull(),
-  whatsapp: text('whatsapp').notNull(),
-  approvalStatus: text('approval_status').notNull().default('pending'),
-  moderationReason: text('moderation_reason'),
-  lifecycleStatus: text('lifecycle_status').notNull().default('active'),
-  isSponsored: boolean('is_sponsored').notNull().default(false),
-  sponsoredUntil: timestamp('sponsored_until'),
-  viewsCount: integer('views_count').notNull().default(0),
-  expiresAt: timestamp('expires_at'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const jobs = pgTable(
+  'jobs',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    authorUid: text('author_uid').notNull(),
+    authorName: text('author_name').notNull(),
+    title: text('title').notNull(),
+    employer: text('employer').notNull(),
+    description: text('description').notNull(),
+    requirements: text('requirements').notNull(),
+    salary: text('salary'),
+    employmentType: text('employment_type').notNull().default('Full-time'),
+    category: text('category').notNull(),
+    country: text('country').notNull().default('Zimbabwe'),
+    province: text('province').notNull().default(''),
+    location: text('location').notNull(),
+    whatsapp: text('whatsapp').notNull(),
+    approvalStatus: text('approval_status').notNull().default('pending'),
+    moderationReason: text('moderation_reason'),
+    lifecycleStatus: text('lifecycle_status').notNull().default('active'),
+    isSponsored: boolean('is_sponsored').notNull().default(false),
+    sponsoredUntil: timestamp('sponsored_until'),
+    viewsCount: integer('views_count').notNull().default(0),
+    expiresAt: timestamp('expires_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('jobs_feed_idx').on(table.approvalStatus, table.lifecycleStatus, table.createdAt),
+    index('jobs_user_idx').on(table.userId, table.createdAt),
+  ]
+);
 
-export const marketItems = pgTable('market_items', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
-  authorUid: text('author_uid').notNull(),
-  authorName: text('author_name').notNull(),
-  title: text('title').notNull(),
-  price: doublePrecision('price').notNull(),
-  currency: text('currency').notNull().default('USD'),
-  description: text('description').notNull(),
-  category: text('category').notNull(),
-  country: text('country').notNull().default('Zimbabwe'),
-  province: text('province').notNull().default(''),
-  location: text('location').notNull(),
-  photos: jsonb('photos').$type<string[]>().notNull().default([]),
-  whatsapp: text('whatsapp').notNull(),
-  approvalStatus: text('approval_status').notNull().default('pending'),
-  moderationReason: text('moderation_reason'),
-  lifecycleStatus: text('lifecycle_status').notNull().default('active'),
-  isSponsored: boolean('is_sponsored').notNull().default(false),
-  sponsoredUntil: timestamp('sponsored_until'),
-  viewsCount: integer('views_count').notNull().default(0),
-  expiresAt: timestamp('expires_at'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const marketItems = pgTable(
+  'market_items',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    authorUid: text('author_uid').notNull(),
+    authorName: text('author_name').notNull(),
+    title: text('title').notNull(),
+    price: doublePrecision('price').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    description: text('description').notNull(),
+    category: text('category').notNull(),
+    country: text('country').notNull().default('Zimbabwe'),
+    province: text('province').notNull().default(''),
+    location: text('location').notNull(),
+    photos: jsonb('photos').$type<string[]>().notNull().default([]),
+    whatsapp: text('whatsapp').notNull(),
+    approvalStatus: text('approval_status').notNull().default('pending'),
+    moderationReason: text('moderation_reason'),
+    lifecycleStatus: text('lifecycle_status').notNull().default('active'),
+    isSponsored: boolean('is_sponsored').notNull().default(false),
+    sponsoredUntil: timestamp('sponsored_until'),
+    viewsCount: integer('views_count').notNull().default(0),
+    expiresAt: timestamp('expires_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('market_feed_idx').on(table.approvalStatus, table.lifecycleStatus, table.createdAt),
+    index('market_user_idx').on(table.userId, table.createdAt),
+  ]
+);
 
-export const houses = pgTable('houses', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
-  authorUid: text('author_uid').notNull(),
-  authorName: text('author_name').notNull(),
-  propertyType: text('property_type').notNull(),
-  title: text('title').notNull(),
-  country: text('country').notNull().default('Zimbabwe'),
-  province: text('province').notNull().default(''),
-  suburb: text('suburb').notNull(),
-  city: text('city').notNull(),
-  price: doublePrecision('price').notNull(),
-  bedrooms: integer('bedrooms').notNull().default(1),
-  description: text('description').notNull(),
-  facilities: jsonb('facilities').$type<string[]>().notNull().default([]),
-  photos: jsonb('photos').$type<string[]>().notNull().default([]),
-  whatsapp: text('whatsapp').notNull(),
-  approvalStatus: text('approval_status').notNull().default('pending'),
-  moderationReason: text('moderation_reason'),
-  lifecycleStatus: text('lifecycle_status').notNull().default('active'),
-  isSponsored: boolean('is_sponsored').notNull().default(false),
-  sponsoredUntil: timestamp('sponsored_until'),
-  viewsCount: integer('views_count').notNull().default(0),
-  expiresAt: timestamp('expires_at'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const houses = pgTable(
+  'houses',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    authorUid: text('author_uid').notNull(),
+    authorName: text('author_name').notNull(),
+    propertyType: text('property_type').notNull(),
+    title: text('title').notNull(),
+    country: text('country').notNull().default('Zimbabwe'),
+    province: text('province').notNull().default(''),
+    suburb: text('suburb').notNull(),
+    city: text('city').notNull(),
+    price: doublePrecision('price').notNull(),
+    bedrooms: integer('bedrooms').notNull().default(1),
+    description: text('description').notNull(),
+    facilities: jsonb('facilities').$type<string[]>().notNull().default([]),
+    photos: jsonb('photos').$type<string[]>().notNull().default([]),
+    whatsapp: text('whatsapp').notNull(),
+    approvalStatus: text('approval_status').notNull().default('pending'),
+    moderationReason: text('moderation_reason'),
+    lifecycleStatus: text('lifecycle_status').notNull().default('active'),
+    isSponsored: boolean('is_sponsored').notNull().default(false),
+    sponsoredUntil: timestamp('sponsored_until'),
+    viewsCount: integer('views_count').notNull().default(0),
+    expiresAt: timestamp('expires_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('houses_feed_idx').on(table.approvalStatus, table.lifecycleStatus, table.createdAt),
+    index('houses_user_idx').on(table.userId, table.createdAt),
+  ]
+);
 
 export const sponsorshipPlans = pgTable('sponsorship_plans', {
   id: serial('id').primaryKey(),
@@ -169,35 +193,47 @@ export const datingPackages = pgTable('dating_packages', {
   isActive: boolean('is_active').notNull().default(true),
 });
 
-export const datingProfiles = pgTable('dating_profiles', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull()
-    .unique(),
-  displayName: text('display_name').notNull(),
-  age: integer('age').notNull(),
-  gender: text('gender').notNull(), // 'male' | 'female'
-  country: text('country').notNull().default('Zimbabwe'),
-  province: text('province').notNull().default(''),
-  city: text('city').notNull(),
-  suburb: text('suburb').notNull(),
-  whatsapp: text('whatsapp').notNull(),
-  photo: text('photo').notNull(),
-  childrenCount: integer('children_count'),
-  hivStatus: text('hiv_status').notNull().default('Prefer not to disclose'),
-  shareHivWithSubscribers: boolean('share_hiv_with_subscribers').notNull().default(false),
-  description: text('description').notNull(),
-  intention: text('intention').notNull().default('serious_relationship'), // 'dating' | 'serious_relationship' | 'marriage'
-  termsAccepted: boolean('terms_accepted').notNull().default(false),
-  approvalStatus: text('approval_status').notNull().default('pending'), // 'pending' | 'approved' | 'rejected'
-  moderationReason: text('moderation_reason'),
-  isVisible: boolean('is_visible').notNull().default(true),
-  isSuspended: boolean('is_suspended').notNull().default(false),
-  viewsCount: integer('views_count').notNull().default(0),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const datingProfiles = pgTable(
+  'dating_profiles',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    displayName: text('display_name').notNull(),
+    age: integer('age').notNull(),
+    gender: text('gender').notNull(), // 'male' | 'female'
+    country: text('country').notNull().default('Zimbabwe'),
+    province: text('province').notNull().default(''),
+    city: text('city').notNull(),
+    suburb: text('suburb').notNull(),
+    whatsapp: text('whatsapp').notNull(),
+    photo: text('photo').notNull(),
+    childrenCount: integer('children_count'),
+    hivStatus: text('hiv_status').notNull().default('Prefer not to disclose'),
+    shareHivWithSubscribers: boolean('share_hiv_with_subscribers').notNull().default(false),
+    description: text('description').notNull(),
+    intention: text('intention').notNull().default('serious_relationship'), // 'dating' | 'serious_relationship' | 'marriage'
+    termsAccepted: boolean('terms_accepted').notNull().default(false),
+    approvalStatus: text('approval_status').notNull().default('pending'), // 'pending' | 'approved' | 'rejected'
+    moderationReason: text('moderation_reason'),
+    isVisible: boolean('is_visible').notNull().default(true),
+    isSuspended: boolean('is_suspended').notNull().default(false),
+    viewsCount: integer('views_count').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('dating_profiles_browse_idx').on(
+      table.gender,
+      table.approvalStatus,
+      table.isVisible,
+      table.isSuspended,
+      table.createdAt
+    ),
+  ]
+);
 
 export const paymentTransactions = pgTable('payment_transactions', {
   id: serial('id').primaryKey(),
@@ -297,17 +333,21 @@ export const reports = pgTable('reports', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
-export const notifications = pgTable('notifications', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull(),
-  title: text('title').notNull(),
-  message: text('message').notNull(),
-  category: text('category').notNull(), // 'approval' | 'verification' | 'sponsorship' | 'account' | 'dating' | 'payment'
-  isRead: boolean('is_read').notNull().default(false),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    category: text('category').notNull(), // 'approval' | 'verification' | 'sponsorship' | 'account' | 'dating' | 'payment'
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('notifications_user_read_idx').on(table.userId, table.isRead, table.createdAt)]
+);
 
 export const admins = pgTable('admins', {
   id: serial('id').primaryKey(),
@@ -362,31 +402,38 @@ export interface PostMediaAttachment {
   sizeBytes?: number;
 }
 
-export const socialPosts = pgTable('social_posts', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull(),
-  authorName: text('author_name').notNull(),
-  authorAvatar: text('author_avatar'),
-  country: text('country').notNull().default('Zimbabwe'),
-  province: text('province').notNull().default(''),
-  location: text('location').notNull().default('Harare'),
-  category: text('category').notNull().default('general'), // 'general' | 'community' | 'update'
-  content: text('content').notNull(),
-  imageUrl: text('image_url'),
-  mediaJson: jsonb('media_json').$type<PostMediaAttachment[]>().notNull().default([]),
-  likesCount: integer('likes_count').notNull().default(0),
-  commentsCount: integer('comments_count').notNull().default(0),
-  sharesCount: integer('shares_count').notNull().default(0),
-  viewsCount: integer('views_count').notNull().default(0),
-  isSponsored: boolean('is_sponsored').notNull().default(false),
-  sponsoredUntil: timestamp('sponsored_until'),
-  isApproved: boolean('is_approved').notNull().default(true),
-  editedAt: timestamp('edited_at'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const socialPosts = pgTable(
+  'social_posts',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    authorName: text('author_name').notNull(),
+    authorAvatar: text('author_avatar'),
+    country: text('country').notNull().default('Zimbabwe'),
+    province: text('province').notNull().default(''),
+    location: text('location').notNull().default('Harare'),
+    category: text('category').notNull().default('general'), // 'general' | 'community' | 'update'
+    content: text('content').notNull(),
+    imageUrl: text('image_url'),
+    mediaJson: jsonb('media_json').$type<PostMediaAttachment[]>().notNull().default([]),
+    likesCount: integer('likes_count').notNull().default(0),
+    commentsCount: integer('comments_count').notNull().default(0),
+    sharesCount: integer('shares_count').notNull().default(0),
+    viewsCount: integer('views_count').notNull().default(0),
+    isSponsored: boolean('is_sponsored').notNull().default(false),
+    sponsoredUntil: timestamp('sponsored_until'),
+    isApproved: boolean('is_approved').notNull().default(true),
+    editedAt: timestamp('edited_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('social_posts_feed_idx').on(table.isApproved, table.createdAt),
+    index('social_posts_user_idx').on(table.userId, table.createdAt),
+  ]
+);
 
 export const socialLikes = pgTable(
   'social_likes',
@@ -397,31 +444,66 @@ export const socialLikes = pgTable(
     userId: integer('user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
+    reactionType: text('reaction_type').notNull().default('like'), // 'like' | 'love' | 'haha' | 'wow' | 'support'
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('social_likes_target_user_idx').on(table.targetType, table.targetId, table.userId)]
+  (table) => [
+    uniqueIndex('social_likes_target_user_idx').on(table.targetType, table.targetId, table.userId),
+    index('social_likes_user_idx').on(table.userId),
+  ]
 );
 
-export const socialComments = pgTable('social_comments', {
-  id: serial('id').primaryKey(),
-  targetType: text('target_type').notNull(), // 'social' | 'job' | 'market' | 'house' | 'single'
-  targetId: integer('target_id').notNull(),
-  userId: integer('user_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull(),
-  authorName: text('author_name').notNull(),
-  authorAvatar: text('author_avatar'),
-  content: text('content').notNull(),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const socialComments = pgTable(
+  'social_comments',
+  {
+    id: serial('id').primaryKey(),
+    targetType: text('target_type').notNull(), // 'social' | 'job' | 'market' | 'house' | 'single'
+    targetId: integer('target_id').notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    parentCommentId: integer('parent_comment_id'),
+    authorName: text('author_name').notNull(),
+    authorAvatar: text('author_avatar'),
+    content: text('content').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('social_comments_target_idx').on(table.targetType, table.targetId, table.createdAt),
+    index('social_comments_parent_idx').on(table.parentCommentId),
+  ]
+);
 
-export const socialShares = pgTable('social_shares', {
-  id: serial('id').primaryKey(),
-  targetType: text('target_type').notNull(),
-  targetId: integer('target_id').notNull(),
-  userId: integer('user_id'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const userFollows = pgTable(
+  'user_follows',
+  {
+    id: serial('id').primaryKey(),
+    followerUserId: integer('follower_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    followingUserId: integer('following_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('user_follows_pair_uidx').on(table.followerUserId, table.followingUserId),
+    index('user_follows_follower_idx').on(table.followerUserId),
+    index('user_follows_following_idx').on(table.followingUserId),
+  ]
+);
+
+export const socialShares = pgTable(
+  'social_shares',
+  {
+    id: serial('id').primaryKey(),
+    targetType: text('target_type').notNull(),
+    targetId: integer('target_id').notNull(),
+    userId: integer('user_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('social_shares_target_idx').on(table.targetType, table.targetId)]
+);
 
 export const walletTopups = pgTable('wallet_topups', {
   id: serial('id').primaryKey(),
@@ -535,13 +617,17 @@ export const sponsoredCampaigns = pgTable('sponsored_campaigns', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-export const sponsoredEvents = pgTable('sponsored_events', {
-  id: serial('id').primaryKey(),
-  campaignKey: text('campaign_key').notNull(), // e.g. 'campaign:1' | 'house:4'
-  viewerKey: text('viewer_key').notNull(),
-  eventType: text('event_type').notNull(), // 'impression' | 'click'
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const sponsoredEvents = pgTable(
+  'sponsored_events',
+  {
+    id: serial('id').primaryKey(),
+    campaignKey: text('campaign_key').notNull(), // e.g. 'campaign:1' | 'house:4'
+    viewerKey: text('viewer_key').notNull(),
+    eventType: text('event_type').notNull(), // 'impression' | 'click'
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('sponsored_events_viewer_idx').on(table.viewerKey, table.eventType, table.createdAt)]
+);
 
 export const chatConversations = pgTable(
   'chat_conversations',
@@ -560,23 +646,30 @@ export const chatConversations = pgTable(
   (table) => [uniqueIndex('chat_conversations_pair_idx').on(table.userOneId, table.userTwoId)]
 );
 
-export const chatMessages = pgTable('chat_messages', {
-  id: serial('id').primaryKey(),
-  conversationId: integer('conversation_id')
-    .references(() => chatConversations.id, { onDelete: 'cascade' })
-    .notNull(),
-  senderId: integer('sender_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull(),
-  recipientId: integer('recipient_id')
-    .references(() => users.id, { onDelete: 'cascade' })
-    .notNull(),
-  originalText: text('original_text').notNull(),
-  sourceLanguage: text('source_language').notNull().default('en'),
-  translationsJson: jsonb('translations_json').$type<Record<string, string>>().notNull().default({}),
-  isRead: boolean('is_read').notNull().default(false),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const chatMessages = pgTable(
+  'chat_messages',
+  {
+    id: serial('id').primaryKey(),
+    conversationId: integer('conversation_id')
+      .references(() => chatConversations.id, { onDelete: 'cascade' })
+      .notNull(),
+    senderId: integer('sender_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    recipientId: integer('recipient_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    originalText: text('original_text').notNull(),
+    sourceLanguage: text('source_language').notNull().default('en'),
+    translationsJson: jsonb('translations_json').$type<Record<string, string>>().notNull().default({}),
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('chat_messages_conv_idx').on(table.conversationId, table.createdAt),
+    index('chat_messages_unread_idx').on(table.recipientId, table.isRead),
+  ]
+);
 
 export const translationCache = pgTable('translation_cache', {
   id: serial('id').primaryKey(),

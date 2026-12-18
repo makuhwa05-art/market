@@ -188,22 +188,35 @@ export function sanitizePlatformConfig(input: Partial<PlatformConfig> | undefine
   };
 }
 
+let cachedConfig: { value: PlatformConfig; expiresAtMs: number } | null = null;
+
+export function invalidatePlatformConfigCache(): void {
+  cachedConfig = null;
+}
+
 export async function getPlatformConfig(): Promise<PlatformConfig> {
+  const now = Date.now();
+  if (cachedConfig && cachedConfig.expiresAtMs > now) {
+    return cachedConfig.value;
+  }
+
   const [row] = await db
     .select()
     .from(platformSettings)
     .where(eq(platformSettings.key, CONFIG_KEY))
     .limit(1);
 
-  if (!row?.value) {
-    return DEFAULT_PLATFORM_CONFIG;
+  let resolved = DEFAULT_PLATFORM_CONFIG;
+  if (row?.value) {
+    try {
+      const parsed = JSON.parse(row.value) as Partial<PlatformConfig>;
+      resolved = sanitizePlatformConfig(parsed);
+    } catch {
+      resolved = DEFAULT_PLATFORM_CONFIG;
+    }
   }
-  try {
-    const parsed = JSON.parse(row.value) as Partial<PlatformConfig>;
-    return sanitizePlatformConfig(parsed);
-  } catch {
-    return DEFAULT_PLATFORM_CONFIG;
-  }
+  cachedConfig = { value: resolved, expiresAtMs: now + 20_000 };
+  return resolved;
 }
 
 export async function getPublicPlatformConfigSummary(): Promise<PlatformConfigSummary> {
@@ -438,6 +451,8 @@ export function registerPlatformConfigRoutes(
               updatedAt: new Date(),
             },
           });
+
+        invalidatePlatformConfigCache();
 
         await logAudit({
           actorType: 'admin',

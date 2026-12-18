@@ -14,15 +14,25 @@
     --blueyad-border: #e5eaf1;
   }
 
-  html {
+  html, body {
     font-family: var(--font-body);
     background-color: #f7f9fc;
     color: #14213d;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+    scroll-behavior: smooth;
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
+  }
+
+  button, a, [role="button"], select {
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled), [role="button"] {
+    cursor: pointer;
   }
 }
 
@@ -32,6 +42,11 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.scroll-smooth-touch {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 
 @keyframes blueyadSplashIn {
@@ -81,6 +96,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html, body {
+    scroll-behavior: auto;
+  }
   .blueyad-splash-card,
   .blueyad-splash-bar,
   .blueyad-emblem-beat {

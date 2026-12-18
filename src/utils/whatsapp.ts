@@ -37,6 +37,16 @@ export function isValidZimbabwePhone(input: string): boolean {
   return /^\+263\d{8,10}$/.test(normalized);
 }
 
+export function isValidWhatsAppPhone(input: string): boolean {
+  const cleaned = String(input || '').replace(/[^\d+]/g, '');
+  if (!cleaned) return false;
+  if (cleaned.startsWith('+')) {
+    return /^\+\d{8,15}$/.test(cleaned);
+  }
+  const normalized = normalizeZimbabwePhone(cleaned);
+  return /^\+263\d{8,10}$/.test(normalized);
+}
+
 export function formatZimbabwePhoneDisplay(phone: string): string {
   if (!phone) return 'Not set';
   const normalized = normalizeZimbabwePhone(phone);
@@ -47,8 +57,18 @@ export function formatZimbabwePhoneDisplay(phone: string): string {
 }
 
 export function buildWhatsAppUrl(phone: string, message: string): string {
-  const normalized = normalizeZimbabwePhone(phone);
+  const cleaned = String(phone || '').replace(/[^\d+]/g, '');
+  const normalized = cleaned.startsWith('+') ? cleaned : normalizeZimbabwePhone(phone);
   const digitsOnly = normalized.replace(/^\+/, '');
+  return `https://wa.me/${digitsOnly}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildSafeWhatsAppUrl(phone: string | null | undefined, message: string): string | null {
+  if (!phone || !isValidWhatsAppPhone(phone)) return null;
+  const cleaned = String(phone).replace(/[^\d+]/g, '');
+  const normalized = cleaned.startsWith('+') ? cleaned : normalizeZimbabwePhone(cleaned);
+  const digitsOnly = normalized.replace(/^\+/, '');
+  if (!/^\d{8,15}$/.test(digitsOnly)) return null;
   return `https://wa.me/${digitsOnly}?text=${encodeURIComponent(message)}`;
 }
 
@@ -68,26 +88,35 @@ export function buildDatingWhatsAppMessage(
   return `Hi ${targetName}, I saw your profile on BLUEYAD Singles (${senderName} from ${senderCity}) and would love to connect and get to know you.`;
 }
 
-export function buildJobWhatsAppMessage(title: string, employer: string, location: string): string {
-  return `Hello, I am applying for the ${title} position at ${employer} (${location}) listed on BLUEYAD.`;
+export function buildJobWhatsAppMessage(title: string, refOrEmployer: number | string, location?: string): string {
+  if (typeof refOrEmployer === 'number') {
+    return `Hi, I'm interested in this job opportunity "${title}" (Ref #${refOrEmployer}). Please share more details.`;
+  }
+  return `Hi, I'm interested in this job opportunity "${title}" at ${refOrEmployer}${location ? ` (${location})` : ''}. Please share more details.`;
 }
 
 export function buildMarketWhatsAppMessage(
   title: string,
-  price: number,
-  currency: string,
-  location: string
+  refOrPrice: number,
+  currency?: string,
+  location?: string
 ): string {
-  return `Hello, I am interested in "${title}" (${currency} ${price}) in ${location} listed on BLUEYAD. Is it still available?`;
+  if (!currency && !location) {
+    return `Hi, I'm interested in your product "${title}" (Ref #${refOrPrice}). Is it still available?`;
+  }
+  return `Hi, I'm interested in your product "${title}" (${currency ?? 'USD'} ${refOrPrice}${location ? `, ${location}` : ''}). Is it still available?`;
 }
 
 export function buildHouseWhatsAppMessage(
   title: string,
-  suburb: string,
-  city: string,
-  price: number
+  refOrSuburb: number | string,
+  city?: string,
+  price?: number
 ): string {
-  return `Hello Landlord, I am interested in renting "${title}" in ${suburb}, ${city} ($${price}/month) listed on BLUEYAD. Is it available for viewing?`;
+  if (typeof refOrSuburb === 'number') {
+    return `Hi, I'm interested in your property "${title}" (Ref #${refOrSuburb}). Is it still available?`;
+  }
+  return `Hi, I'm interested in your property "${title}" in ${refOrSuburb}${city ? `, ${city}` : ''}${price ? ` ($${price}/mo)` : ''}. Is it still available?`;
 }
 
 export function formatTimeAgo(value: string | number | Date): string {

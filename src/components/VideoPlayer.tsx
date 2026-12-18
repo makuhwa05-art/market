@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Pause, Play, Trash2, Volume2, VolumeX } from 'lucide-react';
-import { resolveAssetUrl } from '../utils/assetResolver';
+import { resolveAssetUrl, resolveThumbUrl } from '../utils/assetResolver';
 
 interface VideoPlayerProps {
   src: string;
@@ -17,13 +17,42 @@ export function VideoPlayer({
   onExpand,
   onDelete,
 }: VideoPlayerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [nearViewport, setNearViewport] = useState(false);
 
   const resolvedSrc = resolveAssetUrl(src) || src;
-  const resolvedPoster = poster ? resolveAssetUrl(poster) : undefined;
+  const resolvedPoster = poster ? resolveThumbUrl(poster, 480) ?? resolveAssetUrl(poster) : undefined;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setNearViewport(true);
+          } else {
+            const videoEl = videoRef.current;
+            if (videoEl && !videoEl.paused) {
+              videoEl.pause();
+            }
+          }
+        }
+      },
+      { rootMargin: '200px 0px', threshold: 0.1 }
+    );
+
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   const togglePlay = () => {
     const el = videoRef.current;
@@ -65,13 +94,14 @@ export function VideoPlayer({
 
   return (
     <div
+      ref={containerRef}
       className={`relative rounded-xl overflow-hidden bg-slate-950 border border-[#E5EAF1] group ${className}`}
     >
       <video
         ref={videoRef}
-        src={resolvedSrc}
+        src={nearViewport || playing ? resolvedSrc : undefined}
         poster={resolvedPoster}
-        preload="metadata"
+        preload="none"
         muted={muted}
         playsInline
         controls
@@ -79,7 +109,7 @@ export function VideoPlayer({
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
         onError={() => setFailed(true)}
-        className="w-full max-h-[440px] object-contain mx-auto bg-black"
+        className="w-full max-h-[440px] object-contain mx-auto bg-black aspect-video"
       />
 
       {/* Quick Top Controls (Play/Pause indicator, Mute/Unmute, Fullscreen, Delete) */}

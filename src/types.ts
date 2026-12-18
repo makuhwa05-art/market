@@ -1,8 +1,19 @@
 export type TabType = 'social' | 'singles' | 'jobs' | 'houses' | 'market';
 export type SocialItemType = 'social' | 'house' | 'single' | 'job' | 'market';
-export type SocialCategoryFilter = 'all' | 'general' | 'houses' | 'singles' | 'jobs' | 'market';
+export type SocialCategoryFilter =
+  | 'all'
+  | 'general'
+  | 'reels'
+  | 'following'
+  | 'houses'
+  | 'singles'
+  | 'jobs'
+  | 'market';
 
 export type FeedSortMode = 'recommended' | 'popular' | 'latest';
+
+export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'support';
+export type ReactionSummary = Record<ReactionType, number>;
 
 export interface MediaAttachment {
   type: 'image' | 'video';
@@ -20,6 +31,8 @@ export interface SocialFeedItem {
   authorName: string;
   authorAvatar: string | null;
   authorVerified: boolean;
+  authorFollowedByMe?: boolean;
+  authorFollowersCount?: number;
   country?: string;
   province?: string;
   location: string;
@@ -40,6 +53,8 @@ export interface SocialFeedItem {
   viewsCount?: number;
   popularityScore?: number;
   likedByMe: boolean;
+  myReaction?: ReactionType | null;
+  reactionSummary?: ReactionSummary;
   savedByMe?: boolean;
   meta: {
     price?: number;
@@ -65,6 +80,7 @@ export interface SocialComment {
   targetType: SocialItemType;
   targetId: number;
   userId: number;
+  parentCommentId?: number | null;
   authorName: string;
   authorAvatar: string | null;
   authorVerified?: boolean;
@@ -193,6 +209,7 @@ export interface UserProfile {
   bio?: string | null;
   avatar: string | null;
   datingOptIn?: 'unset' | 'yes' | 'no';
+  registeredGender?: 'male' | 'female' | null;
   verificationStatus: VerificationStatus;
   verificationNote: string | null;
   accountStatus: AccountStatus;
@@ -257,16 +274,72 @@ export interface PublicUserProfileData {
     id: number;
     fullName: string;
     city: string;
+    country?: string;
     bio: string | null;
     avatar: string | null;
     isVerified: boolean;
     verificationStatus: VerificationStatus;
+    profileViewsCount?: number;
+    followersCount?: number;
+    followingCount?: number;
+    followedByMe?: boolean;
     createdAt: string;
   };
   posts: SocialFeedItem[];
   jobs: JobListing[];
   houses: HouseListing[];
   marketItems: MarketListing[];
+}
+
+export interface UserDashboardData {
+  overview: {
+    totalSocialPosts: number;
+    totalPostViews: number;
+    totalListingViews: number;
+    profileViews: number;
+    totalWallViews: number;
+    viewsLast7Days: number;
+    totalLikesReceived: number;
+    totalCommentsReceived: number;
+    totalShares: number;
+    followersCount: number;
+    followingCount: number;
+    activeAds: number;
+    pendingAds: number;
+    approvedAds: number;
+    rejectedAds: number;
+    activeSubscriptions: number;
+    walletBalanceUsd: number;
+  };
+  myPosts: SocialFeedItem[];
+  myJobs: JobListing[];
+  myHouses: HouseListing[];
+  myMarket: MarketListing[];
+  mySubscriptions: DatingSubscription[];
+  datingSelectionsCount: number;
+  myPayments: PaymentTransaction[];
+  myTopups: WalletTopupItem[];
+  myWalletTransactions: WalletTransaction[];
+}
+
+export interface AdminSocialPost {
+  id: number;
+  userId: number;
+  authorName: string;
+  authorAvatar: string | null;
+  country: string;
+  location: string;
+  category: string;
+  content: string;
+  images: string[];
+  media: MediaAttachment[];
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  viewsCount: number;
+  isSponsored: boolean;
+  isApproved: boolean;
+  createdAt: string;
 }
 
 export interface NotificationDeliveryLogItem {

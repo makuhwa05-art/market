@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Home, ShoppingBag } from 'lucide-react';
-import { resolveAssetUrl } from '../utils/assetResolver';
+import { resolveAssetUrl, resolveThumbUrl } from '../utils/assetResolver';
 
 interface ListingImageProps {
   src?: string;
@@ -8,13 +8,28 @@ interface ListingImageProps {
   variant: 'market' | 'house';
   className?: string;
   photoCount?: number;
+  priority?: boolean;
+  thumbWidth?: 320 | 480 | 640;
 }
 
-export function ListingImage({ src, alt, variant, className = '', photoCount = 0 }: ListingImageProps) {
-  const [failed, setFailed] = useState(false);
-  const resolvedSrc = resolveAssetUrl(src);
+export function ListingImage({
+  src,
+  alt,
+  variant,
+  className = '',
+  photoCount = 0,
+  priority = false,
+  thumbWidth = 480,
+}: ListingImageProps) {
+  const [failedThumb, setFailedThumb] = useState(false);
+  const [failedFull, setFailedFull] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
-  if (!resolvedSrc || failed) {
+  const thumbSrc = resolveThumbUrl(src, thumbWidth);
+  const fallbackSrc = resolveAssetUrl(src);
+  const activeSrc = !failedThumb ? thumbSrc : fallbackSrc;
+
+  if (!activeSrc || failedFull) {
     return (
       <div
         className={`relative aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] flex flex-col items-center justify-center text-slate-400 select-none ${className}`}
@@ -30,14 +45,27 @@ export function ListingImage({ src, alt, variant, className = '', photoCount = 0
   }
 
   return (
-    <div className={`relative aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] flex items-center justify-center ${className}`}>
+    <div
+      className={`relative aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] flex items-center justify-center ${className}`}
+    >
       <img
-        src={resolvedSrc}
+        src={activeSrc}
         alt={alt}
-        loading="lazy"
+        loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
+        fetchPriority={priority ? 'high' : 'auto'}
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.015]"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          if (!failedThumb && fallbackSrc && fallbackSrc !== thumbSrc) {
+            setFailedThumb(true);
+          } else {
+            setFailedFull(true);
+          }
+        }}
+        className={`w-full h-full object-contain transition-all duration-300 group-hover:scale-[1.015] ${
+          loaded ? 'opacity-100' : 'opacity-85'
+        }`}
       />
       {photoCount > 1 && (
         <span className="absolute bottom-2.5 right-2.5 bg-slate-900/75 text-white text-xs font-medium px-2 py-0.5 rounded-md tabular-nums">

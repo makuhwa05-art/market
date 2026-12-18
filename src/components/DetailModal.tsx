@@ -21,9 +21,8 @@ import {
   buildHouseWhatsAppMessage,
   buildJobWhatsAppMessage,
   buildMarketWhatsAppMessage,
-  buildWhatsAppUrl,
+  buildSafeWhatsAppUrl,
   formatTimeAgo,
-  formatZimbabwePhoneDisplay,
 } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { MediaViewerModal } from './MediaViewerModal';
@@ -125,26 +124,17 @@ export function DetailModal({
     lifecycle === 'rented' ||
     lifecycle === 'expired';
 
-  let waHref = '#';
-  let waLabel = 'CONTACT ON WHATSAPP';
+  let waHref: string | null = null;
+  const waLabel = 'CHAT ON WHATSAPP';
   if (selection.type === 'job') {
     const j = selection.item;
-    waHref = buildWhatsAppUrl(j.whatsapp, buildJobWhatsAppMessage(j.title, j.employer, j.location));
-    waLabel = 'APPLY ON WHATSAPP';
+    waHref = buildSafeWhatsAppUrl(j.whatsapp, buildJobWhatsAppMessage(j.title, j.id));
   } else if (selection.type === 'market') {
     const m = selection.item;
-    waHref = buildWhatsAppUrl(
-      m.whatsapp,
-      buildMarketWhatsAppMessage(m.title, m.price, m.currency, m.location)
-    );
-    waLabel = 'CONTACT SELLER ON WHATSAPP';
+    waHref = buildSafeWhatsAppUrl(m.whatsapp, buildMarketWhatsAppMessage(m.title, m.id));
   } else {
     const h = selection.item;
-    waHref = buildWhatsAppUrl(
-      h.whatsapp,
-      buildHouseWhatsAppMessage(h.title, h.suburb, h.city, h.price)
-    );
-    waLabel = 'CONTACT LANDLORD ON WHATSAPP';
+    waHref = buildSafeWhatsAppUrl(h.whatsapp, buildHouseWhatsAppMessage(h.title, h.id));
   }
 
   const handleSubmitReport = async (e: React.FormEvent) => {
@@ -557,8 +547,8 @@ export function DetailModal({
                 </span>
               )}
             </span>
-            <span className="tabular-nums font-medium text-slate-700">
-              {formatZimbabwePhoneDisplay(selection.item.whatsapp)}
+            <span className="tabular-nums font-medium text-slate-400">
+              Ref #{selection.item.id}
             </span>
           </div>
 
@@ -629,7 +619,7 @@ export function DetailModal({
             <span className="w-full min-h-[48px] px-5 inline-flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 text-sm font-semibold tracking-wide">
               LISTING MARKED {lifecycle.toUpperCase()}
             </span>
-          ) : (
+          ) : waHref ? (
             <a
               href={waHref}
               target="_blank"
@@ -642,11 +632,15 @@ export function DetailModal({
                   }).catch(() => {});
                 }
               }}
-              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold tracking-wide transition-colors"
+              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] active:bg-[#10469A] active:scale-[0.99] text-white text-sm font-semibold tracking-wide transition-all duration-150 cursor-pointer"
             >
               <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
               {waLabel}
             </a>
+          ) : (
+            <span className="w-full min-h-[48px] px-5 inline-flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 text-sm font-semibold">
+              WhatsApp Unavailable
+            </span>
           )}
         </div>
       </div>

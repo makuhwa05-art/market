@@ -3,14 +3,20 @@ import {
   BadgeCheck,
   Briefcase,
   Calendar,
+  Eye,
   Home,
   MapPin,
   MessageSquare,
   ShoppingBag,
+  UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { MediaAttachment, PublicUserProfileData } from '../types';
+import { resolveThumbUrl } from '../utils/assetResolver';
+import { getCachedData, setCachedData } from '../utils/localCache';
 import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { DetailSelection } from './DetailModal';
 import { ListingImage } from './ListingImage';
@@ -21,6 +27,7 @@ interface PublicProfileModalProps {
   userId: number | null;
   currentUserId?: number | null;
   onOpenChat?: (userId: number) => void;
+  onRequireAuth?: () => void;
   onClose: () => void;
   onOpenListing: (selection: DetailSelection) => void;
 }
@@ -31,12 +38,15 @@ export function PublicProfileModal({
   userId,
   currentUserId = null,
   onOpenChat,
+  onRequireAuth,
   onClose,
   onOpenListing,
 }: PublicProfileModalProps) {
+  const { authHeaders } = useAuth();
   const [data, setData] = useState<PublicUserProfileData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [followLoading, setFollowLoading] = useState(false);
   const [tab, setTab] = useState<PublicSectionTab>('all');
   const [viewerState, setViewerState] = useState<{
     items: MediaAttachment[];
@@ -50,30 +60,102 @@ export function PublicProfileModal({
       return;
     }
     let cancelled = false;
-    setLoading(true);
+    const cacheKey = `public_profile:${userId}`;
     setError('');
     setTab('all');
-    fetch(`/api/users/${userId}/public-profile`)
+
+    let hadCache = false;
+    getCachedData<PublicUserProfileData>(cacheKey).then((cached) => {
+      if (!cancelled && cached?.data) {
+        hadCache = true;
+        setData(cached.data);
+        setLoading(false);
+      } else if (!cancelled) {
+        setLoading(true);
+      }
+    });
+
+    fetch(`/api/users/${userId}/public-profile`, {
+      headers: { ...authHeaders() },
+    })
       .then(async (res) => {
         const body = await res.json();
         if (!res.ok) throw new Error(body.error || 'Could not load public profile.');
         return body as PublicUserProfileData;
       })
       .then((profileData) => {
-        if (!cancelled) setData(profileData);
+        if (!cancelled) {
+          setData(profileData);
+          void setCachedData(cacheKey, profileData, 6 * 60 * 60 * 1000);
+        }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !hadCache) {
           setError(err instanceof Error ? err.message : 'Unable to load profile.');
         }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+
+    // Record anonymized wall/profile view (backend handles owner exclusion, 24h dedup & bot filtering)
+    fetch('/api/feed/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ targetType: 'profile', targetId: userId }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => {
+        if (!cancelled && v?.counted && typeof v.viewsCount === 'number') {
+          setData((prev) =>
+            prev
+              ? { ...prev, profile: { ...prev.profile, profileViewsCount: v.viewsCount } }
+              : prev
+          );
+        }
+      })
+      .catch(() => {});
+
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, authHeaders]);
+
+  const handleToggleFollow = async () => {
+    if (!data) return;
+    if (!currentUserId) {
+      if (onRequireAuth) {
+        onClose();
+        onRequireAuth();
+      }
+      return;
+    }
+    if (currentUserId === data.profile.id || followLoading) return;
+    setFollowLoading(true);
+    try {
+      const res = await fetch(`/api/users/${data.profile.id}/follow`, {
+        method: 'POST',
+        headers: { ...authHeaders() },
+      });
+      const body = await res.json();
+      if (res.ok) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                profile: {
+                  ...prev.profile,
+                  followedByMe: Boolean(body.following),
+                  followersCount: Number(body.followersCount ?? prev.profile.followersCount ?? 0),
+                },
+              }
+            : prev
+        );
+      }
+    } finally {
+      setFollowLoading(false);
+    }
+  };
 
   if (!userId) return null;
 
@@ -147,8 +229,9 @@ export function PublicProfileModal({
                       className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-white shadow-xs shrink-0 bg-[#EAF3FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]"
                     >
                       <img
-                        src={data.profile.avatar}
+                        src={resolveThumbUrl(data.profile.avatar, 160) ?? data.profile.avatar}
                         alt={data.profile.fullName}
+                        decoding="async"
                         className="w-full h-full object-contain bg-[#EAF3FF]"
                       />
                     </button>
@@ -177,20 +260,46 @@ export function PublicProfileModal({
                         )}
                       </div>
 
-                      {currentUserId && currentUserId !== data.profile.id && onOpenChat && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const uid = data.profile.id;
-                            onClose();
-                            onOpenChat(uid);
-                          }}
-                          className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                          Message
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {currentUserId !== data.profile.id && (
+                          <button
+                            type="button"
+                            disabled={followLoading}
+                            onClick={handleToggleFollow}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                              data.profile.followedByMe
+                                ? 'bg-[#EAF3FF] text-[#1455B8] border border-[#CFE2FF] hover:bg-[#D8E8FF]'
+                                : 'bg-[#1877F2] hover:bg-[#1455B8] text-white'
+                            }`}
+                          >
+                            {data.profile.followedByMe ? (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                                Following
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                Follow
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {currentUserId && currentUserId !== data.profile.id && onOpenChat && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const uid = data.profile.id;
+                              onClose();
+                              onOpenChat(uid);
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E5EAF1] hover:bg-[#EAF3FF] hover:text-[#1455B8] text-[#14213D] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                            Message
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
@@ -218,8 +327,22 @@ export function PublicProfileModal({
                   </div>
                 </div>
 
+                {/* Network & Wall Views Summary */}
+                <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#E5EAF1] text-xs text-[#64748B]">
+                  <span className="tabular-nums">
+                    <strong className="text-[#14213D]">{data.profile.followersCount ?? 0}</strong> Followers
+                  </span>
+                  <span className="tabular-nums">
+                    <strong className="text-[#14213D]">{data.profile.followingCount ?? 0}</strong> Following
+                  </span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Eye className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                    <strong className="text-[#14213D]">{data.profile.profileViewsCount ?? 0}</strong> Profile Views
+                  </span>
+                </div>
+
                 {/* Activity summary */}
-                <div className="grid grid-cols-4 gap-2 pt-3 border-t border-[#E5EAF1] text-center">
+                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#E5EAF1] text-center">
                   <div className="bg-white rounded-xl p-2 border border-[#E5EAF1]">
                     <p className="text-sm font-extrabold text-[#1877F2] tabular-nums">
                       {data.posts.length}
@@ -343,8 +466,10 @@ export function PublicProfileModal({
                                       className="block w-full rounded-lg overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]"
                                     >
                                       <img
-                                        src={m.url}
+                                        src={resolveThumbUrl(m.url, 480) ?? m.url}
                                         alt="Social post"
+                                        loading="lazy"
+                                        decoding="async"
                                         className="w-full max-h-72 object-contain mx-auto"
                                       />
                                     </button>
@@ -353,9 +478,13 @@ export function PublicProfileModal({
                               </div>
                             )}
                             <div className="flex items-center gap-4 text-xs text-[#64748B] pt-1">
-                              <span className="tabular-nums">{post.likesCount} likes</span>
                               <span className="inline-flex items-center gap-1 tabular-nums">
-                                <MessageSquare className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                {post.viewsCount ?? 0} views
+                              </span>
+                              <span className="tabular-nums">{post.likesCount} reactions</span>
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
                                 {post.commentsCount} comments
                               </span>
                             </div>

@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useOnlineStatus, usePWAInstall } from '../hooks/useRealtimeAndPWA';
 import {
   SUPPORTED_LANGUAGES,
   normalizeLanguageCode,
@@ -51,6 +52,11 @@ import type {
   WalletTopupMethod,
 } from '../types';
 import { compressImageFile } from '../utils/imageCompression';
+import {
+  clearBlueyadDeviceCache,
+  getDeviceCacheStats,
+  type DeviceCacheStats,
+} from '../utils/localCache';
 import {
   formatShortDate,
   formatTimeAgo,
@@ -76,6 +82,7 @@ interface AuthProfileModalProps {
   paymentInstructions: string;
   onClose: () => void;
   onAuthSuccess?: () => void;
+  onToast?: (message: string) => void;
   onEditListing?: (target: EditTarget) => void;
   onListingChanged?: () => void;
   onOpenSingles?: () => void;
@@ -147,6 +154,7 @@ export function AuthProfileModal({
   paymentInstructions,
   onClose,
   onAuthSuccess,
+  onToast,
   onEditListing,
   onListingChanged,
   onOpenSingles,
@@ -266,6 +274,23 @@ export function AuthProfileModal({
 
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  // Device Cache & PWA Install state
+  const { queuedCount } = useOnlineStatus();
+  const { canPromptInstall, isInstalled, canShowIosGuide, promptInstall } = usePWAInstall();
+  const [cacheStats, setCacheStats] = useState<DeviceCacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+
+  const refreshCacheStats = useCallback(async () => {
+    const stats = await getDeviceCacheStats();
+    setCacheStats(stats);
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && tab === 'profile') {
+      void refreshCacheStats();
+    }
+  }, [isOpen, tab, refreshCacheStats, queuedCount]);
 
   const loadWalletTopups = useCallback(async () => {
     if (!user) return;
@@ -627,6 +652,7 @@ export function AuthProfileModal({
         );
       } else {
         setSuccessMsg('Profile saved.');
+        onToast?.('Your profile and preferences have been saved.');
         onAuthSuccess?.();
         if (options?.closeOnSuccess) {
           onClose();
@@ -655,6 +681,10 @@ export function AuthProfileModal({
       }
       updateUser(data.user);
       setSuccessMsg('Verification request submitted! An administrator will review your profile.');
+      onToast?.('Verification request submitted for admin review.');
+      if (!onboardingStep) {
+        onClose();
+      }
     } catch {
       setError('Network error requesting verification.');
     } finally {
@@ -850,9 +880,9 @@ export function AuthProfileModal({
         setTopupProof(null);
         setTopupProofInfo('');
         setTopupOpen(false);
-        setSuccessMsg(
-          `Top-up request for $${parsedAmt.toFixed(2)} USD submitted! Your wallet will be credited once an administrator approves it.`
-        );
+        const submitMsg = `Top-up request for $${parsedAmt.toFixed(2)} USD submitted! Your wallet will be credited once an administrator approves it.`;
+        setSuccessMsg(submitMsg);
+        onToast?.(submitMsg);
       }
     } catch {
       setError('Network error submitting wallet top-up.');
@@ -878,7 +908,9 @@ export function AuthProfileModal({
         setTopupGatewayRedirect(null);
         setTopupOpen(false);
         await Promise.all([refreshProfile(), loadWalletTopups()]);
-        setSuccessMsg('Payment verified! Your BLUEYAD wallet balance has been credited.');
+        const paidMsg = 'Payment verified! Your BLUEYAD wallet balance has been credited.';
+        setSuccessMsg(paidMsg);
+        onToast?.(paidMsg);
       } else {
         setError(data.error || `Payment status: ${data.gatewayStatus || data.status || 'Pending'}.`);
         await loadWalletTopups();
@@ -1658,7 +1690,7 @@ export function AuthProfileModal({
               </button>
             </div>
           ) : tab === 'profile' ? (
-            <form onSubmit={(e) => handleSaveProfile(e)} className="space-y-4">
+            <form onSubmit={(e) => handleSaveProfile(e, { closeOnSuccess: true })} className="space-y-4">
               {/* Account Setup Progress Strip */}
               <div className="grid grid-cols-3 gap-2">
                 <div className="px-2.5 py-2 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-[11px] font-semibold text-[#1455B8] flex items-center gap-1.5">
@@ -2258,6 +2290,79 @@ export function AuthProfileModal({
                 )}
               </div>
 
+              {/* Device Cache & Offline App Controls */}
+              <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#14213D]">
+                      Device Cache &amp; App Storage
+                    </h3>
+                    <p className="text-[11px] text-[#64748B]">
+                      Speeds up feeds on mobile data. Wallet, payments &amp; private chats are never cached.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={clearingCache}
+                    onClick={async () => {
+                      setClearingCache(true);
+                      await clearBlueyadDeviceCache();
+                      await refreshCacheStats();
+                      setClearingCache(false);
+                      setSuccessMsg('Cached feed pages and images cleared from device storage.');
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg border border-[#E5EAF1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#14213D] disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {clearingCache ? 'Clearing...' : 'Clear Cached Data'}
+                  </button>
+                </div>
+
+                {cacheStats && (
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Feed Pages</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {cacheStats.cachedPages}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Cached Images</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {cacheStats.imageCacheEntries}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#E5EAF1]">
+                      <div className="text-[10px] text-[#64748B]">Sync Queue</div>
+                      <div className="font-bold text-[#14213D] tabular-nums">
+                        {cacheStats.queuedActions}
+                        {cacheStats.approxMb > 0 ? ` · ${cacheStats.approxMb}MB` : ''}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {canPromptInstall && (
+                  <button
+                    type="button"
+                    onClick={() => void promptInstall()}
+                    className="w-full min-h-[38px] rounded-lg bg-[#EAF3FF] hover:bg-[#D9E9FF] border border-[#C5DCFD] text-[#1455B8] text-xs font-bold"
+                  >
+                    Install BLUEYAD App to Home Screen
+                  </button>
+                )}
+                {isInstalled && (
+                  <p className="text-[11px] font-semibold text-[#1455B8]">
+                    Running as installed BLUEYAD App.
+                  </p>
+                )}
+                {canShowIosGuide && !isInstalled && (
+                  <p className="text-[11px] text-[#64748B]">
+                    Install on iPhone/iPad: tap Safari&apos;s Share button, then choose{' '}
+                    <strong>Add to Home Screen</strong>.
+                  </p>
+                )}
+              </div>
+
               <div className="pt-2 flex flex-col gap-2.5">
                 <button
                   type="submit"
@@ -2686,6 +2791,7 @@ export function AuthProfileModal({
             setCheckoutOpen(false);
             setSponsorTarget(null);
             setSuccessMsg(msg);
+            onToast?.(msg);
             loadMyListings();
             onListingChanged?.();
           }}

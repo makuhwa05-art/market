@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Bookmark,
   Briefcase,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
   Heart,
   Home,
   Languages,
@@ -14,25 +16,29 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  RefreshCw,
   Search,
   ShoppingBag,
   Sparkles,
   User as UserIcon,
   Users,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AuthProfileModal, type AccountModalTab } from './components/AuthProfileModal';
-import { ChatModal } from './components/ChatModal';
-import { DetailModal, type DetailSelection } from './components/DetailModal';
+import type { AccountModalTab } from './components/AuthProfileModal';
+import type { DetailSelection } from './components/DetailModal';
 import { HouseCard, JobCard, MarketCard } from './components/ListingCards';
 import { LocationSelector, type LocationValue } from './components/LocationSelector';
-import { PostModal, type EditTarget } from './components/PostModal';
-import { PublicProfileModal } from './components/PublicProfileModal';
-import { SinglesSection } from './components/SinglesSection';
+import type { EditTarget } from './components/PostModal';
 import { SocialFeed } from './components/SocialFeed';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import {
+  useOnlineStatus,
+  usePWAInstall,
+  usePWAUpdate,
+  useRealtimeEvent,
+} from './hooks/useRealtimeAndPWA';
 import {
   SUPPORTED_LANGUAGES,
   normalizeLanguageCode,
@@ -52,6 +58,38 @@ import type {
   SavedListingItem,
   TabType,
 } from './types';
+import { resolveThumbUrl } from './utils/assetResolver';
+import {
+  enqueueOfflineAction,
+  getCachedData,
+  removeCachedKeysByPrefix,
+  setCachedData,
+} from './utils/localCache';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AuthProfileModal = lazy(() =>
+  import('./components/AuthProfileModal').then((m) => ({ default: m.AuthProfileModal }))
+);
+const ChatModal = lazy(() =>
+  import('./components/ChatModal').then((m) => ({ default: m.ChatModal }))
+);
+const DetailModal = lazy(() =>
+  import('./components/DetailModal').then((m) => ({ default: m.DetailModal }))
+);
+const PostModal = lazy(() =>
+  import('./components/PostModal').then((m) => ({ default: m.PostModal }))
+);
+const PublicProfileModal = lazy(() =>
+  import('./components/PublicProfileModal').then((m) => ({ default: m.PublicProfileModal }))
+);
+const SinglesSection = lazy(() =>
+  import('./components/SinglesSection').then((m) => ({ default: m.SinglesSection }))
+);
+const UserDashboardModal = lazy(() =>
+  import('./components/UserDashboardModal').then((m) => ({ default: m.UserDashboardModal }))
+);
 
 function MainApp({
   onOpenAdmin,
@@ -71,7 +109,13 @@ function MainApp({
     logout,
   } = useAuth();
   const [activeTab, setActiveTab] = useState<TabType>('social');
+  const [visitedTabs, setVisitedTabs] = useState<Set<TabType>>(() => new Set(['social']));
+  const tabScrollRef = useRef<Record<string, number>>({});
   const [socialRefreshKey, setSocialRefreshKey] = useState(0);
+  const { online, queuedCount } = useOnlineStatus();
+  const { canPromptInstall, promptInstall } = usePWAInstall();
+  const { needRefresh, applyUpdate, dismiss: dismissUpdate } = usePWAUpdate();
+  const [backgroundListingSync, setBackgroundListingSync] = useState(false);
 
   // Dynamic metadata (categories + sponsorship plans + dating & payment capabilities)
   const [meta, setMeta] = useState<PlatformMeta>({
@@ -136,7 +180,22 @@ function MainApp({
   const [publicProfileUserId, setPublicProfileUserId] = useState<number | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
+  const [actionToast, setActionToast] = useState<string>('');
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showActionToast = useCallback((message: string) => {
+    if (!message) return;
+    setActionToast(message);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setActionToast('');
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -149,11 +208,22 @@ function MainApp({
   }, []);
 
   const loadMeta = useCallback(async () => {
+    const cachedMeta = await getCachedData<PlatformMeta>('meta');
+    if (cachedMeta?.data) {
+      setMeta(cachedMeta.data);
+      setMetaLoaded(true);
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setMetaLoaded(true);
+      return;
+    }
+
     try {
       const res = await fetch('/api/meta');
       if (!res.ok) return;
       const data = await res.json();
-      setMeta({
+      const normalizedMeta: PlatformMeta = {
         siteName: data.siteName || 'BLUEYAD',
         siteTagline: data.siteTagline || 'CONNECT. DISCOVER. GROW.',
         siteDescription: data.siteDescription || 'Your world. Your people. Your opportunities.',
@@ -174,9 +244,11 @@ function MainApp({
         datingAllowHivDisclosure: data.datingAllowHivDisclosure !== false,
         paymentCapabilities: data.paymentCapabilities,
         paymentInstructions: data.paymentInstructions ?? '',
-      });
+      };
+      setMeta(normalizedMeta);
+      void setCachedData('meta', normalizedMeta, 6 * 60 * 60 * 1000);
     } catch {
-      // keep fallback categories
+      // keep cached or fallback categories
     } finally {
       setMetaLoaded(true);
     }
@@ -220,8 +292,8 @@ function MainApp({
   }, []);
 
   useEffect(() => {
-    const minTimer = window.setTimeout(() => setSplashMinElapsed(true), 550);
-    const maxTimer = window.setTimeout(() => setMetaLoaded(true), 2400);
+    const minTimer = window.setTimeout(() => setSplashMinElapsed(true), 180);
+    const maxTimer = window.setTimeout(() => setMetaLoaded(true), 950);
     return () => {
       window.clearTimeout(minTimer);
       window.clearTimeout(maxTimer);
@@ -232,7 +304,7 @@ function MainApp({
 
   useEffect(() => {
     if (!splashExiting) return;
-    const hideTimer = window.setTimeout(() => setSplashVisible(false), 320);
+    const hideTimer = window.setTimeout(() => setSplashVisible(false), 260);
     return () => window.clearTimeout(hideTimer);
   }, [splashExiting]);
 
@@ -311,29 +383,72 @@ function MainApp({
   }, [user, authHeaders]);
 
   const handleSelectTab = (tab: TabType) => {
-    setActiveTab(tab);
-    setCategoryFilter('All');
-    setPage(1);
+    if (tab !== activeTab) {
+      tabScrollRef.current[activeTab] = window.scrollY;
+      setVisitedTabs((prev) => {
+        if (prev.has(tab)) return prev;
+        const next = new Set(prev);
+        next.add(tab);
+        return next;
+      });
+      setActiveTab(tab);
+      setCategoryFilter('All');
+      setPage(1);
+      window.requestAnimationFrame(() => {
+        const targetY = tabScrollRef.current[tab] ?? 0;
+        window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
+      });
+    }
     setProfileMenuOpen(false);
   };
 
   const fetchFeed = useCallback(async () => {
     if (activeTab === 'singles' || activeTab === 'social') return;
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams();
-      if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      if (locationFilter.country !== 'All') params.set('country', locationFilter.country);
-      if (locationFilter.province !== 'All') params.set('province', locationFilter.province);
-      if (locationFilter.city !== 'All') params.set('location', locationFilter.city);
-      params.set('sort', sortMode);
-      if (categoryFilter !== 'All') {
-        params.set(activeTab === 'houses' ? 'propertyType' : 'category', categoryFilter);
-      }
-      params.set('page', String(page));
-      params.set('limit', '12');
+    const params = new URLSearchParams();
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    if (locationFilter.country !== 'All') params.set('country', locationFilter.country);
+    if (locationFilter.province !== 'All') params.set('province', locationFilter.province);
+    if (locationFilter.city !== 'All') params.set('location', locationFilter.city);
+    params.set('sort', sortMode);
+    if (categoryFilter !== 'All') {
+      params.set(activeTab === 'houses' ? 'propertyType' : 'category', categoryFilter);
+    }
+    params.set('page', String(page));
+    params.set('limit', '12');
 
+    const cacheKey = `listings:${activeTab}:${params.toString()}`;
+    let hasCached = false;
+    setError('');
+
+    const cached = await getCachedData<{
+      items: JobListing[] | MarketListing[] | HouseListing[];
+      total: number;
+      totalPages: number;
+    }>(cacheKey);
+
+    if (cached?.data && Array.isArray(cached.data.items)) {
+      hasCached = true;
+      if (activeTab === 'jobs') setJobs(cached.data.items as JobListing[]);
+      else if (activeTab === 'market') setMarketItems(cached.data.items as MarketListing[]);
+      else setHouses(cached.data.items as HouseListing[]);
+      setTotalItems(Number(cached.data.total ?? cached.data.items.length));
+      setTotalPages(Math.max(1, Number(cached.data.totalPages ?? 1)));
+      setLoading(false);
+      setBackgroundListingSync(true);
+    } else {
+      setLoading(true);
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setLoading(false);
+      setBackgroundListingSync(false);
+      if (!hasCached) {
+        setError('You are offline and these listings are not cached on this device yet.');
+      }
+      return;
+    }
+
+    try {
       const endpoint =
         activeTab === 'jobs'
           ? '/api/jobs'
@@ -344,32 +459,50 @@ function MainApp({
       const res = await fetch(`${endpoint}?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not load listings.');
+        if (!hasCached) setError(data.error || 'Could not load listings.');
         return;
       }
 
+      const incoming = data.items ?? [];
       if (activeTab === 'jobs') {
-        setJobs(data.items ?? []);
+        setJobs(incoming);
       } else if (activeTab === 'market') {
-        setMarketItems(data.items ?? []);
+        setMarketItems(incoming);
       } else {
-        setHouses(data.items ?? []);
+        setHouses(incoming);
       }
-      setTotalItems(Number(data.total ?? 0));
-      setTotalPages(Math.max(1, Number(data.totalPages ?? 1)));
+      const nextTotal = Number(data.total ?? 0);
+      const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+      setTotalItems(nextTotal);
+      setTotalPages(nextTotalPages);
+      void setCachedData(cacheKey, {
+        items: incoming,
+        total: nextTotal,
+        totalPages: nextTotalPages,
+      });
     } catch {
-      setError('Unable to reach server. Please check your connection and try again.');
+      if (!hasCached) {
+        setError('Unable to reach server. Please check your connection and try again.');
+      }
     } finally {
       setLoading(false);
+      setBackgroundListingSync(false);
     }
   }, [activeTab, searchQuery, locationFilter, sortMode, categoryFilter, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchFeed();
-    }, 150);
+      void fetchFeed();
+    }, 80);
     return () => clearTimeout(timer);
   }, [fetchFeed]);
+
+  useRealtimeEvent(['listing:moderated'], () => {
+    void removeCachedKeysByPrefix('listings:');
+    if (activeTab === 'jobs' || activeTab === 'houses' || activeTab === 'market') {
+      void fetchFeed();
+    }
+  });
 
   const handleDeleteListing = async (type: TabType, id: number) => {
     const endpoint =
@@ -430,6 +563,14 @@ function MainApp({
       else next.add(key);
       return next;
     });
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction('saved_toggle', { targetType, targetId });
+      setBannerMsg('Bookmark saved offline — will sync automatically when back online.');
+      return;
+    }
+
+    let serverRejected = false;
     try {
       const res = await fetch('/api/saved/toggle', {
         method: 'POST',
@@ -440,6 +581,7 @@ function MainApp({
         body: JSON.stringify({ targetType, targetId }),
       });
       if (!res.ok) {
+        serverRejected = true;
         throw new Error('Failed');
       }
       const data = await res.json();
@@ -450,12 +592,16 @@ function MainApp({
         return next;
       });
     } catch {
-      setSavedKeys((prev) => {
-        const next = new Set(prev);
-        if (wasSaved) next.add(key);
-        else next.delete(key);
-        return next;
-      });
+      if (serverRejected) {
+        setSavedKeys((prev) => {
+          const next = new Set(prev);
+          if (wasSaved) next.add(key);
+          else next.delete(key);
+          return next;
+        });
+      } else {
+        await enqueueOfflineAction('saved_toggle', { targetType, targetId });
+      }
     }
   };
 
@@ -693,8 +839,9 @@ function MainApp({
               >
                 {user?.avatar ? (
                   <img
-                    src={user.avatar}
+                    src={resolveThumbUrl(user.avatar, 160) ?? user.avatar}
                     alt={user.fullName}
+                    decoding="async"
                     className="w-6 h-6 rounded-full object-contain bg-[#F7F9FC] shrink-0"
                   />
                 ) : (
@@ -731,6 +878,17 @@ function MainApp({
                       </div>
 
                       <div className="py-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setDashboardOpen(true);
+                          }}
+                          className="w-full min-h-[40px] px-4 text-left text-xs font-bold text-[#14213D] hover:bg-[#EAF3FF] flex items-center gap-2.5"
+                        >
+                          <LayoutDashboard className="w-4 h-4 text-[#1877F2]" />
+                          My Dashboard
+                        </button>
                         <button
                           type="button"
                           onClick={() => openAccountModal('profile')}
@@ -793,6 +951,19 @@ function MainApp({
                             </span>
                           )}
                         </button>
+                        {canPromptInstall && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              void promptInstall();
+                            }}
+                            className="w-full min-h-[40px] px-4 text-left text-xs font-semibold text-[#1455B8] bg-[#EAF3FF]/40 hover:bg-[#EAF3FF] flex items-center gap-2.5"
+                          >
+                            <Download className="w-4 h-4 text-[#1877F2]" />
+                            Install BLUEYAD App
+                          </button>
+                        )}
                       </div>
 
                       <div className="pt-1 border-t border-[#E5EAF1]">
@@ -919,6 +1090,51 @@ function MainApp({
           </section>
         )}
 
+        {!online && (
+          <div
+            role="status"
+            className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900"
+          >
+            <span className="inline-flex items-center gap-2 font-semibold">
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              Offline mode — showing cached content on your device.
+            </span>
+            {queuedCount > 0 && (
+              <span className="text-[11px] font-bold text-amber-800 tabular-nums">
+                {queuedCount} queued {queuedCount === 1 ? 'action' : 'actions'} waiting to sync
+              </span>
+            )}
+          </div>
+        )}
+
+        {needRefresh && (
+          <div
+            role="status"
+            className="bg-[#14213D] text-white rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="inline-flex items-center gap-2 font-semibold">
+              <RefreshCw className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
+              A faster version of BLUEYAD is ready.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={applyUpdate}
+                className="min-h-[34px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white font-bold"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={dismissUpdate}
+                className="min-h-[34px] px-2.5 rounded-lg text-slate-300 hover:text-white"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        )}
+
         {bannerMsg && (
           <div className="bg-[#EAF3FF] border border-[#CFE2FF] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#14213D]">
             <span>{bannerMsg}</span>
@@ -932,7 +1148,8 @@ function MainApp({
           </div>
         )}
 
-        {activeTab === 'social' ? (
+        {/* Visited Tab 1: Social Feed (kept mounted via hidden CSS for 0ms switching & scroll retention) */}
+        <div className={activeTab === 'social' ? 'block' : 'hidden'}>
           <SocialFeed
             refreshTrigger={socialRefreshKey}
             savedKeys={savedKeys}
@@ -942,6 +1159,7 @@ function MainApp({
               setChatRecipientId(uid);
               setChatOpen(true);
             }}
+            onOpenDashboard={() => setDashboardOpen(true)}
             onNavigateTab={handleSelectTab}
             onOpenDetail={(sel) => setDetailSelection(sel)}
             onOpenPostModal={openNewPostModal}
@@ -953,20 +1171,50 @@ function MainApp({
               else openAccountModal('profile');
             }}
           />
-        ) : activeTab === 'singles' ? (
-          <SinglesSection
-            key={singlesKey}
-            datingPackages={meta.datingPackages ?? []}
-            datingEnabled={meta.datingEnabled !== false}
-            allowHivDisclosure={meta.datingAllowHivDisclosure !== false}
-            paymentCapabilities={meta.paymentCapabilities}
-            paymentInstructions={meta.paymentInstructions}
-            onRequireAuth={() =>
-              openAccountModal('profile', 'Sign in or create an account to access the optional 18+ Singles section.')
-            }
-          />
-        ) : (
-          <>
+        </div>
+
+        {/* Visited Tab 2: Singles (lazy-loaded on first visit & kept mounted thereafter) */}
+        {visitedTabs.has('singles') && (
+          <div className={activeTab === 'singles' ? 'block' : 'hidden'}>
+            <Suspense
+              fallback={
+                <div className="bg-white border border-[#E5EAF1] rounded-2xl p-6 space-y-4 animate-pulse">
+                  <div className="h-6 bg-slate-200 rounded w-1/3" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className="h-64 bg-slate-100 rounded-xl" />
+                    ))}
+                  </div>
+                </div>
+              }
+            >
+              <SinglesSection
+                key={singlesKey}
+                datingPackages={meta.datingPackages ?? []}
+                datingEnabled={meta.datingEnabled !== false}
+                allowHivDisclosure={meta.datingAllowHivDisclosure !== false}
+                paymentCapabilities={meta.paymentCapabilities}
+                paymentInstructions={meta.paymentInstructions}
+                onRequireAuth={() =>
+                  openAccountModal('profile', 'Sign in or create an account to access the optional 18+ Singles section.')
+                }
+                onExitSingles={(reason) => {
+                  handleSelectTab('social');
+                  showActionToast(reason);
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {/* Visited Tabs 3 & 4 (+ Marketplace): Jobs, Houses & Market */}
+        <div
+          className={
+            activeTab === 'jobs' || activeTab === 'houses' || activeTab === 'market'
+              ? 'block space-y-5'
+              : 'hidden'
+          }
+        >
             {/* Dedicated Jobs, Houses, or Marketplace View */}
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
@@ -987,11 +1235,18 @@ function MainApp({
                   Verified &amp; moderated listings · Direct WhatsApp contact
                 </p>
               </div>
-              {!loading && (
-                <span className="text-xs font-medium text-[#64748B] tabular-nums">
-                  {totalItems} {totalItems === 1 ? 'listing' : 'listings'}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {backgroundListingSync && (
+                  <span className="text-[11px] font-semibold text-[#1455B8] bg-[#EAF3FF] px-2.5 py-1 rounded-md">
+                    Updating...
+                  </span>
+                )}
+                {!loading && (
+                  <span className="text-xs font-medium text-[#64748B] tabular-nums">
+                    {totalItems} {totalItems === 1 ? 'listing' : 'listings'}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Search & Location Filter Bar */}
@@ -1244,8 +1499,7 @@ function MainApp({
                 )}
               </>
             )}
-          </>
-        )}
+        </div>
 
         <footer className="pt-8 pb-4 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
           <span>
@@ -1322,109 +1576,162 @@ function MainApp({
         </div>
       </nav>
 
-      {/* Modals */}
-      <DetailModal
-        selection={detailSelection}
-        currentUserId={user?.id ?? null}
-        isSaved={
-          detailSelection
-            ? savedKeys.has(`${detailSelection.type}:${detailSelection.item.id}`)
-            : false
-        }
-        onToggleSave={
-          detailSelection
-            ? () => handleToggleSave(detailSelection.type, detailSelection.item.id)
-            : undefined
-        }
-        onViewAuthor={(uid) => setPublicProfileUserId(uid)}
-        onClose={() => setDetailSelection(null)}
-        onEdit={(sel) => openEditModal(sel)}
-      />
+      {/* Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {detailSelection && (
+          <DetailModal
+            selection={detailSelection}
+            currentUserId={user?.id ?? null}
+            isSaved={savedKeys.has(`${detailSelection.type}:${detailSelection.item.id}`)}
+            onToggleSave={() => handleToggleSave(detailSelection.type, detailSelection.item.id)}
+            onViewAuthor={(uid) => setPublicProfileUserId(uid)}
+            onClose={() => setDetailSelection(null)}
+            onEdit={(sel) => openEditModal(sel)}
+          />
+        )}
 
-      <PublicProfileModal
-        userId={publicProfileUserId}
-        currentUserId={user?.id ?? null}
-        onOpenChat={(uid) => {
-          setPublicProfileUserId(null);
-          setChatRecipientId(uid);
-          setChatOpen(true);
-        }}
-        onClose={() => setPublicProfileUserId(null)}
-        onOpenListing={(sel) => setDetailSelection(sel)}
-      />
+        {publicProfileUserId !== null && (
+          <PublicProfileModal
+            userId={publicProfileUserId}
+            currentUserId={user?.id ?? null}
+            onOpenChat={(uid) => {
+              setPublicProfileUserId(null);
+              setChatRecipientId(uid);
+              setChatOpen(true);
+            }}
+            onRequireAuth={() => {
+              setPublicProfileUserId(null);
+              openAccountModal('profile', 'Sign in to follow members and message privately.');
+            }}
+            onClose={() => setPublicProfileUserId(null)}
+            onOpenListing={(sel) => setDetailSelection(sel)}
+          />
+        )}
 
-      <ChatModal
-        isOpen={chatOpen}
-        initialRecipientId={chatRecipientId}
-        onClose={() => setChatOpen(false)}
-      />
+        {dashboardOpen && (
+          <UserDashboardModal
+            isOpen={dashboardOpen}
+            onClose={() => setDashboardOpen(false)}
+            onToast={showActionToast}
+            onOpenAuthModal={(tab, openTopup) => openAccountModal(tab, undefined, openTopup)}
+            onNavigateTab={(tab) => handleSelectTab(tab)}
+            onOpenNewPost={openNewPostModal}
+            onEditListing={(target) => openEditModal(target)}
+            onOpenListingDetail={(sel) => setDetailSelection(sel)}
+            onOpenChat={() => {
+              setChatRecipientId(null);
+              setChatOpen(true);
+            }}
+            onDataChanged={() => {
+              void fetchFeed();
+              setSocialRefreshKey((k) => k + 1);
+            }}
+          />
+        )}
 
-      <PostModal
-        isOpen={postModalOpen}
-        editTarget={editTarget}
-        defaultTab={activeTab === 'singles' || activeTab === 'social' ? 'jobs' : activeTab}
-        jobCategories={meta.categories.job}
-        marketCategories={meta.categories.market}
-        houseTypes={meta.categories.house}
-        onClose={() => {
-          setPostModalOpen(false);
-          setEditTarget(null);
-        }}
-        onRequireAuth={() => {
-          setResumePostAfterAuth(true);
-          setPostModalOpen(false);
-          openAccountModal('profile', 'Sign in or create an account to publish and manage your listing.');
-        }}
-        onSaved={(tab, message) => {
-          setActiveTab(tab);
-          setCategoryFilter('All');
-          setPage(1);
-          setBannerMsg(message);
-          fetchFeed();
-          setSocialRefreshKey((k) => k + 1);
-        }}
-      />
+        {chatOpen && (
+          <ChatModal
+            isOpen={chatOpen}
+            initialRecipientId={chatRecipientId}
+            onClose={() => setChatOpen(false)}
+          />
+        )}
 
-      <AuthProfileModal
-        isOpen={authModalOpen}
-        initialTab={authInitialTab}
-        initialOpenTopup={authInitialOpenTopup}
-        promptMessage={authPrompt}
-        sponsorshipPlans={meta.sponsorshipPlans}
-        paymentCapabilities={meta.paymentCapabilities}
-        paymentInstructions={meta.paymentInstructions}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setAuthInitialOpenTopup(false);
-          setAuthPrompt(undefined);
-          setResumePostAfterAuth(false);
-        }}
-        onAuthSuccess={() => {
-          if (resumePostAfterAuth) {
-            setResumePostAfterAuth(false);
-            setAuthModalOpen(false);
-            setPostModalOpen(true);
-          } else {
-            // Redirect to Social Feed after Sign In / Registration
-            setActiveTab('social');
-            setSocialRefreshKey((k) => k + 1);
-            loadSavedKeys();
-          }
-        }}
-        onEditListing={(target) => openEditModal(target)}
-        onListingChanged={() => {
-          fetchFeed();
-          setSocialRefreshKey((k) => k + 1);
-        }}
-        onOpenSavedItem={handleOpenSavedItem}
-        onSavedChanged={() => loadSavedKeys()}
-        onOpenSingles={() => handleSelectTab('singles')}
-        onOpenChat={() => {
-          setAuthModalOpen(false);
-          setChatRecipientId(null);
-          setChatOpen(true);
-        }}
-      />
+        {postModalOpen && (
+          <PostModal
+            isOpen={postModalOpen}
+            editTarget={editTarget}
+            defaultTab={activeTab === 'singles' || activeTab === 'social' ? 'jobs' : activeTab}
+            jobCategories={meta.categories.job}
+            marketCategories={meta.categories.market}
+            houseTypes={meta.categories.house}
+            onClose={() => {
+              setPostModalOpen(false);
+              setEditTarget(null);
+            }}
+            onRequireAuth={() => {
+              setResumePostAfterAuth(true);
+              setPostModalOpen(false);
+              openAccountModal('profile', 'Sign in or create an account to publish and manage your listing.');
+            }}
+            onSaved={(tab, message) => {
+              handleSelectTab(tab);
+              setCategoryFilter('All');
+              setPage(1);
+              setBannerMsg(message);
+              showActionToast(message);
+              void fetchFeed();
+              setSocialRefreshKey((k) => k + 1);
+            }}
+          />
+        )}
+
+        {authModalOpen && (
+          <AuthProfileModal
+            isOpen={authModalOpen}
+            initialTab={authInitialTab}
+            initialOpenTopup={authInitialOpenTopup}
+            promptMessage={authPrompt}
+            sponsorshipPlans={meta.sponsorshipPlans}
+            paymentCapabilities={meta.paymentCapabilities}
+            paymentInstructions={meta.paymentInstructions}
+            onClose={() => {
+              setAuthModalOpen(false);
+              setAuthInitialOpenTopup(false);
+              setAuthPrompt(undefined);
+              setResumePostAfterAuth(false);
+            }}
+            onAuthSuccess={() => {
+              if (resumePostAfterAuth) {
+                setResumePostAfterAuth(false);
+                setAuthModalOpen(false);
+                setPostModalOpen(true);
+              } else {
+                // Redirect to Social Feed after Sign In / Registration
+                handleSelectTab('social');
+                setSocialRefreshKey((k) => k + 1);
+                loadSavedKeys();
+              }
+            }}
+            onToast={showActionToast}
+            onEditListing={(target) => openEditModal(target)}
+            onListingChanged={() => {
+              void fetchFeed();
+              setSocialRefreshKey((k) => k + 1);
+            }}
+            onOpenSavedItem={handleOpenSavedItem}
+            onSavedChanged={() => loadSavedKeys()}
+            onOpenSingles={() => handleSelectTab('singles')}
+            onOpenChat={() => {
+              setAuthModalOpen(false);
+              setChatRecipientId(null);
+              setChatOpen(true);
+            }}
+          />
+        )}
+      </Suspense>
+
+      {/* Non-blocking Smart Completion Toast */}
+      {actionToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 bg-[#14213D] text-white border border-[#1877F2]/40 rounded-xl px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2 text-xs sm:text-sm font-medium">
+            <CheckCircle2 className="w-4 h-4 text-[#60A5FA] shrink-0" aria-hidden="true" />
+            <span>{actionToast}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionToast('')}
+            aria-label="Dismiss notification"
+            className="text-slate-300 hover:text-white shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1506,13 +1813,21 @@ function AppShell() {
 
   if (isAdminRoute) {
     return (
-      <AdminDashboard
-        adminToken={adminToken}
-        currentAdmin={currentAdmin}
-        onAdminAuthenticated={handleAdminAuthenticated}
-        onAdminSignOut={handleAdminSignOut}
-        onExitAdmin={navigateToPublic}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#F7F9FC] flex items-center justify-center p-6 text-sm font-semibold text-[#14213D]">
+            Loading BLUEYAD Admin Dashboard...
+          </div>
+        }
+      >
+        <AdminDashboard
+          adminToken={adminToken}
+          currentAdmin={currentAdmin}
+          onAdminAuthenticated={handleAdminAuthenticated}
+          onAdminSignOut={handleAdminSignOut}
+          onExitAdmin={navigateToPublic}
+        />
+      </Suspense>
     );
   }
 

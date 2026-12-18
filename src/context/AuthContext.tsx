@@ -2,6 +2,12 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { normalizeLanguageCode, translateUi, type SupportedLanguageCode } from '../i18n/translations';
+import {
+  ensureRealtimeStream,
+  flushOfflineQueue,
+  setRealtimeAuthToken,
+  useRealtimeEvent,
+} from '../hooks/useRealtimeAndPWA';
 import type {
   NotificationItem,
   PlatformConfigSummary,
@@ -269,14 +275,80 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [syncWithBackend]);
 
   useEffect(() => {
+    ensureRealtimeStream();
+    setRealtimeAuthToken(token);
+  }, [token]);
+
+  useRealtimeEvent(
+    ['notification:new'],
+    (ev) => {
+      if (!user) return;
+      const incoming = ev.payload as Partial<NotificationItem> & { userId?: number };
+      if (incoming.userId && incoming.userId !== user.id) return;
+      if (typeof incoming.id === 'number') {
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === incoming.id)) return prev;
+          const item: NotificationItem = {
+            id: incoming.id!,
+            userId: incoming.userId ?? user.id,
+            title: String(incoming.title ?? 'Update'),
+            message: String(incoming.message ?? ''),
+            category: String(incoming.category ?? 'account'),
+            isRead: false,
+            createdAt: String(incoming.createdAt ?? new Date().toISOString()),
+          };
+          setUnreadCount((c) => c + 1);
+          return [item, ...prev].slice(0, 40);
+        });
+      } else {
+        setUnreadCount((c) => c + 1);
+      }
+    },
+    Boolean(user)
+  );
+
+  useRealtimeEvent(
+    ['chat:message'],
+    (ev) => {
+      if (!user) return;
+      const p = ev.payload as {
+        senderId?: number;
+        recipientId?: number;
+      };
+      if (p.recipientId === user.id) {
+        setChatUnreadCount((c) => c + 1);
+      }
+    },
+    Boolean(user)
+  );
+
+  useEffect(() => {
     if (!user) {
       setChatUnreadCount(0);
       return;
     }
     refreshChatUnread();
-    const timer = window.setInterval(refreshChatUnread, 30000);
-    return () => window.clearInterval(timer);
-  }, [user, refreshChatUnread]);
+    // Flush any safe social/bookmark actions queued while offline
+    void flushOfflineQueue(authHeaders);
+
+    const onOnline = () => {
+      void flushOfflineQueue(authHeaders);
+      refreshChatUnread();
+    };
+    window.addEventListener('online', onOnline);
+
+    // Gentle visibility-aware fallback poll (SSE handles instant updates)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshChatUnread();
+      }
+    }, 60_000);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(timer);
+    };
+  }, [user, refreshChatUnread, authHeaders]);
 
   const setLanguage = useCallback(
     async (lang: SupportedLanguageCode) => {

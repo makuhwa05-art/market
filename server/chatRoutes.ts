@@ -7,6 +7,7 @@ import { checkActionQuota, getPlatformConfig } from './limitsAndConfig.ts';
 import { notifyUser } from './repository.ts';
 import { createRateLimiter, getClientIp } from './security.ts';
 import { translateTextWithGemini } from './translateService.ts';
+import { emitRealtimeEvent } from './realtimeBus.ts';
 
 type DbUser = typeof users.$inferSelect;
 
@@ -357,20 +358,34 @@ export function registerChatRoutes(
         category: 'chat',
       });
 
-      res.status(201).json({
-        message: {
-          id: created.id,
-          conversationId: created.conversationId,
-          senderId: created.senderId,
-          recipientId: created.recipientId,
-          originalText: created.originalText,
-          sourceLanguage: created.sourceLanguage,
-          translatedText: null,
-          targetLanguage: sourceLang,
-          translationsJson: created.translationsJson,
-          isRead: created.isRead,
-          createdAt: created.createdAt.toISOString(),
+      const serializedMessage = {
+        id: created.id,
+        conversationId: created.conversationId,
+        senderId: created.senderId,
+        recipientId: created.recipientId,
+        originalText: created.originalText,
+        sourceLanguage: created.sourceLanguage,
+        translatedText: null,
+        targetLanguage: sourceLang,
+        translationsJson: created.translationsJson,
+        isRead: created.isRead,
+        createdAt: created.createdAt.toISOString(),
+      };
+
+      emitRealtimeEvent({
+        type: 'chat:message',
+        targetUserIds: [recipient.id, user.id],
+        payload: {
+          conversationId: conv.id,
+          senderId: user.id,
+          recipientId: recipient.id,
+          preview,
+          message: serializedMessage,
         },
+      });
+
+      res.status(201).json({
+        message: serializedMessage,
       });
     } catch (err) {
       console.error('Send chat message error:', err);

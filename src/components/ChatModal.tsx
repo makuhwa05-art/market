@@ -9,8 +9,10 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeEvent } from '../hooks/useRealtimeAndPWA';
 import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { ChatConversationItem, ChatMessageItem } from '../types';
+import { resolveThumbUrl } from '../utils/assetResolver';
 import { formatTimeAgo } from '../utils/whatsapp';
 
 interface ChatModalProps {
@@ -81,9 +83,38 @@ export function ChatModal({ isOpen, initialRecipientId = null, onClose }: ChatMo
     }
   }, [isOpen, user, initialRecipientId, loadConversations, loadThread]);
 
+  useRealtimeEvent(
+    ['chat:message'],
+    (ev) => {
+      if (!isOpen || !user) return;
+      const payload = ev.payload as {
+        senderId?: number;
+        recipientId?: number;
+        message?: ChatMessageItem;
+      };
+      const incoming = payload.message;
+      if (incoming && selectedUserId) {
+        const belongsToActiveThread =
+          (incoming.senderId === selectedUserId && incoming.recipientId === user.id) ||
+          (incoming.senderId === user.id && incoming.recipientId === selectedUserId);
+        if (belongsToActiveThread) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+          );
+          if (incoming.senderId === selectedUserId) {
+            refreshChatUnread();
+          }
+        }
+      }
+      void loadConversations();
+    },
+    isOpen && Boolean(user)
+  );
+
   useEffect(() => {
     if (!isOpen || !user || !selectedUserId) return;
     const interval = window.setInterval(() => {
+      if (document.hidden) return;
       fetch(`/api/chat/messages/${selectedUserId}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
@@ -93,7 +124,7 @@ export function ChatModal({ isOpen, initialRecipientId = null, onClose }: ChatMo
           }
         })
         .catch(() => {});
-    }, 8000);
+    }, 30_000);
     return () => window.clearInterval(interval);
   }, [isOpen, user, selectedUserId, authHeaders, refreshChatUnread]);
 
@@ -274,8 +305,10 @@ export function ChatModal({ isOpen, initialRecipientId = null, onClose }: ChatMo
                     >
                       {c.otherUser.avatar ? (
                         <img
-                          src={c.otherUser.avatar}
+                          src={resolveThumbUrl(c.otherUser.avatar, 160)}
                           alt={c.otherUser.fullName}
+                          loading="lazy"
+                          decoding="async"
                           className="w-9 h-9 rounded-full object-contain bg-white border border-[#E5EAF1] shrink-0"
                         />
                       ) : (

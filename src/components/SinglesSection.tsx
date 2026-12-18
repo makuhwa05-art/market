@@ -48,6 +48,7 @@ interface SinglesSectionProps {
   paymentCapabilities?: PaymentCapabilities;
   paymentInstructions: string;
   onRequireAuth: () => void;
+  onExitSingles?: (reason: string) => void;
 }
 
 const INTENTION_LABEL: Record<string, string> = {
@@ -63,6 +64,7 @@ export function SinglesSection({
   paymentCapabilities,
   paymentInstructions,
   onRequireAuth,
+  onExitSingles,
 }: SinglesSectionProps) {
   const { user, updateUser, authHeaders, language, t, detectedLocation } = useAuth();
 
@@ -275,11 +277,56 @@ export function SinglesSection({
         method: 'DELETE',
         headers: authHeaders(),
       }).catch(() => {});
+      await fetch('/api/auth/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          fullName: user.fullName,
+          phone: user.phone,
+          whatsapp: user.whatsapp || user.phone,
+          country: user.country || 'Zimbabwe',
+          province: user.province || 'Harare',
+          city: user.city || 'Harare',
+          suburb: user.suburb || '',
+          preferredLanguage: user.preferredLanguage || 'en',
+          autoTranslateChat: user.autoTranslateChat !== false,
+          bio: user.bio || '',
+          avatar: user.avatar || null,
+          datingOptIn: 'no',
+        }),
+      }).catch(() => {});
       updateUser({ ...user, datingOptIn: 'no' });
       setMyProfile(null);
-      setNotice('You have opted out of the Singles section. You can join anytime.');
+      setEditingProfile(false);
+      const msg = '18+ Singles is turned off. Returning you to BLUEYAD Social — you can opt in anytime from Singles or Profile Settings.';
+      setNotice(msg);
+      onExitSingles?.(msg);
     } else {
-      updateUser({ ...user, datingOptIn: 'yes' });
+      const res = await fetch('/api/auth/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          fullName: user.fullName,
+          phone: user.phone,
+          whatsapp: user.whatsapp || user.phone,
+          country: user.country || 'Zimbabwe',
+          province: user.province || 'Harare',
+          city: user.city || 'Harare',
+          suburb: user.suburb || '',
+          preferredLanguage: user.preferredLanguage || 'en',
+          autoTranslateChat: user.autoTranslateChat !== false,
+          bio: user.bio || '',
+          avatar: user.avatar || null,
+          datingOptIn: 'yes',
+        }),
+      }).catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.user) updateUser(data.user);
+        else updateUser({ ...user, datingOptIn: 'yes' });
+      } else {
+        updateUser({ ...user, datingOptIn: 'yes' });
+      }
       setEditingProfile(true);
     }
   };

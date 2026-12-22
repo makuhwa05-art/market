@@ -1415,7 +1415,7 @@ export function SocialFeed({
     const authorLabel =
       item.itemType === 'single' ? item.authorName : formatDisplayName(item.authorName);
     const shareTitle = item.title || `${authorLabel} on BLUEYAD`;
-    const shareUrl = `${window.location.origin}/?item=${encodeURIComponent(item.id)}`;
+    const shareUrl = `${window.location.origin}/post/${encodeURIComponent(item.id)}`;
 
     try {
       if (typeof navigator !== 'undefined' && navigator.share) {

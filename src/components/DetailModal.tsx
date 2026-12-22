@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
   Bookmark,
+  Check,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -11,6 +12,7 @@ import {
   Maximize2,
   MessageCircle,
   Pencil,
+  Share2,
   User,
   X,
 } from 'lucide-react';
@@ -69,6 +71,7 @@ export function DetailModal({
   const [reportSent, setReportSent] = useState(false);
   const [reportError, setReportError] = useState('');
   const [viewsCount, setViewsCount] = useState<number>(0);
+  const [copiedShare, setCopiedShare] = useState(false);
 
   // On-demand translation state
   const [translatedDesc, setTranslatedDesc] = useState<string | null>(null);
@@ -111,7 +114,28 @@ export function DetailModal({
         })
         .catch(() => {});
     }
+    setCopiedShare(false);
   }, [selection, authHeaders]);
+
+  const handleShareListing = async () => {
+    if (!selection) return;
+    const shareUrl = `${window.location.origin}/post/${encodeURIComponent(`${selection.type}:${selection.item.id}`)}`;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({
+          title: `${selection.item.title} | BLUEYAD`,
+          text: (selection.item.description || '').slice(0, 140),
+          url: shareUrl,
+        });
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+      setCopiedShare(true);
+      window.setTimeout(() => setCopiedShare(false), 2200);
+    } catch {
+      // User dismissed share dialog
+    }
+  };
 
   if (!selection) return null;
 
@@ -254,7 +278,24 @@ export function DetailModal({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={handleShareListing}
+              className="min-h-[40px] px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            >
+              {copiedShare ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                  <span className="text-emerald-700">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Share
+                </>
+              )}
+            </button>
             {onToggleSave && (
               <button
                 type="button"

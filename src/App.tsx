@@ -88,6 +88,9 @@ const PostModal = lazy(() =>
 const PublicProfileModal = lazy(() =>
   import('./components/PublicProfileModal').then((m) => ({ default: m.PublicProfileModal }))
 );
+const SharedPostModal = lazy(() =>
+  import('./components/SharedPostModal').then((m) => ({ default: m.SharedPostModal }))
+);
 const SinglesSection = lazy(() =>
   import('./components/SinglesSection').then((m) => ({ default: m.SinglesSection }))
 );
@@ -97,6 +100,20 @@ const SponsorPostModal = lazy(() =>
 const UserDashboardModal = lazy(() =>
   import('./components/UserDashboardModal').then((m) => ({ default: m.UserDashboardModal }))
 );
+
+function parseSharedItemKeyFromLocation(): string | null {
+  const pathMatch = window.location.pathname.match(/^\/post\/([^/]+)\/?$/i);
+  if (pathMatch) {
+    try {
+      return decodeURIComponent(pathMatch[1]);
+    } catch {
+      return pathMatch[1];
+    }
+  }
+  const params = new URLSearchParams(window.location.search);
+  const queryItem = params.get('item');
+  return queryItem ? queryItem.trim() : null;
+}
 
 function MainApp({
   onOpenAdmin,
@@ -188,6 +205,7 @@ function MainApp({
   const [detailSelection, setDetailSelection] = useState<DetailSelection | null>(null);
   const [resumePostAfterAuth, setResumePostAfterAuth] = useState(false);
   const [publicProfileUserId, setPublicProfileUserId] = useState<number | null>(null);
+  const [sharedPostItem, setSharedPostItem] = useState<SocialFeedItem | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
   const [dashboardOpen, setDashboardOpen] = useState(false);
@@ -302,15 +320,50 @@ function MainApp({
     }
   }, []);
 
-  // Open PublicProfileModal when navigating directly to /@username.<id> or /profile/<id>
+  const clearSharedItemUrl = useCallback(() => {
+    const isPostPath = /^\/post\/[^/]+\/?$/i.test(window.location.pathname);
+    const params = new URLSearchParams(window.location.search);
+    if (isPostPath) {
+      window.history.replaceState({}, '', '/');
+    } else if (params.has('item')) {
+      params.delete('item');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
+    }
+  }, []);
+
+  // Open PublicProfileModal or shared post/listing modal from direct URL (/post/:key, /?item=:key, /@username.<id>)
   useEffect(() => {
+    let active = true;
     const syncFromPath = () => {
       const uid = parseProfileUserIdFromPath(window.location.pathname);
-      if (uid) setPublicProfileUserId(uid);
+      if (uid) {
+        setPublicProfileUserId(uid);
+        return;
+      }
+      const sharedKey = parseSharedItemKeyFromLocation();
+      if (!sharedKey) return;
+      fetch(`/api/social/item/${encodeURIComponent(sharedKey)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data) return;
+          if (data.item) {
+            setSharedPostItem(data.item as SocialFeedItem);
+          } else if (
+            (data.type === 'job' || data.type === 'house' || data.type === 'market') &&
+            data.rawItem
+          ) {
+            setDetailSelection({ type: data.type, item: data.rawItem } as DetailSelection);
+          }
+        })
+        .catch(() => {});
     };
     syncFromPath();
     window.addEventListener('popstate', syncFromPath);
-    return () => window.removeEventListener('popstate', syncFromPath);
+    return () => {
+      active = false;
+      window.removeEventListener('popstate', syncFromPath);
+    };
   }, []);
 
   useEffect(() => {
@@ -330,13 +383,19 @@ function MainApp({
     return () => window.clearTimeout(hideTimer);
   }, [splashExiting]);
 
-  // Sync dynamic Site Title & Favicon whenever branding updates
+  // Sync dynamic Site Title & Favicon whenever branding or active shared view updates
   useEffect(() => {
     const brandName = meta.siteName || 'BLUEYAD';
     const tagline = meta.siteTagline || 'CONNECT. DISCOVER. GROW.';
-    document.title = `${brandName} — ${tagline}`;
+    if (sharedPostItem) {
+      document.title = `${formatDisplayName(sharedPostItem.authorName)} on ${brandName}`;
+    } else if (detailSelection) {
+      document.title = `${detailSelection.item.title} | ${brandName}`;
+    } else {
+      document.title = `${brandName} — ${tagline}`;
+    }
     applySiteFavicon(meta.siteFavicon);
-  }, [meta.siteName, meta.siteTagline, meta.siteFavicon]);
+  }, [meta.siteName, meta.siteTagline, meta.siteFavicon, sharedPostItem, detailSelection]);
 
   // Apply updated branding in real time across open tabs without page reload
   useRealtimeEvent(['branding:updated'], (ev) => {
@@ -912,6 +971,70 @@ function MainApp({
                 setAuthModalOpen(false);
                 setChatRecipientId(null);
                 setChatOpen(true);
+              }}
+            />
+          )}
+
+          {sharedPostItem && (
+            <SharedPostModal
+              item={sharedPostItem}
+              currentUserId={null}
+              onClose={() => {
+                setSharedPostItem(null);
+                clearSharedItemUrl();
+              }}
+              onViewProfile={(uid) => {
+                setSharedPostItem(null);
+                setPublicProfileUserId(uid);
+              }}
+              onMessageAuthor={() => {
+                setSharedPostItem(null);
+                openAccountModal('profile', 'Sign in to message members directly on BLUEYAD.');
+              }}
+              onRequireAuth={() => {
+                setSharedPostItem(null);
+                openAccountModal('profile', 'Sign in to message members directly on BLUEYAD.');
+              }}
+            />
+          )}
+
+          {detailSelection && (
+            <DetailModal
+              selection={detailSelection}
+              currentUserId={null}
+              onViewAuthor={(uid) => {
+                setDetailSelection(null);
+                setPublicProfileUserId(uid);
+              }}
+              onClose={() => {
+                setDetailSelection(null);
+                clearSharedItemUrl();
+              }}
+              onEdit={() => {}}
+            />
+          )}
+
+          {publicProfileUserId !== null && (
+            <PublicProfileModal
+              userId={publicProfileUserId}
+              currentUserId={null}
+              onOpenChat={() => {
+                setPublicProfileUserId(null);
+                openAccountModal('profile', 'Sign in to message members privately.');
+              }}
+              onRequireAuth={() => {
+                setPublicProfileUserId(null);
+                openAccountModal('profile', 'Sign in to follow members and message privately.');
+              }}
+              onClose={() => {
+                setPublicProfileUserId(null);
+                if (parseProfileUserIdFromPath(window.location.pathname) !== null) {
+                  window.history.replaceState({}, '', '/');
+                }
+              }}
+              onOpenListing={(sel) => {
+                setPublicProfileUserId(null);
+                setDetailSelection(sel);
               }}
             />
           )}
@@ -1865,8 +1988,31 @@ function MainApp({
             isSaved={savedKeys.has(`${detailSelection.type}:${detailSelection.item.id}`)}
             onToggleSave={() => handleToggleSave(detailSelection.type, detailSelection.item.id)}
             onViewAuthor={(uid) => setPublicProfileUserId(uid)}
-            onClose={() => setDetailSelection(null)}
+            onClose={() => {
+              setDetailSelection(null);
+              clearSharedItemUrl();
+            }}
             onEdit={(sel) => openEditModal(sel)}
+          />
+        )}
+
+        {sharedPostItem && (
+          <SharedPostModal
+            item={sharedPostItem}
+            currentUserId={user?.id ?? null}
+            onClose={() => {
+              setSharedPostItem(null);
+              clearSharedItemUrl();
+            }}
+            onViewProfile={(uid) => {
+              setSharedPostItem(null);
+              setPublicProfileUserId(uid);
+            }}
+            onMessageAuthor={(uid) => {
+              setSharedPostItem(null);
+              setChatRecipientId(uid);
+              setChatOpen(true);
+            }}
           />
         )}
 

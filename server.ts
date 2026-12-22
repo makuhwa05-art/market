@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import compression from 'compression';
 import express from 'express';
@@ -60,6 +61,7 @@ import { registerChatRoutes } from './server/chatRoutes.ts';
 import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
 import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
 import { registerWelcomeRoutes } from './server/welcomeRoutes.ts';
+import { injectOpenGraphHtml, registerSeoRoutes } from './server/seoRoutes.ts';
 import { findProvinceByCity } from './src/data/locations.ts';
 import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
@@ -4716,6 +4718,8 @@ async function startServer() {
     requireUserAuth: requireUserAuth as express.RequestHandler,
   });
 
+  registerSeoRoutes(app);
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
@@ -4744,12 +4748,34 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    // Inject dynamic Open Graph & Twitter preview metadata for crawlers and direct links
+    // Regex /^\/@[^/]+\.(\d+)\/?$/ matches profile links without touching Vite's /@vite, /@fs, or /@react-refresh
+    app.get(['/', '/post/:itemKey', /^\/@[^/]+\.(\d+)\/?$/, '/profile/:id'], async (req, res, next) => {
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const template = await fs.promises.readFile(indexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const withOg = await injectOpenGraphHtml(transformed, req);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withOg);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    const prodIndexPath = path.join(distPath, 'index.html');
+    const cachedProdHtml = fs.existsSync(prodIndexPath) ? fs.readFileSync(prodIndexPath, 'utf-8') : null;
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', async (req, res) => {
+      try {
+        const rawHtml =
+          cachedProdHtml ?? (await fs.promises.readFile(prodIndexPath, 'utf-8'));
+        const withOg = await injectOpenGraphHtml(rawHtml, req);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withOg);
+      } catch {
+        res.sendFile(prodIndexPath);
+      }
     });
   }
 

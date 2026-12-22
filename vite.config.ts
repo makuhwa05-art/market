@@ -21,6 +21,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'og-image.jpg',
         ],
         manifest: {
           id: '/',
@@ -59,7 +60,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/src/assets/images/**'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/robots\.txt$/i, /^\/sitemap\.xml$/i],
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,

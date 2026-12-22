@@ -278,9 +278,19 @@ function invalidateMetaCache() {
   metaCache = null;
 }
 
+function resolveServerPort(): number {
+  const raw =
+    process.env.APP_PORT ?? (process.env.NODE_ENV === 'production' ? process.env.PORT : undefined);
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+    return parsed;
+  }
+  return 3000;
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = resolveServerPort();
 
   app.set('trust proxy', 1);
   app.use(

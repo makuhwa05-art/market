@@ -55,7 +55,14 @@ function getAppBaseUrl(reqOrigin?: string): string {
   if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
     return reqOrigin.replace(/\/+$/, '');
   }
-  return 'http://localhost:3000';
+  const fallbackRaw =
+    process.env.APP_PORT ?? (process.env.NODE_ENV === 'production' ? process.env.PORT : undefined);
+  const fallbackPort = Number(fallbackRaw);
+  const port =
+    Number.isInteger(fallbackPort) && fallbackPort > 0 && fallbackPort <= 65535
+      ? fallbackPort
+      : 3000;
+  return `http://localhost:${port}`;
 }
 
 // ============================================================================

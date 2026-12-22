@@ -214,6 +214,7 @@ export interface UserProfile {
   verificationNote: string | null;
   accountStatus: AccountStatus;
   walletBalanceUsd?: number;
+  hasPassword?: boolean;
   createdAt: string;
   updatedAt?: string;
 }

@@ -59,6 +59,7 @@ export interface AdminTokenPayload {
   adminId: number;
   username: string;
   role: string;
+  tokenVersion?: number;
 }
 
 export interface UserTokenPayload {
@@ -141,6 +142,7 @@ export function signAdminToken(payloadData: AdminTokenPayload): string {
       adminId: payloadData.adminId,
       username: payloadData.username,
       role: payloadData.role,
+      tokenVersion: payloadData.tokenVersion ?? 1,
       exp: Date.now() + ADMIN_TOKEN_TTL_MS,
     })
   ).toString('base64url');
@@ -173,6 +175,7 @@ export function verifyAdminToken(token: string): AdminTokenPayload | null {
       adminId?: unknown;
       username?: unknown;
       role?: unknown;
+      tokenVersion?: unknown;
       exp?: unknown;
     };
     if (
@@ -191,6 +194,7 @@ export function verifyAdminToken(token: string): AdminTokenPayload | null {
       adminId: decoded.adminId,
       username: decoded.username,
       role: decoded.role,
+      tokenVersion: typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 1,
     };
   } catch {
     return null;

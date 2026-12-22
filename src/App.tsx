@@ -1970,9 +1970,14 @@ function MainApp({
 
 function AppShell() {
   const { user, authMethod, getFirebaseIdToken } = useAuth();
-  const [isAdminRoute, setIsAdminRoute] = useState(
-    () => window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
-  );
+  const [isAdminRoute, setIsAdminRoute] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return (
+      window.location.pathname === '/admin' ||
+      window.location.pathname.startsWith('/admin/') ||
+      Boolean(params.get('adminResetToken'))
+    );
+  });
   // Held strictly in React memory across Front Site <-> Admin Dashboard switching
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
@@ -1980,8 +1985,11 @@ function AppShell() {
 
   useEffect(() => {
     const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
       setIsAdminRoute(
-        window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
+        window.location.pathname === '/admin' ||
+          window.location.pathname.startsWith('/admin/') ||
+          Boolean(params.get('adminResetToken'))
       );
     };
     window.addEventListener('popstate', onPopState);

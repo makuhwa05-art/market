@@ -9,6 +9,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
+  adminPasswordResetTokens,
   admins,
   auditLogs,
   categories,
@@ -121,9 +122,20 @@ function isValidAdminEmail(val: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
 }
 
-function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T): Omit<T, 'passwordHash'> {
-  const { passwordHash: _omitted, ...safeUser } = userRow;
-  return safeUser;
+function isEmailDeliveryConfigured(): boolean {
+  return Boolean(
+    (process.env.RESEND_API_KEY ?? '').trim() && (process.env.EMAIL_FROM ?? '').trim()
+  );
+}
+
+function toPublicUser<T extends { passwordHash?: string | null }>(
+  userRow: T
+): Omit<T, 'passwordHash'> & { hasPassword: boolean } {
+  const { passwordHash, ...safeUser } = userRow;
+  return {
+    ...safeUser,
+    hasPassword: Boolean(passwordHash),
+  };
 }
 
 async function resolveUserInternal(req: express.Request): Promise<DbUser | null> {
@@ -220,6 +232,13 @@ function requireAdminPerm(permission?: AdminPermission | AdminPermission[]) {
 
       if (!adminRow || !adminRow.isActive) {
         res.status(403).json({ error: 'Administrator account is inactive.' });
+        return;
+      }
+
+      if ((verified.tokenVersion ?? 1) !== (adminRow.tokenVersion ?? 1)) {
+        res.status(401).json({
+          error: 'Your administrator session was signed out after a password update. Please sign in again.',
+        });
         return;
       }
 
@@ -800,7 +819,11 @@ async function startServer() {
         .limit(1);
 
       if (!userRow || userRow.accountStatus === 'suspended') {
-        res.json({ ok: true, message: genericMessage });
+        res.json({
+          ok: true,
+          message: genericMessage,
+          emailConfigured: isEmailDeliveryConfigured(),
+        });
         return;
       }
 
@@ -858,7 +881,7 @@ async function startServer() {
       res.json({
         ok: true,
         message: genericMessage,
-        emailConfigured: emailResult.status === 'delivered',
+        emailConfigured: isEmailDeliveryConfigured(),
       });
     } catch (err) {
       console.error('Forgot password error:', err);
@@ -962,6 +985,84 @@ async function startServer() {
     } catch (err) {
       console.error('Reset password error:', err);
       res.status(500).json({ error: 'Could not reset password right now.' });
+    }
+  });
+
+  // Change Password for authenticated users (also lets Google-only users set an initial backup password)
+  app.post('/api/auth/change-password', requireUserAuth, recoveryRateLimiter, async (req: AuthedUserRequest, res) => {
+    try {
+      const currentUser = req.currentUser!;
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+        return;
+      }
+
+      if (currentUser.passwordHash) {
+        if (!currentPassword) {
+          res.status(400).json({ error: 'Enter your current password to continue.' });
+          return;
+        }
+        if (!verifyPassword(currentPassword, currentUser.passwordHash)) {
+          res.status(401).json({ error: 'Your current password is incorrect.' });
+          return;
+        }
+        if (currentPassword === newPassword) {
+          res.status(400).json({ error: 'Choose a new password different from your current password.' });
+          return;
+        }
+      }
+
+      const nextHash = hashPassword(newPassword);
+      const [updatedUser] = await db
+        .update(users)
+        .set({
+          passwordHash: nextHash,
+          tokenVersion: sql`${users.tokenVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, currentUser.id))
+        .returning();
+
+      const freshToken = signUserToken({
+        userId: updatedUser.id,
+        uid: updatedUser.uid,
+        email: updatedUser.email,
+        tokenVersion: updatedUser.tokenVersion,
+      });
+
+      await notifyUser({
+        userId: updatedUser.id,
+        title: currentUser.passwordHash ? 'Password Changed' : 'Backup Password Added',
+        message:
+          'Your BLUEYAD password was updated and older credential sessions were signed out for your security.',
+        category: 'account',
+      });
+
+      await logAudit({
+        actorType: 'user',
+        actorId: String(updatedUser.id),
+        actorName: updatedUser.fullName,
+        action: currentUser.passwordHash ? 'password_changed' : 'password_set',
+        targetType: 'user',
+        targetId: String(updatedUser.id),
+        summary: `${updatedUser.fullName} updated their account password`,
+      });
+
+      res.json({
+        ok: true,
+        token: freshToken,
+        user: toPublicUser(updatedUser),
+        message: currentUser.passwordHash
+          ? 'Your password has been updated. Other credential sessions were signed out.'
+          : 'Backup password saved! You can now sign in with email or phone too.',
+      });
+    } catch (err) {
+      console.error('Change password error:', err);
+      res.status(500).json({ error: 'Could not update your password right now.' });
     }
   });
 
@@ -2062,6 +2163,7 @@ async function startServer() {
       res.json({
         configured: existingSuper.length > 0,
         viaEnv: Boolean((process.env.ADMIN_PASSCODE ?? '').trim()),
+        emailConfigured: isEmailDeliveryConfigured(),
       });
     } catch {
       res.status(500).json({ error: 'Failed to check administrator status.' });
@@ -2130,6 +2232,7 @@ async function startServer() {
         adminId: created.id,
         username: created.username,
         role: created.role,
+        tokenVersion: created.tokenVersion,
       });
 
       res.status(201).json({
@@ -2159,6 +2262,15 @@ async function startServer() {
         return;
       }
 
+      const lockKey = `admin:${getClientIp(req)}:${rawIdentifier}`;
+      const lockCheck = checkLoginLockout(lockKey);
+      if (lockCheck.locked) {
+        res.status(429).json({
+          error: `Too many failed administrator attempts. Try again in ${Math.max(1, Math.ceil((lockCheck.retryAfterSec ?? 60) / 60))} minute(s).`,
+        });
+        return;
+      }
+
       const [adminRow] = await db
         .select()
         .from(admins)
@@ -2171,6 +2283,7 @@ async function startServer() {
         .limit(1);
 
       if (!adminRow || !verifyPassword(passcode, adminRow.passwordHash)) {
+        recordFailedLoginAttempt(lockKey);
         res.status(401).json({ error: 'Invalid administrator credentials.' });
         return;
       }
@@ -2179,6 +2292,8 @@ async function startServer() {
         res.status(403).json({ error: 'This administrator account has been deactivated.' });
         return;
       }
+
+      clearFailedLoginAttempts(lockKey);
 
       await logAudit({
         actorType: 'admin',
@@ -2192,6 +2307,7 @@ async function startServer() {
         adminId: adminRow.id,
         username: adminRow.username,
         role: adminRow.role,
+        tokenVersion: adminRow.tokenVersion,
       });
 
       res.json({
@@ -2257,10 +2373,19 @@ async function startServer() {
         return;
       }
 
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(adminRow.id),
+        actorName: adminRow.fullName,
+        action: 'admin_firebase_login',
+        summary: `${adminRow.fullName} (${adminRow.role}) signed into Admin Console via Google`,
+      });
+
       const token = signAdminToken({
         adminId: adminRow.id,
         username: adminRow.username,
         role: adminRow.role,
+        tokenVersion: adminRow.tokenVersion,
       });
 
       res.json({
@@ -2276,6 +2401,251 @@ async function startServer() {
       });
     } catch {
       res.status(500).json({ error: 'Google administrator sign-in failed.' });
+    }
+  });
+
+  // Administrator Forgot Password (anti-enumeration, SHA-256 single-use 30-min token)
+  app.post('/api/admin/forgot-password', recoveryRateLimiter, async (req, res) => {
+    const genericMessage =
+      'If an active administrator account matches that email, password recovery instructions have been issued.';
+    try {
+      await ensureSeeded();
+      const email = cleanText(req.body?.email, 120).toLowerCase();
+      if (!email || !isValidAdminEmail(email)) {
+        res.status(400).json({ error: 'Please enter a valid administrator email address.' });
+        return;
+      }
+
+      const [adminRow] = await db
+        .select()
+        .from(admins)
+        .where(and(isNotNull(admins.email), ilike(admins.email, email)))
+        .limit(1);
+
+      if (!adminRow || !adminRow.isActive || !adminRow.email) {
+        res.json({
+          ok: true,
+          message: genericMessage,
+          emailConfigured: isEmailDeliveryConfigured(),
+        });
+        return;
+      }
+
+      const { rawToken, tokenHash } = generateResetToken();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 30);
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(adminPasswordResetTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(adminPasswordResetTokens.adminId, adminRow.id),
+              sql`${adminPasswordResetTokens.usedAt} IS NULL`
+            )
+          );
+
+        await tx.insert(adminPasswordResetTokens).values({
+          adminId: adminRow.id,
+          email: adminRow.email!,
+          tokenHash,
+          expiresAt,
+        });
+      });
+
+      const baseUrl = resolveBaseUrlFromRequest(
+        req.headers.origin as string | undefined,
+        req.headers.host,
+        req.protocol
+      );
+
+      const emailResult = await dispatchExternalEmail({
+        to: adminRow.email,
+        subject: 'BLUEYAD Admin Password Recovery',
+        text: `Hi ${adminRow.fullName},\n\nUse this one-time administrator password recovery code (valid for 30 minutes):\n\n${rawToken}\n\nOr open: ${baseUrl}/?adminResetToken=${encodeURIComponent(rawToken)}\n\nIf you did not request this, you can safely ignore this email.`,
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(adminRow.id),
+        actorName: adminRow.fullName,
+        action: 'admin_password_recovery_requested',
+        targetType: 'admin',
+        targetId: String(adminRow.id),
+        summary: `Admin password recovery requested for ${adminRow.email} (email channel: ${emailResult.status})`,
+      });
+
+      res.json({
+        ok: true,
+        message: genericMessage,
+        emailConfigured: isEmailDeliveryConfigured(),
+      });
+    } catch (err) {
+      console.error('Admin forgot password error:', err);
+      res.status(500).json({ error: 'Unable to process administrator recovery request right now.' });
+    }
+  });
+
+  app.post('/api/admin/reset-password', recoveryRateLimiter, async (req, res) => {
+    try {
+      await ensureSeeded();
+      const rawToken = cleanText(req.body?.token, 200);
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (!rawToken || rawToken.length < 16) {
+        res.status(400).json({ error: 'Enter a valid administrator recovery token.' });
+        return;
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Administrator password must be between 8 and 128 characters.' });
+        return;
+      }
+
+      const tokenHash = hashResetToken(rawToken);
+      const now = new Date();
+
+      const outcome = await db.transaction(async (tx) => {
+        const [tokenRow] = await tx
+          .select()
+          .from(adminPasswordResetTokens)
+          .where(eq(adminPasswordResetTokens.tokenHash, tokenHash))
+          .limit(1);
+
+        if (!tokenRow || tokenRow.usedAt !== null || tokenRow.expiresAt <= now) {
+          return { valid: false as const };
+        }
+
+        const [targetAdmin] = await tx
+          .select()
+          .from(admins)
+          .where(eq(admins.id, tokenRow.adminId))
+          .limit(1);
+
+        if (!targetAdmin || !targetAdmin.isActive) {
+          return { valid: false as const };
+        }
+
+        const [consumed] = await tx
+          .update(adminPasswordResetTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(adminPasswordResetTokens.id, tokenRow.id),
+              sql`${adminPasswordResetTokens.usedAt} IS NULL`
+            )
+          )
+          .returning();
+
+        if (!consumed) {
+          return { valid: false as const };
+        }
+
+        const [updatedAdmin] = await tx
+          .update(admins)
+          .set({
+            passwordHash: hashPassword(newPassword),
+            tokenVersion: sql`${admins.tokenVersion} + 1`,
+          })
+          .where(eq(admins.id, targetAdmin.id))
+          .returning();
+
+        return { valid: true as const, admin: updatedAdmin };
+      });
+
+      if (!outcome.valid || !outcome.admin) {
+        res.status(400).json({
+          error: 'This recovery token is invalid, expired, or has already been used. Please request a new one.',
+        });
+        return;
+      }
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(outcome.admin.id),
+        actorName: outcome.admin.fullName,
+        action: 'admin_password_reset_completed',
+        targetType: 'admin',
+        targetId: String(outcome.admin.id),
+        summary: `${outcome.admin.fullName} completed admin password recovery and rotated active sessions`,
+      });
+
+      res.json({
+        ok: true,
+        message: 'Administrator password updated. All previous admin sessions were signed out—please sign in now.',
+      });
+    } catch (err) {
+      console.error('Admin reset password error:', err);
+      res.status(500).json({ error: 'Could not reset administrator password right now.' });
+    }
+  });
+
+  app.post('/api/admin/change-password', requireAdminPerm(), recoveryRateLimiter, async (req: AuthedAdminRequest, res) => {
+    try {
+      const currentAdmin = req.currentAdmin!;
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (!currentPassword) {
+        res.status(400).json({ error: 'Enter your current password.' });
+        return;
+      }
+      if (!verifyPassword(currentPassword, currentAdmin.passwordHash)) {
+        res.status(401).json({ error: 'Your current administrator password is incorrect.' });
+        return;
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        res.status(400).json({ error: 'New administrator password must be between 8 and 128 characters.' });
+        return;
+      }
+      if (currentPassword === newPassword) {
+        res.status(400).json({ error: 'Choose a new password different from your current password.' });
+        return;
+      }
+
+      const [updatedAdmin] = await db
+        .update(admins)
+        .set({
+          passwordHash: hashPassword(newPassword),
+          tokenVersion: sql`${admins.tokenVersion} + 1`,
+        })
+        .where(eq(admins.id, currentAdmin.id))
+        .returning();
+
+      const freshToken = signAdminToken({
+        adminId: updatedAdmin.id,
+        username: updatedAdmin.username,
+        role: updatedAdmin.role,
+        tokenVersion: updatedAdmin.tokenVersion,
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(updatedAdmin.id),
+        actorName: updatedAdmin.fullName,
+        action: 'admin_password_changed',
+        targetType: 'admin',
+        targetId: String(updatedAdmin.id),
+        summary: `${updatedAdmin.fullName} changed their administrator password`,
+      });
+
+      res.json({
+        ok: true,
+        token: freshToken,
+        admin: {
+          id: updatedAdmin.id,
+          username: updatedAdmin.username,
+          email: updatedAdmin.email,
+          fullName: updatedAdmin.fullName,
+          role: updatedAdmin.role,
+          permissions: updatedAdmin.permissions,
+        },
+        message: 'Administrator password updated. Other active admin sessions were signed out.',
+      });
+    } catch (err) {
+      console.error('Admin change password error:', err);
+      res.status(500).json({ error: 'Could not change administrator password right now.' });
     }
   });
 

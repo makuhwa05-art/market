@@ -32,6 +32,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { sendFirebasePasswordResetEmail } from '../lib/firebase';
+import { evaluatePasswordStrength } from '../utils/passwordStrength';
 import { useOnlineStatus, usePWAInstall } from '../hooks/useRealtimeAndPWA';
 import {
   SUPPORTED_LANGUAGES,
@@ -181,6 +183,8 @@ export function AuthProfileModal({
     signInWithGoogle,
     registerAccount,
     signInWithCredentials,
+    updateCredentialToken,
+    authMethod,
     refreshProfile,
     updateUser,
     markNotificationsRead,
@@ -199,10 +203,25 @@ export function AuthProfileModal({
   const [showLoginPw, setShowLoginPw] = useState(false);
 
   // Password Recovery fields
+  const [recoveryStep, setRecoveryStep] = useState<'request' | 'reset'>('request');
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [recoveryToken, setRecoveryToken] = useState('');
   const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
+  const [showRecoveryPw, setShowRecoveryPw] = useState(false);
+  const [recoveryEmailNotConfigured, setRecoveryEmailNotConfigured] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [firebaseResetBusy, setFirebaseResetBusy] = useState(false);
+
+  // Authenticated Change / Set Password fields
+  const [pwCardOpen, setPwCardOpen] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [changePwBusy, setChangePwBusy] = useState(false);
+  const [changePwError, setChangePwError] = useState('');
+  const [changePwSuccess, setChangePwSuccess] = useState('');
 
   // Sign Up / Profile fields
   const [firstName, setFirstName] = useState('');
@@ -349,15 +368,19 @@ export function AuthProfileModal({
       const urlResetToken = params.get('resetToken')?.trim() || '';
       if (urlResetToken) {
         setAuthMode('recovery');
+        setRecoveryStep('reset');
         setRecoveryToken(urlResetToken);
       } else {
         setAuthMode(initialAuthMode);
+        setRecoveryStep('request');
         setRecoveryToken('');
       }
       setLoginIdentifier('');
       setLoginPassword('');
       setRecoveryEmail('');
       setRecoveryNewPassword('');
+      setRecoveryConfirmPassword('');
+      setRecoveryEmailNotConfigured(false);
       setSignupEmail('');
       setSignupPassword('');
       setFirstName('');
@@ -746,6 +769,7 @@ export function AuthProfileModal({
     e.preventDefault();
     setError('');
     setSuccessMsg('');
+    setRecoveryEmailNotConfigured(false);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail.trim())) {
       setError('Enter a valid email address.');
       return;
@@ -762,14 +786,40 @@ export function AuthProfileModal({
         setError(data.error || 'Could not submit recovery request.');
         return;
       }
+      const configured = data.emailConfigured !== false;
+      setRecoveryEmailNotConfigured(!configured);
       setSuccessMsg(
-        data.message ||
-          'If an account exists for that email, recovery instructions have been issued. You can paste a recovery token below once received.'
+        configured
+          ? data.message ||
+              'If an account exists for that email, a one-time recovery link and code have been emailed.'
+          : 'Recovery request logged. Automated email delivery is not configured yet—ask an administrator for a one-time recovery link, or sign in with Google if linked.'
       );
     } catch {
       setError('Network error submitting password recovery request.');
     } finally {
       setRecoveryBusy(false);
+    }
+  };
+
+  const handleFirebaseResetEmail = async () => {
+    setError('');
+    setSuccessMsg('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail.trim())) {
+      setError('Enter your email address above first.');
+      return;
+    }
+    setFirebaseResetBusy(true);
+    try {
+      const result = await sendFirebasePasswordResetEmail(recoveryEmail.trim());
+      if (!result.ok) {
+        setError(result.error || 'Could not send Firebase reset email.');
+        return;
+      }
+      setSuccessMsg(
+        'If a Firebase Email/Password account exists for that address, a reset link has been sent to your inbox.'
+      );
+    } finally {
+      setFirebaseResetBusy(false);
     }
   };
 
@@ -783,6 +833,10 @@ export function AuthProfileModal({
     }
     if (recoveryNewPassword.length < 6) {
       setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setError('Passwords do not match. Please re-enter both fields.');
       return;
     }
     setRecoveryBusy(true);
@@ -803,6 +857,8 @@ export function AuthProfileModal({
       setSuccessMsg(data.message || 'Password updated! Sign in below with your new password.');
       setRecoveryToken('');
       setRecoveryNewPassword('');
+      setRecoveryConfirmPassword('');
+      setRecoveryStep('request');
       setAuthMode('signin');
       if (window.location.search.includes('resetToken=')) {
         window.history.replaceState({}, document.title, window.location.pathname);
@@ -811,6 +867,55 @@ export function AuthProfileModal({
       setError('Network error resetting password.');
     } finally {
       setRecoveryBusy(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    setChangePwError('');
+    setChangePwSuccess('');
+    const requiresCurrent = Boolean(user?.hasPassword);
+    if (requiresCurrent && !currentPasswordInput) {
+      setChangePwError('Enter your current password first.');
+      return;
+    }
+    if (newPasswordInput.length < 6) {
+      setChangePwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setChangePwError('New passwords do not match.');
+      return;
+    }
+    setChangePwBusy(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChangePwError(data.error || 'Could not update your password.');
+        return;
+      }
+      if (authMethod !== 'firebase' && typeof data.token === 'string') {
+        updateCredentialToken(data.token);
+      }
+      if (data.user) {
+        updateUser(data.user);
+      }
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+      setChangePwSuccess(data.message || 'Password updated securely.');
+      onToast?.('Account password updated.');
+    } catch {
+      setChangePwError('Network error updating your password.');
+    } finally {
+      setChangePwBusy(false);
     }
   };
 
@@ -1134,6 +1239,49 @@ export function AuthProfileModal({
                 </button>
               </div>
 
+              {/* Quick Firebase Google Sign-In above Sign In & Sign Up forms */}
+              {authMode !== 'recovery' && (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    disabled={signingIn || submitting}
+                    onClick={handleGoogleSignIn}
+                    className="w-full min-h-[46px] px-4 rounded-xl bg-white hover:bg-[#F7F9FC] border border-slate-300 text-[#14213D] text-sm font-semibold inline-flex items-center justify-center gap-2.5 shadow-2xs transition-colors disabled:opacity-60"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.27 14.29A7.18 7.18 0 0 1 4.9 12c0-.8.14-1.57.37-2.29V6.62H1.29A11.98 11.98 0 0 0 0 12c0 1.93.46 3.76 1.29 5.38l3.98-3.09z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                      />
+                    </svg>
+                    {signingIn
+                      ? 'Connecting to Google...'
+                      : authMode === 'signup'
+                        ? 'Sign up with Google'
+                        : 'Continue with Google'}
+                  </button>
+                  <div className="relative flex items-center">
+                    <div className="flex-grow border-t border-slate-200" />
+                    <span className="shrink mx-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+                      or with email / phone
+                    </span>
+                    <div className="flex-grow border-t border-slate-200" />
+                  </div>
+                </div>
+              )}
+
               {authMode === 'signin' ? (
                 <form onSubmit={handleCredentialSignIn} className="space-y-3.5">
                   <p className="text-xs sm:text-sm text-[#64748B]">
@@ -1148,6 +1296,7 @@ export function AuthProfileModal({
                     <input
                       type="text"
                       required
+                      autoComplete="username"
                       value={loginIdentifier}
                       onChange={(e) => setLoginIdentifier(e.target.value)}
                       placeholder="you@example.com or 0771234567"
@@ -1161,6 +1310,7 @@ export function AuthProfileModal({
                         type="button"
                         onClick={() => {
                           setAuthMode('recovery');
+                          setRecoveryStep('request');
                           setError('');
                           setSuccessMsg('');
                         }}
@@ -1173,6 +1323,7 @@ export function AuthProfileModal({
                       <input
                         type={showLoginPw ? 'text' : 'password'}
                         required
+                        autoComplete="current-password"
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
                         placeholder="Enter your password"
@@ -1198,69 +1349,212 @@ export function AuthProfileModal({
                 </form>
               ) : authMode === 'recovery' ? (
                 <div className="space-y-4">
-                  <form onSubmit={handleForgotPassword} className="space-y-3 p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1]">
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
-                      <h3 className="text-sm font-bold text-[#14213D]">1. Request Password Recovery</h3>
-                    </div>
-                    <p className="text-xs text-[#64748B]">
-                      Enter your account email to request a time-limited single-use reset token. For privacy, we never confirm whether an address is registered.
-                    </p>
-                    <input
-                      type="email"
-                      required
-                      value={recoveryEmail}
-                      onChange={(e) => setRecoveryEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                    />
+                  {/* Guided 2-step switcher */}
+                  <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
                     <button
-                      type="submit"
-                      disabled={recoveryBusy}
-                      className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                      type="button"
+                      onClick={() => {
+                        setRecoveryStep('request');
+                        setError('');
+                      }}
+                      className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                        recoveryStep === 'request'
+                          ? 'bg-white text-[#14213D] shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      {recoveryBusy ? 'Sending Request...' : 'Send Recovery Link / Token'}
+                      1. Request Link / Code
                     </button>
-                  </form>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryStep('reset');
+                        setError('');
+                      }}
+                      className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                        recoveryStep === 'reset'
+                          ? 'bg-white text-[#14213D] shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      2. Set New Password
+                    </button>
+                  </div>
 
-                  <form onSubmit={handleResetPassword} className="space-y-3 p-3.5 rounded-xl border border-[#E5EAF1]">
-                    <h3 className="text-sm font-bold text-[#14213D]">2. Set New Password with Token</h3>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Recovery Token</label>
-                      <input
-                        type="text"
-                        required
-                        value={recoveryToken}
-                        onChange={(e) => setRecoveryToken(e.target.value)}
-                        placeholder="Paste your 64-character recovery token"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
+                  {recoveryStep === 'request' ? (
+                    <div className="space-y-3">
+                      <form
+                        onSubmit={handleForgotPassword}
+                        className="space-y-3 p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1]"
+                      >
+                        <div className="flex items-center gap-2">
+                          <KeyRound className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                          <h3 className="text-sm font-bold text-[#14213D]">Recover Your Account</h3>
+                        </div>
+                        <p className="text-xs text-[#64748B]">
+                          Enter your registered email to issue a single-use reset link and code (valid for 30 minutes). For privacy, we never confirm whether an email exists.
+                        </p>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Account Email Address
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            autoComplete="email"
+                            value={recoveryEmail}
+                            onChange={(e) => setRecoveryEmail(e.target.value)}
+                            placeholder="you@example.com"
+                            className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={recoveryBusy || firebaseResetBusy}
+                          className="w-full min-h-[44px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                        >
+                          {recoveryBusy ? 'Sending Request...' : 'Send BLUEYAD Reset Link'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={firebaseResetBusy || recoveryBusy}
+                          onClick={handleFirebaseResetEmail}
+                          className="w-full min-h-[40px] rounded-lg bg-white hover:bg-[#EAF3FF] border border-[#C5DCFD] text-[#1455B8] text-xs font-semibold disabled:opacity-60"
+                        >
+                          {firebaseResetBusy ? 'Sending Firebase Email...' : 'Send Firebase Email Reset (if enabled)'}
+                        </button>
+                      </form>
+
+                      {recoveryEmailNotConfigured && (
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                          <p className="font-semibold">Tip: Automated email isn&apos;t set up yet</p>
+                          <p>
+                            Ask a BLUEYAD administrator to send you a one-time recovery link, or sign in with Google if your account uses Google.
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryStep('reset');
+                            setError('');
+                          }}
+                          className="font-semibold text-[#1877F2] hover:underline"
+                        >
+                          Already have a recovery token? &rarr;
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleGoogleSignIn}
+                          disabled={signingIn}
+                          className="font-semibold text-slate-600 hover:text-slate-900"
+                        >
+                          Use Google instead
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">New Password (6+ chars)</label>
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        value={recoveryNewPassword}
-                        onChange={(e) => setRecoveryNewPassword(e.target.value)}
-                        placeholder="Enter a strong new password"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={recoveryBusy}
-                      className="w-full min-h-[42px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                  ) : (
+                    <form
+                      onSubmit={handleResetPassword}
+                      className="space-y-3 p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1]"
                     >
-                      {recoveryBusy ? 'Updating Password...' : 'Reset Password & Sign Out Old Sessions'}
-                    </button>
-                  </form>
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                        <h3 className="text-sm font-bold text-[#14213D]">Set a New Password</h3>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Recovery Token
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={recoveryToken}
+                          onChange={(e) => setRecoveryToken(e.target.value)}
+                          placeholder="Paste your 64-character recovery token"
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          New Password (6+ characters)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showRecoveryPw ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={recoveryNewPassword}
+                            onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                            placeholder="Create a strong new password"
+                            className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRecoveryPw((v) => !v)}
+                            aria-label={showRecoveryPw ? 'Hide password' : 'Show password'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                          >
+                            {showRecoveryPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                        {recoveryNewPassword && (() => {
+                          const s = evaluatePasswordStrength(recoveryNewPassword, 6);
+                          return (
+                            <div className="mt-1.5 space-y-1">
+                              <div className="grid grid-cols-4 gap-1">
+                                {[1, 2, 3, 4].map((idx) => (
+                                  <div
+                                    key={idx}
+                                    className={`h-1 rounded-full ${idx <= s.score ? s.barClass : 'bg-slate-200'}`}
+                                  />
+                                ))}
+                              </div>
+                              <p className={`text-[11px] font-semibold ${s.textClass}`}>
+                                Strength: {s.label}
+                              </p>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Confirm New Password
+                        </label>
+                        <input
+                          type={showRecoveryPw ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={recoveryConfirmPassword}
+                          onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                          placeholder="Re-enter your new password"
+                          className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                        />
+                        {recoveryConfirmPassword && recoveryConfirmPassword !== recoveryNewPassword && (
+                          <p className="text-[11px] font-medium text-rose-600 mt-1">
+                            Passwords do not match.
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={recoveryBusy}
+                        className="w-full min-h-[44px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                      >
+                        {recoveryBusy ? 'Updating Password...' : 'Reset Password & Sign Out Old Sessions'}
+                      </button>
+                    </form>
+                  )}
 
                   <button
                     type="button"
                     onClick={() => {
                       setAuthMode('signin');
+                      setRecoveryStep('request');
                       setError('');
                     }}
                     className="text-xs font-semibold text-[#1877F2] hover:underline"
@@ -1434,26 +1728,6 @@ export function AuthProfileModal({
                 </form>
               )}
 
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="shrink mx-3 text-xs font-medium text-slate-400 uppercase">or</span>
-                <div className="flex-grow border-t border-slate-200" />
-              </div>
-
-              <button
-                type="button"
-                disabled={signingIn || submitting}
-                onClick={handleGoogleSignIn}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-[#14213D] hover:bg-[#1e3157] text-white text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
-                  />
-                </svg>
-                {signingIn ? 'Connecting to Google...' : 'Continue with Google'}
-              </button>
             </div>
           ) : onboardingStep === 'details' ? (
             <form
@@ -1707,6 +1981,7 @@ export function AuthProfileModal({
               </button>
             </div>
           ) : tab === 'profile' ? (
+            <>
             <form onSubmit={(e) => handleSaveProfile(e, { closeOnSuccess: true })} className="space-y-4">
               {/* Account Setup Progress Strip */}
               <div className="grid grid-cols-3 gap-2">
@@ -2401,6 +2676,131 @@ export function AuthProfileModal({
                 </button>
               </div>
             </form>
+
+            {/* Account Security & Password Management (outside profile form for valid semantics) */}
+            <div className="mt-4 p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <KeyRound className="w-4 h-4 text-[#1877F2] shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-[#14213D]">Password &amp; Sign-In Security</h3>
+                    <p className="text-[11px] text-[#64748B]">
+                      {user.hasPassword
+                        ? 'Change your password anytime. Other credential sessions are signed out automatically.'
+                        : 'You signed in with Google. Add an optional backup password to sign in with email or phone too.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwCardOpen((v) => !v);
+                    setChangePwError('');
+                    setChangePwSuccess('');
+                  }}
+                  className="shrink-0 min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-[#14213D] hover:bg-slate-50"
+                >
+                  {pwCardOpen ? 'Hide' : user.hasPassword ? 'Change' : 'Set Password'}
+                </button>
+              </div>
+
+              {pwCardOpen && (
+                <div className="space-y-3 pt-2 border-t border-[#E5EAF1]">
+                  {changePwError && (
+                    <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                      {changePwError}
+                    </p>
+                  )}
+                  {changePwSuccess && (
+                    <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                      {changePwSuccess}
+                    </p>
+                  )}
+                  {user.hasPassword && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Current Password
+                      </label>
+                      <input
+                        type={showChangePw ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={currentPasswordInput}
+                        onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                        placeholder="Enter current password"
+                        className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      New Password (6+ characters)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showChangePw ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newPasswordInput}
+                        onChange={(e) => setNewPasswordInput(e.target.value)}
+                        placeholder="Enter a strong new password"
+                        className="w-full min-h-[42px] pl-3.5 pr-11 rounded-lg border border-slate-300 bg-white text-sm text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowChangePw((v) => !v)}
+                        aria-label={showChangePw ? 'Hide passwords' : 'Show passwords'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                      >
+                        {showChangePw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {newPasswordInput && (() => {
+                      const s = evaluatePasswordStrength(newPasswordInput, 6);
+                      return (
+                        <div className="mt-1.5 space-y-1">
+                          <div className="grid grid-cols-4 gap-1">
+                            {[1, 2, 3, 4].map((idx) => (
+                              <div
+                                key={idx}
+                                className={`h-1 rounded-full ${idx <= s.score ? s.barClass : 'bg-slate-200'}`}
+                              />
+                            ))}
+                          </div>
+                          <p className={`text-[11px] font-semibold ${s.textClass}`}>
+                            Strength: {s.label}
+                          </p>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type={showChangePw ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmNewPasswordInput}
+                      onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={changePwBusy}
+                    onClick={handleChangePassword}
+                    className="w-full min-h-[42px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                  >
+                    {changePwBusy
+                      ? 'Saving Password...'
+                      : user.hasPassword
+                        ? 'Update Password'
+                        : 'Save Backup Password'}
+                  </button>
+                </div>
+              )}
+            </div>
+            </>
           ) : tab === 'listings' ? (
             <div className="space-y-5">
               {/* Sponsored & Campaign Analytics Summary */}

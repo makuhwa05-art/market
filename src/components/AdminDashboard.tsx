@@ -13,6 +13,7 @@ import {
   CreditCard,
   Download,
   Eye,
+  EyeOff,
   Flag,
   FolderTree,
   Globe,
@@ -47,6 +48,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { sendFirebasePasswordResetEmail } from '../lib/firebase';
+import { evaluatePasswordStrength } from '../utils/passwordStrength';
 import type {
   AdminAccount,
   AdminSocialPost,
@@ -298,7 +301,7 @@ export function AdminDashboard({
   onAdminSignOut,
   onExitAdmin,
 }: AdminDashboardProps) {
-  const { signInWithGoogle, getFirebaseIdToken } = useAuth();
+  const { signInWithGoogle, getFirebaseIdToken, firebaseEmail } = useAuth();
   const [statusLoading, setStatusLoading] = useState(true);
   const [configured, setConfigured] = useState(true);
   const [viaEnv, setViaEnv] = useState(false);
@@ -309,8 +312,38 @@ export function AdminDashboard({
   const [adminFullName, setAdminFullName] = useState('Super Administrator');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [showAdminLoginPw, setShowAdminLoginPw] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [adminAuthMode, setAdminAuthMode] = useState<'login' | 'recovery'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('adminResetToken') ? 'recovery' : 'login';
+  });
+  const [adminRecoveryStep, setAdminRecoveryStep] = useState<'request' | 'reset'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('adminResetToken') ? 'reset' : 'request';
+  });
+  const [adminRecoveryEmail, setAdminRecoveryEmail] = useState('makuhwa05@gmail.com');
+  const [adminRecoveryToken, setAdminRecoveryToken] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('adminResetToken')?.trim() || '';
+  });
+  const [adminRecoveryNewPw, setAdminRecoveryNewPw] = useState('');
+  const [adminRecoveryConfirmPw, setAdminRecoveryConfirmPw] = useState('');
+  const [showAdminRecoveryPw, setShowAdminRecoveryPw] = useState(false);
+  const [adminRecoveryBusy, setAdminRecoveryBusy] = useState(false);
+  const [adminEmailNotConfigured, setAdminEmailNotConfigured] = useState(false);
+  const [adminGoogleMismatch, setAdminGoogleMismatch] = useState(false);
+
+  // Signed-in Admin Change Password state
+  const [myCurrentAdminPw, setMyCurrentAdminPw] = useState('');
+  const [myNewAdminPw, setMyNewAdminPw] = useState('');
+  const [myConfirmAdminPw, setMyConfirmAdminPw] = useState('');
+  const [showMyAdminPw, setShowMyAdminPw] = useState(false);
+  const [myAdminPwBusy, setMyAdminPwBusy] = useState(false);
+  const [myAdminPwError, setMyAdminPwError] = useState('');
+  const [myAdminPwSuccess, setMyAdminPwSuccess] = useState('');
 
   // Section & UI state
   const [section, setSection] = useState<AdminSection>('overview');
@@ -943,13 +976,16 @@ export function AdminDashboard({
     }
   };
 
-  const handleGoogleAdminLogin = async () => {
+  const handleGoogleAdminLogin = async (forceAccountPicker = false) => {
     setAuthError('');
+    setAuthSuccess('');
+    setAdminGoogleMismatch(false);
     setAuthSubmitting(true);
     try {
-      let idToken = await getFirebaseIdToken();
+      let idToken = forceAccountPicker ? null : await getFirebaseIdToken();
       if (!idToken) {
-        await signInWithGoogle();
+        const picked = await signInWithGoogle();
+        if (!picked) return;
         idToken = await getFirebaseIdToken();
       }
       if (!idToken) {
@@ -962,6 +998,9 @@ export function AdminDashboard({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403) {
+          setAdminGoogleMismatch(true);
+        }
         setAuthError(data.error || 'This Google email does not have Admin access.');
         return;
       }
@@ -971,6 +1010,158 @@ export function AdminDashboard({
       setAuthError(err instanceof Error ? err.message : 'Google admin sign-in failed.');
     } finally {
       setAuthSubmitting(false);
+    }
+  };
+
+  const handleAdminForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    setAdminEmailNotConfigured(false);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminRecoveryEmail.trim())) {
+      setAuthError('Enter a valid administrator email address.');
+      return;
+    }
+    setAdminRecoveryBusy(true);
+    try {
+      const res = await fetch('/api/admin/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: adminRecoveryEmail.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(data.error || 'Unable to submit administrator recovery request.');
+        return;
+      }
+      const configuredEmail = data.emailConfigured !== false;
+      setAdminEmailNotConfigured(!configuredEmail);
+      setAuthSuccess(
+        configuredEmail
+          ? data.message ||
+              'If an active administrator account matches that email, recovery instructions have been emailed.'
+          : 'Recovery request logged. Automated email delivery is not configured yet—use Google Admin Sign-In below or configure RESEND_API_KEY and EMAIL_FROM on the server.'
+      );
+    } catch {
+      setAuthError('Network error submitting administrator recovery request.');
+    } finally {
+      setAdminRecoveryBusy(false);
+    }
+  };
+
+  const handleAdminFirebaseResetEmail = async () => {
+    setAuthError('');
+    setAuthSuccess('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminRecoveryEmail.trim())) {
+      setAuthError('Enter your administrator email above first.');
+      return;
+    }
+    setAdminRecoveryBusy(true);
+    try {
+      const result = await sendFirebasePasswordResetEmail(adminRecoveryEmail.trim());
+      if (!result.ok) {
+        setAuthError(result.error || 'Could not send Firebase reset email.');
+        return;
+      }
+      setAuthSuccess(
+        'If a Firebase Email/Password account exists for that email, a reset link has been sent.'
+      );
+    } finally {
+      setAdminRecoveryBusy(false);
+    }
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    if (adminRecoveryToken.trim().length < 16) {
+      setAuthError('Enter the full administrator recovery token.');
+      return;
+    }
+    if (adminRecoveryNewPw.length < 8) {
+      setAuthError('Administrator password must be at least 8 characters.');
+      return;
+    }
+    if (adminRecoveryNewPw !== adminRecoveryConfirmPw) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setAdminRecoveryBusy(true);
+    try {
+      const res = await fetch('/api/admin/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: adminRecoveryToken.trim(),
+          newPassword: adminRecoveryNewPw,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(data.error || 'Could not reset administrator password.');
+        return;
+      }
+      setAuthSuccess(
+        data.message || 'Administrator password updated. Sign in below with your new password.'
+      );
+      setAdminRecoveryToken('');
+      setAdminRecoveryNewPw('');
+      setAdminRecoveryConfirmPw('');
+      setAdminRecoveryStep('request');
+      setAdminAuthMode('login');
+      if (window.location.search.includes('adminResetToken=')) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch {
+      setAuthError('Network error resetting administrator password.');
+    } finally {
+      setAdminRecoveryBusy(false);
+    }
+  };
+
+  const handleChangeMyAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMyAdminPwError('');
+    setMyAdminPwSuccess('');
+    if (!myCurrentAdminPw) {
+      setMyAdminPwError('Enter your current administrator password.');
+      return;
+    }
+    if (myNewAdminPw.length < 8) {
+      setMyAdminPwError('New administrator password must be at least 8 characters.');
+      return;
+    }
+    if (myNewAdminPw !== myConfirmAdminPw) {
+      setMyAdminPwError('New passwords do not match.');
+      return;
+    }
+    setMyAdminPwBusy(true);
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          currentPassword: myCurrentAdminPw,
+          newPassword: myNewAdminPw,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMyAdminPwError(data.error || 'Could not update administrator password.');
+        return;
+      }
+      if (typeof data.token === 'string' && data.admin) {
+        onAdminAuthenticated(data.token, data.admin, false);
+      }
+      setMyCurrentAdminPw('');
+      setMyNewAdminPw('');
+      setMyConfirmAdminPw('');
+      setMyAdminPwSuccess(data.message || 'Administrator password updated.');
+    } catch {
+      setMyAdminPwError('Network error updating administrator password.');
+    } finally {
+      setMyAdminPwBusy(false);
     }
   };
 
@@ -2033,10 +2224,211 @@ export function AdminDashboard({
                 {authSubmitting ? 'Creating Super Admin...' : 'Claim Super Admin Access'}
               </button>
             </form>
+          ) : adminAuthMode === 'recovery' ? (
+            <div className="space-y-4">
+              {authError && (
+                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
+                  {authError}
+                </p>
+              )}
+              {authSuccess && (
+                <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+                  {authSuccess}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminRecoveryStep('request');
+                    setAuthError('');
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    adminRecoveryStep === 'request'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  1. Request Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminRecoveryStep('reset');
+                    setAuthError('');
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    adminRecoveryStep === 'reset'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  2. Set New Password
+                </button>
+              </div>
+
+              {adminRecoveryStep === 'request' ? (
+                <form onSubmit={handleAdminForgotPassword} className="space-y-3.5">
+                  <p className="text-xs text-slate-600">
+                    Enter your administrator email address to issue a single-use recovery link (valid for 30 minutes).
+                  </p>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Administrator Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={adminRecoveryEmail}
+                      onChange={(e) => setAdminRecoveryEmail(e.target.value)}
+                      placeholder="makuhwa05@gmail.com"
+                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={adminRecoveryBusy}
+                    className="w-full min-h-[44px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-semibold disabled:opacity-60"
+                  >
+                    {adminRecoveryBusy ? 'Sending...' : 'Send Admin Recovery Link'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminRecoveryBusy}
+                    onClick={handleAdminFirebaseResetEmail}
+                    className="w-full min-h-[40px] rounded-lg border border-[#C5DCFD] bg-white hover:bg-[#EAF3FF] text-[#1455B8] text-xs font-semibold disabled:opacity-60"
+                  >
+                    Send Firebase Reset Email (if enabled)
+                  </button>
+                  {adminEmailNotConfigured && (
+                    <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                      Automated email delivery isn&apos;t configured on the server yet. You can sign in directly using <strong>Continue with Google Admin Email</strong> if your admin email matches your Google account.
+                    </div>
+                  )}
+                </form>
+              ) : (
+                <form onSubmit={handleAdminResetPassword} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Admin Recovery Token
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={adminRecoveryToken}
+                      onChange={(e) => setAdminRecoveryToken(e.target.value)}
+                      placeholder="Paste 64-character admin recovery token"
+                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      New Admin Password (8+ chars)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAdminRecoveryPw ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={adminRecoveryNewPw}
+                        onChange={(e) => setAdminRecoveryNewPw(e.target.value)}
+                        placeholder="Create a strong new password"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminRecoveryPw((v) => !v)}
+                        aria-label={showAdminRecoveryPw ? 'Hide password' : 'Show password'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                      >
+                        {showAdminRecoveryPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {adminRecoveryNewPw && (() => {
+                      const s = evaluatePasswordStrength(adminRecoveryNewPw, 8);
+                      return (
+                        <div className="mt-1.5 space-y-1">
+                          <div className="grid grid-cols-4 gap-1">
+                            {[1, 2, 3, 4].map((idx) => (
+                              <div
+                                key={idx}
+                                className={`h-1 rounded-full ${idx <= s.score ? s.barClass : 'bg-slate-200'}`}
+                              />
+                            ))}
+                          </div>
+                          <p className={`text-[11px] font-semibold ${s.textClass}`}>Strength: {s.label}</p>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type={showAdminRecoveryPw ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={adminRecoveryConfirmPw}
+                      onChange={(e) => setAdminRecoveryConfirmPw(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={adminRecoveryBusy}
+                    className="w-full min-h-[46px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold disabled:opacity-60"
+                  >
+                    {adminRecoveryBusy ? 'Updating Password...' : 'Reset Admin Password'}
+                  </button>
+                </form>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminAuthMode('login');
+                  setAuthError('');
+                }}
+                className="text-xs font-semibold text-[#1877F2] hover:underline"
+              >
+                &larr; Back to Admin Sign In
+              </button>
+            </div>
           ) : (
             <div className="space-y-4">
+              <button
+                type="button"
+                disabled={authSubmitting}
+                onClick={() => handleGoogleAdminLogin(false)}
+                className="w-full min-h-[46px] px-4 rounded-lg bg-white border border-slate-300 hover:bg-[#EAF3FF] text-[#14213D] text-sm font-semibold inline-flex items-center justify-center gap-2.5 disabled:opacity-60"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                {authSubmitting ? 'Connecting...' : 'Continue with Google Admin Email'}
+              </button>
+              {adminGoogleMismatch && (
+                <button
+                  type="button"
+                  disabled={authSubmitting}
+                  onClick={() => handleGoogleAdminLogin(true)}
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#C5DCFD] bg-[#EAF3FF]/60 hover:bg-[#EAF3FF] text-[#1455B8] text-xs font-semibold"
+                >
+                  Switch Google Account{firebaseEmail ? ` (current: ${firebaseEmail})` : ''}
+                </button>
+              )}
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-slate-200" />
+                <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Or with password
+                </span>
+                <div className="flex-grow border-t border-slate-200" />
+              </div>
+
               <form onSubmit={handleAdminLogin} className="space-y-4">
-                <p className="text-sm text-slate-600">
+                <p className="text-xs text-slate-600">
                   {viaEnv
                     ? 'Sign in with your administrator email, username, or Google Admin account.'
                     : 'Sign in with your administrator email or username and password.'}
@@ -2046,6 +2438,11 @@ export function AdminDashboard({
                     {authError}
                   </p>
                 )}
+                {authSuccess && (
+                  <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+                    {authSuccess}
+                  </p>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     Admin Email or Username
@@ -2053,6 +2450,7 @@ export function AdminDashboard({
                   <input
                     type="text"
                     required
+                    autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="makuhwa05@gmail.com or superadmin"
@@ -2060,15 +2458,41 @@ export function AdminDashboard({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
-                  <input
-                    type="password"
-                    required
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Enter password"
-                    className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm"
-                  />
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">Password</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminAuthMode('recovery');
+                        setAdminRecoveryStep('request');
+                        if (username.includes('@')) setAdminRecoveryEmail(username.trim());
+                        setAuthError('');
+                        setAuthSuccess('');
+                      }}
+                      className="text-xs font-semibold text-[#1877F2] hover:underline"
+                    >
+                      Forgot Password?
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showAdminLoginPw ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={passcode}
+                      onChange={(e) => setPasscode(e.target.value)}
+                      placeholder="Enter password"
+                      className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminLoginPw((v) => !v)}
+                      aria-label={showAdminLoginPw ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                    >
+                      {showAdminLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <button
                   type="submit"
@@ -2078,24 +2502,6 @@ export function AdminDashboard({
                   {authSubmitting ? 'Signing In...' : 'Sign In to Admin Dashboard'}
                 </button>
               </form>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Or
-                </span>
-                <div className="flex-grow border-t border-slate-200" />
-              </div>
-
-              <button
-                type="button"
-                disabled={authSubmitting}
-                onClick={handleGoogleAdminLogin}
-                className="w-full min-h-[44px] px-4 rounded-lg border border-[#E5EAF1] hover:bg-[#EAF3FF] text-[#14213D] text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
-                Continue with Google Admin Email
-              </button>
             </div>
           )}
         </div>
@@ -4848,6 +5254,96 @@ export function AdminDashboard({
                   </div>
                 ))}
               </div>
+
+              {/* Change Signed-In Admin Password */}
+              <form
+                onSubmit={handleChangeMyAdminPassword}
+                className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">Change My Admin Password</h2>
+                    <p className="text-xs text-slate-500">
+                      Signed in as <strong>{currentAdmin.email || currentAdmin.username}</strong>. Other active admin sessions will be signed out after updating.
+                    </p>
+                  </div>
+                </div>
+                {myAdminPwError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {myAdminPwError}
+                  </p>
+                )}
+                {myAdminPwSuccess && (
+                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                    {myAdminPwSuccess}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type={showMyAdminPw ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={myCurrentAdminPw}
+                    onChange={(e) => setMyCurrentAdminPw(e.target.value)}
+                    placeholder="Current password"
+                    className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <input
+                    type={showMyAdminPw ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={myNewAdminPw}
+                    onChange={(e) => setMyNewAdminPw(e.target.value)}
+                    placeholder="New password (8+ chars)"
+                    className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <input
+                    type={showMyAdminPw ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={myConfirmAdminPw}
+                    onChange={(e) => setMyConfirmAdminPw(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
+                  />
+                </div>
+                {myNewAdminPw && (() => {
+                  const s = evaluatePasswordStrength(myNewAdminPw, 8);
+                  return (
+                    <div className="max-w-xs space-y-1">
+                      <div className="grid grid-cols-4 gap-1">
+                        {[1, 2, 3, 4].map((idx) => (
+                          <div
+                            key={idx}
+                            className={`h-1 rounded-full ${idx <= s.score ? s.barClass : 'bg-slate-200'}`}
+                          />
+                        ))}
+                      </div>
+                      <p className={`text-[11px] font-semibold ${s.textClass}`}>Strength: {s.label}</p>
+                    </div>
+                  );
+                })()}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMyAdminPw((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  >
+                    {showMyAdminPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {showMyAdminPw ? 'Hide passwords' : 'Show passwords'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={myAdminPwBusy}
+                    className="min-h-[40px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                  >
+                    {myAdminPwBusy ? 'Updating...' : 'Update My Password'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
 

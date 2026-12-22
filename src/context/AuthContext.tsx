@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import { auth, getFirebaseErrorCode, googleAuthProvider, mapFirebaseAuthError } from '../lib/firebase';
 import { normalizeLanguageCode, translateUi, type SupportedLanguageCode } from '../i18n/translations';
 import {
   ensureRealtimeStream,
@@ -99,9 +99,11 @@ interface AuthContextValue {
   refreshChatUnread: () => Promise<void>;
   refreshDetectedLocation: () => Promise<DetectedLocationInfo | null>;
   getFirebaseIdToken: () => Promise<string | null>;
+  firebaseEmail: string | null;
   signInWithGoogle: () => Promise<UserProfile | null>;
   registerAccount: (payload: RegisterPayload) => Promise<UserProfile>;
   signInWithCredentials: (identifier: string, password: string) => Promise<UserProfile>;
+  updateCredentialToken: (nextToken: string) => void;
   refreshProfile: () => Promise<void>;
   updateUser: (user: UserProfile) => void;
   markNotificationsRead: () => Promise<void>;
@@ -399,27 +401,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const idToken = await cred.user.getIdToken();
       return await syncWithBackend(idToken);
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      const code =
-        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      const code = getFirebaseErrorCode(err);
       if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
       ) {
         return null;
       }
-      if (rawMsg.includes('Pending promise was never set') || rawMsg.includes('INTERNAL ASSERTION FAILED')) {
-        const message = 'Google sign-in popup was interrupted. Please close any open sign-in window and try again, or sign in with your email and password.';
-        setAuthError(message);
-        throw new Error(message);
-      }
-      const message = rawMsg || 'Google sign-in was cancelled or failed.';
+      const message = mapFirebaseAuthError(err, 'Google sign-in was cancelled or failed.');
       setAuthError(message);
       throw new Error(message);
     } finally {
       googlePopupInFlightRef.current = false;
     }
   }, [syncWithBackend]);
+
+  const updateCredentialToken = useCallback((nextToken: string) => {
+    if (!nextToken) return;
+    authMethodRef.current = 'credentials';
+    setAuthMethod('credentials');
+    writeStoredUserToken(nextToken);
+    setToken(nextToken);
+  }, []);
 
   const registerAccount = useCallback(async (payload: RegisterPayload): Promise<UserProfile> => {
     setAuthError('');
@@ -572,9 +575,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshChatUnread,
         refreshDetectedLocation,
         getFirebaseIdToken,
+        firebaseEmail: auth.currentUser?.email ?? null,
         signInWithGoogle,
         registerAccount,
         signInWithCredentials,
+        updateCredentialToken,
         refreshProfile,
         updateUser,
         markNotificationsRead,

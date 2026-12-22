@@ -358,6 +358,7 @@ export const admins = pgTable('admins', {
   role: text('role').notNull(), // 'super_admin' | 'moderator' | 'user_manager' | 'sponsorship_manager'
   permissions: jsonb('permissions').$type<string[]>().notNull().default([]),
   isActive: boolean('is_active').notNull().default(true),
+  tokenVersion: integer('token_version').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -534,6 +535,18 @@ export const passwordResetTokens = pgTable('password_reset_tokens', {
   expiresAt: timestamp('expires_at').notNull(),
   usedAt: timestamp('used_at'),
   createdByAdminId: integer('created_by_admin_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const adminPasswordResetTokens = pgTable('admin_password_reset_tokens', {
+  id: serial('id').primaryKey(),
+  adminId: integer('admin_id')
+    .references(() => admins.id, { onDelete: 'cascade' })
+    .notNull(),
+  email: text('email').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

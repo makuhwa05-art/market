@@ -9,7 +9,8 @@ export type RealtimeEventName =
   | 'social:commented'
   | 'listing:moderated'
   | 'notification:new'
-  | 'chat:message';
+  | 'chat:message'
+  | 'branding:updated';
 
 export interface RealtimeBroadcastEvent {
   type: RealtimeEventName;

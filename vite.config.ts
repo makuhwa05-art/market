@@ -140,9 +140,10 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /^\/api\/(meta|config\/public)$/i,
-              handler: 'StaleWhileRevalidate',
+              handler: 'NetworkFirst',
               options: {
                 cacheName: 'blueyad-public-meta',
+                networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 6,
                   maxAgeSeconds: 60 * 60 * 6,
@@ -152,10 +153,16 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /^\/api\/branding\//i,
+              handler: 'NetworkOnly',
+            },
           ],
         },
         devOptions: {
-          enabled: true,
+          // Disable dev SW injection: vite-plugin-pwa's registerDevSW calls import.meta.hot.send(),
+          // which crashes when HMR is disabled via DISABLE_HMR=true. Production builds still include the full SW.
+          enabled: false,
           type: 'module',
         },
       }),

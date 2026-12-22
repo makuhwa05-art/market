@@ -125,6 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [platformConfig, setPlatformConfig] = useState<PlatformConfigSummary | null>(null);
   const [detectedLocation, setDetectedLocation] = useState<DetectedLocationInfo | null>(null);
   const authMethodRef = useRef<'firebase' | 'credentials' | null>(null);
+  const googlePopupInFlightRef = useRef(false);
 
   const authHeaders = useCallback((): Record<string, string> => {
     const activeToken = token || (authMethodRef.current === 'credentials' ? readStoredUserToken() : null);
@@ -385,6 +386,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
+    if (googlePopupInFlightRef.current) {
+      return null;
+    }
+    googlePopupInFlightRef.current = true;
     setAuthError('');
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
@@ -394,9 +399,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const idToken = await cred.user.getIdToken();
       return await syncWithBackend(idToken);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        return null;
+      }
+      if (rawMsg.includes('Pending promise was never set') || rawMsg.includes('INTERNAL ASSERTION FAILED')) {
+        const message = 'Google sign-in popup was interrupted. Please close any open sign-in window and try again, or sign in with your email and password.';
+        setAuthError(message);
+        throw new Error(message);
+      }
+      const message = rawMsg || 'Google sign-in was cancelled or failed.';
       setAuthError(message);
       throw new Error(message);
+    } finally {
+      googlePopupInFlightRef.current = false;
     }
   }, [syncWithBackend]);
 

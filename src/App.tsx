@@ -16,7 +16,6 @@ import {
   LogOut,
   MessageSquare,
   Plus,
-  RefreshCw,
   Search,
   ShoppingBag,
   Sparkles,
@@ -32,6 +31,7 @@ import { HouseCard, JobCard, MarketCard } from './components/ListingCards';
 import { LocationSelector, type LocationValue } from './components/LocationSelector';
 import type { EditTarget } from './components/PostModal';
 import { SocialFeed } from './components/SocialFeed';
+import { WelcomePage, type WelcomeIntent } from './components/WelcomePage';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import {
   useOnlineStatus,
@@ -59,6 +59,7 @@ import type {
   TabType,
 } from './types';
 import { resolveThumbUrl } from './utils/assetResolver';
+import { applySiteFavicon } from './utils/branding';
 import {
   enqueueOfflineAction,
   getCachedData,
@@ -114,7 +115,7 @@ function MainApp({
   const [socialRefreshKey, setSocialRefreshKey] = useState(0);
   const { online, queuedCount } = useOnlineStatus();
   const { canPromptInstall, promptInstall } = usePWAInstall();
-  const { needRefresh, applyUpdate, dismiss: dismissUpdate } = usePWAUpdate();
+  const { needRefresh, applyUpdate } = usePWAUpdate();
   const [backgroundListingSync, setBackgroundListingSync] = useState(false);
 
   // Dynamic metadata (categories + sponsorship plans + dating & payment capabilities)
@@ -171,8 +172,11 @@ function MainApp({
   // Modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialTab, setAuthInitialTab] = useState<AccountModalTab>('profile');
+  const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
   const [authInitialOpenTopup, setAuthInitialOpenTopup] = useState(false);
   const [authPrompt, setAuthPrompt] = useState<string | undefined>(undefined);
+  const [pendingIntent, setPendingIntent] = useState<WelcomeIntent | null>(null);
+  const [resumeIntentAfterAuth, setResumeIntentAfterAuth] = useState(false);
   const [postModalOpen, setPostModalOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
   const [detailSelection, setDetailSelection] = useState<DetailSelection | null>(null);
@@ -220,7 +224,7 @@ function MainApp({
     }
 
     try {
-      const res = await fetch('/api/meta');
+      const res = await fetch('/api/meta', { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
       const normalizedMeta: PlatformMeta = {
@@ -313,16 +317,53 @@ function MainApp({
     const brandName = meta.siteName || 'BLUEYAD';
     const tagline = meta.siteTagline || 'CONNECT. DISCOVER. GROW.';
     document.title = `${brandName} — ${tagline}`;
-    if (meta.siteFavicon) {
-      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-      if (!link) {
-        link = document.createElement('link');
-        link.rel = 'icon';
-        document.head.appendChild(link);
-      }
-      link.href = meta.siteFavicon;
-    }
+    applySiteFavicon(meta.siteFavicon);
   }, [meta.siteName, meta.siteTagline, meta.siteFavicon]);
+
+  // Apply updated branding in real time across open tabs without page reload
+  useRealtimeEvent(['branding:updated'], (ev) => {
+    const p = (ev.payload || {}) as {
+      siteName?: string;
+      siteTagline?: string;
+      siteLogo?: string | null;
+      siteFavicon?: string | null;
+    };
+    setMeta((prev) => {
+      const next: PlatformMeta = {
+        ...prev,
+        siteName: typeof p.siteName === 'string' && p.siteName ? p.siteName : prev.siteName || 'BLUEYAD',
+        siteTagline:
+          typeof p.siteTagline === 'string' && p.siteTagline
+            ? p.siteTagline
+            : prev.siteTagline || 'CONNECT. DISCOVER. GROW.',
+        siteLogo:
+          p.siteLogo !== undefined ? (typeof p.siteLogo === 'string' ? p.siteLogo : null) : prev.siteLogo,
+        siteFavicon:
+          p.siteFavicon !== undefined
+            ? typeof p.siteFavicon === 'string'
+              ? p.siteFavicon
+              : null
+            : prev.siteFavicon,
+      };
+      void setCachedData('meta', next, 6 * 60 * 60 * 1000);
+      return next;
+    });
+    if (p.siteFavicon !== undefined) {
+      applySiteFavicon(typeof p.siteFavicon === 'string' ? p.siteFavicon : null);
+    }
+  });
+
+  // Apply pending service-worker updates quietly when tab goes hidden
+  useEffect(() => {
+    if (!needRefresh) return;
+    const onHidden = () => {
+      if (document.hidden && !postModalOpen && !authModalOpen) {
+        applyUpdate();
+      }
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    return () => document.removeEventListener('visibilitychange', onHidden);
+  }, [needRefresh, postModalOpen, authModalOpen, applyUpdate]);
 
   // Verify returning Paynow / PayPal checkouts server-side when user returns from gateway
   useEffect(() => {
@@ -504,6 +545,34 @@ function MainApp({
     }
   });
 
+  // Intelligent background revalidation for authenticated listings view (never interrupts forms/uploads)
+  useEffect(() => {
+    if (!user) return;
+    const revalidate = () => {
+      if (
+        document.hidden ||
+        !navigator.onLine ||
+        postModalOpen ||
+        authModalOpen ||
+        dashboardOpen ||
+        chatOpen
+      ) {
+        return;
+      }
+      if (activeTab === 'jobs' || activeTab === 'houses' || activeTab === 'market') {
+        void fetchFeed();
+      }
+    };
+    const timer = window.setInterval(revalidate, 60_000);
+    document.addEventListener('visibilitychange', revalidate);
+    window.addEventListener('online', revalidate);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', revalidate);
+      window.removeEventListener('online', revalidate);
+    };
+  }, [user, activeTab, postModalOpen, authModalOpen, dashboardOpen, chatOpen, fetchFeed]);
+
   const handleDeleteListing = async (type: TabType, id: number) => {
     const endpoint =
       type === 'jobs'
@@ -538,14 +607,73 @@ function MainApp({
   const openAccountModal = (
     tab: AccountModalTab = 'profile',
     prompt?: string,
-    openTopup = false
+    openTopup = false,
+    mode: 'signin' | 'signup' = 'signin',
+    intent?: WelcomeIntent
   ) => {
     setProfileMenuOpen(false);
     setAuthInitialTab(tab);
+    setAuthInitialMode(mode);
     setAuthInitialOpenTopup(openTopup);
     setAuthPrompt(prompt);
+    if (intent) {
+      setPendingIntent(intent);
+    }
     setAuthModalOpen(true);
   };
+
+  const resolvePendingIntent = useCallback(
+    async (intent: WelcomeIntent) => {
+      if (intent.type === 'post') {
+        setPostModalOpen(true);
+        return;
+      }
+      setVisitedTabs((prev) => {
+        if (prev.has(intent.tab)) return prev;
+        const next = new Set(prev);
+        next.add(intent.tab);
+        return next;
+      });
+      setActiveTab(intent.tab);
+      setCategoryFilter('All');
+      setPage(1);
+      if (!intent.id) return;
+      try {
+        const headers = authHeaders();
+        if (intent.type === 'house_detail') {
+          const res = await fetch(`/api/houses/${intent.id}`, { headers, cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.item) setDetailSelection({ type: 'house', item: data.item as HouseListing });
+          }
+        } else if (intent.type === 'job_detail') {
+          const res = await fetch(`/api/jobs/${intent.id}`, { headers, cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.item) setDetailSelection({ type: 'job', item: data.item as JobListing });
+          }
+        } else if (intent.type === 'product_detail') {
+          const res = await fetch(`/api/market/${intent.id}`, { headers, cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.item) setDetailSelection({ type: 'market', item: data.item as MarketListing });
+          }
+        }
+      } catch {
+        // Tab navigation already succeeded cleanly
+      }
+    },
+    [authHeaders]
+  );
+
+  // Execute queued Welcome Page intent only after authenticated user state & token are flushed
+  useEffect(() => {
+    if (!user || !resumeIntentAfterAuth || !pendingIntent) return;
+    const intent = pendingIntent;
+    setResumeIntentAfterAuth(false);
+    setPendingIntent(null);
+    void resolvePendingIntent(intent);
+  }, [user, resumeIntentAfterAuth, pendingIntent, resolvePendingIntent]);
 
   const handleToggleSave = async (
     targetType: 'job' | 'house' | 'market' | 'social',
@@ -652,6 +780,129 @@ function MainApp({
   const siteTitle = meta.siteName || 'BLUEYAD';
   const siteTagline = meta.siteTagline || 'CONNECT. DISCOVER. GROW.';
   const siteDescription = meta.siteDescription || 'Your world. Your people. Your opportunities.';
+
+  if (!user) {
+    return (
+      <>
+        {splashVisible && (
+          <div
+            aria-live="polite"
+            aria-label={`Loading ${siteTitle}`}
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-[#14213D] text-white px-6 transition-opacity duration-300 ${
+              splashExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+          >
+            <div className="blueyad-splash-card w-full max-w-sm text-center space-y-5">
+              <div className="mx-auto w-16 h-16 rounded-2xl bg-[#1877F2] border border-white/20 flex items-center justify-center shadow-lg blueyad-emblem-beat overflow-hidden">
+                {meta.siteLogo ? (
+                  <img
+                    src={meta.siteLogo}
+                    alt={siteTitle}
+                    className="w-full h-full object-contain p-1.5"
+                  />
+                ) : (
+                  <Sparkles className="w-8 h-8 text-white" aria-hidden="true" />
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#93C5FD]">
+                  {siteTagline}
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                  {siteTitle}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300">{siteDescription}</p>
+              </div>
+              <div className="mx-auto w-48 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div className="h-full w-1/2 rounded-full bg-[#1877F2] blueyad-splash-bar" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        <WelcomePage
+          siteName={siteTitle}
+          siteTagline={siteTagline}
+          siteDescription={siteDescription}
+          siteLogo={meta.siteLogo ?? null}
+          onSignIn={(intent) => openAccountModal('profile', undefined, false, 'signin', intent)}
+          onSignUp={(intent) => openAccountModal('profile', undefined, false, 'signup', intent)}
+          onRequireAuth={(intent, message) =>
+            openAccountModal('profile', message, false, 'signin', intent)
+          }
+        />
+
+        <Suspense fallback={null}>
+          {authModalOpen && (
+            <AuthProfileModal
+              isOpen={authModalOpen}
+              initialTab={authInitialTab}
+              initialAuthMode={authInitialMode}
+              initialOpenTopup={authInitialOpenTopup}
+              promptMessage={authPrompt}
+              siteName={siteTitle}
+              siteLogo={meta.siteLogo ?? null}
+              sponsorshipPlans={meta.sponsorshipPlans}
+              paymentCapabilities={meta.paymentCapabilities}
+              paymentInstructions={meta.paymentInstructions}
+              onClose={() => {
+                setAuthModalOpen(false);
+                setAuthInitialOpenTopup(false);
+                setAuthPrompt(undefined);
+                setResumePostAfterAuth(false);
+              }}
+              onAuthSuccess={() => {
+                setAuthModalOpen(false);
+                setAuthPrompt(undefined);
+                loadSavedKeys();
+                setSocialRefreshKey((k) => k + 1);
+                if (pendingIntent) {
+                  setResumeIntentAfterAuth(true);
+                } else {
+                  handleSelectTab('social');
+                }
+              }}
+              onToast={showActionToast}
+              onEditListing={(target) => openEditModal(target)}
+              onListingChanged={() => {
+                void fetchFeed();
+                setSocialRefreshKey((k) => k + 1);
+              }}
+              onOpenSavedItem={handleOpenSavedItem}
+              onSavedChanged={() => loadSavedKeys()}
+              onOpenSingles={() => handleSelectTab('singles')}
+              onOpenChat={() => {
+                setAuthModalOpen(false);
+                setChatRecipientId(null);
+                setChatOpen(true);
+              }}
+            />
+          )}
+        </Suspense>
+
+        {actionToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 bg-[#14213D] text-white border border-[#1877F2]/40 rounded-xl px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+          >
+            <span className="flex items-center gap-2 text-xs sm:text-sm font-medium">
+              <CheckCircle2 className="w-4 h-4 text-[#60A5FA] shrink-0" aria-hidden="true" />
+              <span>{actionToast}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionToast('')}
+              aria-label="Dismiss notification"
+              className="text-slate-300 hover:text-white shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F7F9FC] text-[#14213D] flex flex-col">
@@ -1107,33 +1358,6 @@ function MainApp({
           </div>
         )}
 
-        {needRefresh && (
-          <div
-            role="status"
-            className="bg-[#14213D] text-white rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-          >
-            <span className="inline-flex items-center gap-2 font-semibold">
-              <RefreshCw className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
-              A faster version of BLUEYAD is ready.
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={applyUpdate}
-                className="min-h-[34px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white font-bold"
-              >
-                Refresh
-              </button>
-              <button
-                type="button"
-                onClick={dismissUpdate}
-                className="min-h-[34px] px-2.5 rounded-lg text-slate-300 hover:text-white"
-              >
-                Later
-              </button>
-            </div>
-          </div>
-        )}
 
         {bannerMsg && (
           <div className="bg-[#EAF3FF] border border-[#CFE2FF] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#14213D]">
@@ -1670,8 +1894,11 @@ function MainApp({
           <AuthProfileModal
             isOpen={authModalOpen}
             initialTab={authInitialTab}
+            initialAuthMode={authInitialMode}
             initialOpenTopup={authInitialOpenTopup}
             promptMessage={authPrompt}
+            siteName={siteTitle}
+            siteLogo={meta.siteLogo ?? null}
             sponsorshipPlans={meta.sponsorshipPlans}
             paymentCapabilities={meta.paymentCapabilities}
             paymentInstructions={meta.paymentInstructions}
@@ -1686,6 +1913,11 @@ function MainApp({
                 setResumePostAfterAuth(false);
                 setAuthModalOpen(false);
                 setPostModalOpen(true);
+              } else if (pendingIntent) {
+                setAuthModalOpen(false);
+                loadSavedKeys();
+                setSocialRefreshKey((k) => k + 1);
+                setResumeIntentAfterAuth(true);
               } else {
                 // Redirect to Social Feed after Sign In / Registration
                 handleSelectTab('social');

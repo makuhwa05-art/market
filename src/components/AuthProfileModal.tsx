@@ -75,8 +75,11 @@ type OnboardingStep = 'details' | 'photo' | 'verify' | null;
 interface AuthProfileModalProps {
   isOpen: boolean;
   initialTab?: AccountModalTab;
+  initialAuthMode?: 'signin' | 'signup';
   initialOpenTopup?: boolean;
   promptMessage?: string;
+  siteName?: string;
+  siteLogo?: string | null;
   sponsorshipPlans: SponsorshipPlan[];
   paymentCapabilities?: PaymentCapabilities;
   paymentInstructions: string;
@@ -147,8 +150,11 @@ function OnboardingStepper({ current }: { current: Exclude<OnboardingStep, null>
 export function AuthProfileModal({
   isOpen,
   initialTab = 'profile',
+  initialAuthMode = 'signin',
   initialOpenTopup = false,
   promptMessage,
+  siteName = 'BLUEYAD',
+  siteLogo = null,
   sponsorshipPlans,
   paymentCapabilities,
   paymentInstructions,
@@ -345,7 +351,7 @@ export function AuthProfileModal({
         setAuthMode('recovery');
         setRecoveryToken(urlResetToken);
       } else {
-        setAuthMode('signin');
+        setAuthMode(initialAuthMode);
         setRecoveryToken('');
       }
       setLoginIdentifier('');
@@ -370,7 +376,7 @@ export function AuthProfileModal({
     }
     // Only reset modal UI state when opening/closing or switching initial tab
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialTab, initialOpenTopup]);
+  }, [isOpen, initialTab, initialAuthMode, initialOpenTopup]);
 
   useEffect(() => {
     if (!isOpen || !user) return;
@@ -946,17 +952,17 @@ export function AuthProfileModal({
 
   const modalTitle = !user
     ? authMode === 'signin'
-      ? 'Sign In to BLUEYAD'
+      ? `Sign In to ${siteName}`
       : authMode === 'recovery'
         ? 'Account Recovery'
-        : 'Join BLUEYAD — Step 1 of 3'
+        : `Join ${siteName} — Step 1 of 3`
     : onboardingStep === 'details'
       ? 'Complete Your Details — Step 1 of 3'
       : onboardingStep === 'photo'
         ? 'Upload Profile Photo — Step 2 of 3'
         : onboardingStep === 'verify'
           ? 'Verification & All Features Ready — Step 3 of 3'
-          : 'Your BLUEYAD Account';
+          : `Your ${siteName} Account`;
 
   return (
     <div
@@ -971,10 +977,21 @@ export function AuthProfileModal({
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5EAF1]">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-[#14213D]">{modalTitle}</h2>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {siteLogo ? (
+              <img
+                src={siteLogo}
+                alt={siteName}
+                className="h-7 w-auto max-w-[96px] object-contain shrink-0 rounded"
+              />
+            ) : (
+              <span className="w-7 h-7 rounded-lg bg-[#1877F2] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+                {(siteName || 'B').slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <h2 className="text-base font-bold text-[#14213D] truncate">{modalTitle}</h2>
             {user?.verificationStatus === 'verified' && (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] px-2 py-0.5 rounded-md border border-[#C5DCFD]">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] px-2 py-0.5 rounded-md border border-[#C5DCFD] shrink-0">
                 <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Verified
               </span>

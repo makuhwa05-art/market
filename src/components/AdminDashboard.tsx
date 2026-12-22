@@ -74,6 +74,7 @@ import { ALL_COUNTRIES } from '../data/locations';
 import { SUPPORTED_LANGUAGES } from '../i18n/translations';
 import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../utils/assetResolver';
+import { applySiteFavicon, validateBrandImageFile } from '../utils/branding';
 import { compressImageFile } from '../utils/imageCompression';
 import { formatShortDate, formatZimbabwePhoneDisplay } from '../utils/whatsapp';
 
@@ -417,11 +418,13 @@ export function AdminDashboard({
   // Logs & Settings state
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
   const [siteName, setSiteName] = useState('BLUEYAD');
+  const [siteTagline, setSiteTagline] = useState('CONNECT. DISCOVER. GROW.');
   const [adminEmail, setAdminEmail] = useState('makuhwa05@gmail.com');
   const [siteLogo, setSiteLogo] = useState<string | null>(null);
   const [siteFavicon, setSiteFavicon] = useState<string | null>(null);
   const [logoStatus, setLogoStatus] = useState('');
   const [faviconStatus, setFaviconStatus] = useState('');
+  const [brandingSaving, setBrandingSaving] = useState(false);
   const [paymentInstructions, setPaymentInstructions] = useState('');
   const [listingExpiryDays, setListingExpiryDays] = useState('30');
 
@@ -585,10 +588,11 @@ export function AdminDashboard({
       })
       .finally(() => setStatusLoading(false));
 
-    fetch('/api/meta')
+    fetch('/api/meta', { cache: 'no-store' })
       .then((r) => r.json())
       .then((meta) => {
         if (meta.siteName) setSiteName(meta.siteName);
+        if (meta.siteTagline) setSiteTagline(meta.siteTagline);
         if (meta.siteLogo !== undefined) setSiteLogo(meta.siteLogo || null);
         if (meta.siteFavicon !== undefined) setSiteFavicon(meta.siteFavicon || null);
       })
@@ -599,13 +603,7 @@ export function AdminDashboard({
     const label = siteName || 'BLUEYAD';
     document.title = `${label} — Admin`;
     if (siteFavicon) {
-      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-      if (!link) {
-        link = document.createElement('link');
-        link.rel = 'icon';
-        document.head.appendChild(link);
-      }
-      link.href = siteFavicon;
+      applySiteFavicon(siteFavicon);
     }
   }, [siteName, siteFavicon]);
 
@@ -806,6 +804,7 @@ export function AdminDashboard({
         if (canSettings) {
           const d = await results[idx++].json();
           setSiteName(d.siteName || 'BLUEYAD');
+          setSiteTagline(d.siteTagline || 'CONNECT. DISCOVER. GROW.');
           setAdminEmail(d.adminEmail || 'makuhwa05@gmail.com');
           setSiteLogo(d.siteLogo || null);
           setSiteFavicon(d.siteFavicon || null);
@@ -1451,17 +1450,24 @@ export function AdminDashboard({
     const file = e.target.files?.[0];
     if (!file) return;
     setError('');
+    setNotice('');
+    const validationErr = validateBrandImageFile(file, { maxInputMb: 8, label: 'Logo' });
+    if (validationErr) {
+      setError(validationErr);
+      e.target.value = '';
+      return;
+    }
     try {
       const result = await compressImageFile(file, {
-        maxDimension: 420,
-        quality: 0.9,
-        maxBytes: 100 * 1024,
+        maxDimension: 600,
+        quality: 0.92,
+        maxBytes: 420 * 1024,
         preserveTransparency: true,
       });
       setSiteLogo(result.dataUrl);
-      setLogoStatus(`Optimized ${result.width}x${result.height} · ${result.sizeKb} KB`);
+      setLogoStatus(`Ready: ${result.width}x${result.height} · ${result.sizeKb} KB (click Save Branding)`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to compress site logo.');
+      setError(err instanceof Error ? err.message : 'Failed to process site logo.');
     } finally {
       e.target.value = '';
     }
@@ -1471,30 +1477,74 @@ export function AdminDashboard({
     const file = e.target.files?.[0];
     if (!file) return;
     setError('');
+    setNotice('');
+    const validationErr = validateBrandImageFile(file, { maxInputMb: 4, label: 'Favicon' });
+    if (validationErr) {
+      setError(validationErr);
+      e.target.value = '';
+      return;
+    }
     try {
       const result = await compressImageFile(file, {
         maxDimension: 128,
-        quality: 0.92,
-        maxBytes: 30 * 1024,
+        quality: 0.94,
+        maxBytes: 110 * 1024,
         preserveTransparency: true,
       });
       setSiteFavicon(result.dataUrl);
-      setFaviconStatus(`Optimized ${result.width}x${result.height} · ${result.sizeKb} KB`);
+      setFaviconStatus(`Ready: ${result.width}x${result.height} · ${result.sizeKb} KB (click Save Branding)`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to compress favicon.');
+      setError(err instanceof Error ? err.message : 'Failed to process favicon.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleSaveBranding = async () => {
+    setError('');
+    setNotice('');
+    setBrandingSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          siteName: siteName.trim() || 'BLUEYAD',
+          siteTagline: siteTagline.trim() || 'CONNECT. DISCOVER. GROW.',
+          siteLogo: siteLogo || '',
+          siteFavicon: siteFavicon || '',
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error || 'Failed to save branding settings.');
+        return;
+      }
+      setSiteName(d.siteName || 'BLUEYAD');
+      setSiteTagline(d.siteTagline || 'CONNECT. DISCOVER. GROW.');
+      setSiteLogo(d.siteLogo || null);
+      setSiteFavicon(d.siteFavicon || null);
+      setLogoStatus(d.siteLogo ? 'Saved & live across BLUEYAD' : '');
+      setFaviconStatus(d.siteFavicon ? 'Saved & active in browser tab' : '');
+      applySiteFavicon(d.siteFavicon || null);
+      setNotice('Branding saved. Your logo and favicon are now live across BLUEYAD.');
+    } catch {
+      setError('Network error while saving branding.');
+    } finally {
+      setBrandingSaving(false);
     }
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...adminHeaders() },
       body: JSON.stringify({
         siteName: siteName.trim() || 'BLUEYAD',
+        siteTagline: siteTagline.trim() || 'CONNECT. DISCOVER. GROW.',
         adminEmail: adminEmail.trim().toLowerCase(),
         siteLogo: siteLogo || '',
         siteFavicon: siteFavicon || '',
@@ -1502,10 +1552,11 @@ export function AdminDashboard({
         listingExpiryDays: Number(listingExpiryDays) || 30,
       }),
     });
+    const d = await res.json().catch(() => ({}));
     if (res.ok) {
+      applySiteFavicon(d.siteFavicon || null);
       setNotice('Site branding & platform settings saved.');
     } else {
-      const d = await res.json().catch(() => ({}));
       setError(d.error || 'Failed to save platform settings.');
     }
   };
@@ -5395,26 +5446,28 @@ export function AdminDashboard({
           {section === 'logs' && (
             <div className="space-y-5">
               {hasPerm('manage_settings') && (
-                <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-bold text-[#14213D]">Platform Settings &amp; Backup</h2>
-                      <p className="text-xs text-[#64748B]">
-                        Configure sponsorship payment instructions, default listing expiry, or export a JSON snapshot.
-                      </p>
+                <div className="space-y-5">
+                  {/* Dedicated Branding Card with Live Previews */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#14213D]">Branding &amp; Site Identity</h2>
+                        <p className="text-xs text-[#64748B]">
+                          Upload your BLUEYAD logo and browser favicon. Changes persist across restarts and update live on all open pages.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveBranding}
+                        disabled={brandingSaving}
+                        className="min-h-[40px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        {brandingSaving ? 'Saving...' : 'Save Branding'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleDownloadBackup}
-                      className="min-h-[40px] px-3.5 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <Download className="w-4 h-4" />
-                      Export JSON Backup
-                    </button>
-                  </div>
 
-                  <form onSubmit={handleSaveSettings} className="space-y-4 pt-3 border-t border-slate-100">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
                           Site Name
@@ -5428,121 +5481,203 @@ export function AdminDashboard({
                           className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
                         />
                       </div>
-
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Primary Admin Email
+                          Brand Tagline
                         </label>
                         <input
-                          type="email"
-                          maxLength={120}
-                          value={adminEmail}
-                          onChange={(e) => setAdminEmail(e.target.value)}
-                          placeholder="makuhwa05@gmail.com"
+                          type="text"
+                          maxLength={90}
+                          value={siteTagline}
+                          onChange={(e) => setSiteTagline(e.target.value)}
+                          placeholder="CONNECT. DISCOVER. GROW."
                           className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
                         />
                       </div>
+                    </div>
 
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Site Logo (Auto-compressed WebP/PNG)
-                        </label>
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-12 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-                            {siteLogo ? (
-                              <img src={siteLogo} alt="Site logo preview" className="max-h-9 max-w-11 object-contain" />
-                            ) : (
-                              <ImageIcon className="w-4 h-4 text-slate-400" />
-                            )}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Logo Upload & Preview */}
+                      <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="text-xs font-bold text-[#14213D]">BLUEYAD Logo</h3>
+                            <p className="text-[11px] text-[#64748B]">
+                              PNG, JPG, or WebP · Max 8 MB (auto-optimized under 420 KB)
+                            </p>
                           </div>
-                          <label className="min-h-[40px] px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            Upload Logo
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={handleUploadBrandLogo}
-                              className="sr-only"
-                            />
-                          </label>
                           {siteLogo && (
                             <button
                               type="button"
                               onClick={() => {
                                 setSiteLogo(null);
-                                setLogoStatus('Logo cleared (click Save Settings)');
+                                setLogoStatus('Logo removed (click Save Branding to apply)');
                               }}
-                              className="min-h-[40px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-white text-[11px] font-semibold text-red-600 hover:bg-red-50"
                             >
                               Remove
                             </button>
                           )}
                         </div>
-                        {logoStatus && <p className="text-[11px] text-[#1455B8] mt-1">{logoStatus}</p>}
-                      </div>
 
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Favicon (Browser Tab Icon, Auto-compressed)
-                        </label>
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-                            {siteFavicon ? (
-                              <img src={siteFavicon} alt="Favicon preview" className="w-6 h-6 object-contain" />
+                        <div className="rounded-lg border border-[#E5EAF1] bg-white px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {siteLogo ? (
+                              <img
+                                src={siteLogo}
+                                alt="Logo header preview"
+                                className="h-9 w-auto max-w-[140px] object-contain shrink-0"
+                              />
                             ) : (
-                              <ImageIcon className="w-4 h-4 text-slate-400" />
+                              <span className="w-8 h-8 rounded-lg bg-[#1877F2] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+                                {(siteName || 'B').slice(0, 1).toUpperCase()}
+                              </span>
                             )}
+                            <span className="font-display text-sm font-extrabold text-[#14213D] truncate">
+                              {siteName || 'BLUEYAD'}
+                            </span>
                           </div>
-                          <label className="min-h-[40px] px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            Upload Favicon
+                          <span className="text-[10px] font-semibold text-[#64748B] uppercase tracking-wider shrink-0">
+                            Header Preview
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <label className="min-h-[40px] px-3.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-[#14213D] inline-flex items-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 text-[#1877F2]" />
+                            {siteLogo ? 'Replace Logo' : 'Upload Logo'}
                             <input
                               type="file"
-                              accept="image/*"
-                              onChange={handleUploadBrandFavicon}
+                              accept="image/png,image/jpeg,image/webp"
+                              onChange={handleUploadBrandLogo}
                               className="sr-only"
                             />
                           </label>
+                          {logoStatus && (
+                            <span className="text-[11px] font-medium text-[#1455B8]">{logoStatus}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Favicon Upload & Browser Tab Preview */}
+                      <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="text-xs font-bold text-[#14213D]">Website Favicon</h3>
+                            <p className="text-[11px] text-[#64748B]">
+                              Square PNG, JPG, or WebP · Max 4 MB (auto-resized to 128×128)
+                            </p>
+                          </div>
                           {siteFavicon && (
                             <button
                               type="button"
                               onClick={() => {
                                 setSiteFavicon(null);
-                                setFaviconStatus('Favicon cleared (click Save Settings)');
+                                setFaviconStatus('Favicon removed (click Save Branding to apply)');
                               }}
-                              className="min-h-[40px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-white text-[11px] font-semibold text-red-600 hover:bg-red-50"
                             >
                               Remove
                             </button>
                           )}
                         </div>
-                        {faviconStatus && <p className="text-[11px] text-[#1455B8] mt-1">{faviconStatus}</p>}
+
+                        <div className="rounded-lg border border-[#E5EAF1] bg-slate-200/70 px-3 pt-2 pb-0">
+                          <div className="bg-white rounded-t-lg border border-b-0 border-[#E5EAF1] px-3 py-2 flex items-center gap-2 max-w-[260px]">
+                            <div className="w-4 h-4 rounded-sm overflow-hidden flex items-center justify-center shrink-0 bg-[#EAF3FF]">
+                              {siteFavicon ? (
+                                <img
+                                  src={siteFavicon}
+                                  alt="Favicon tab preview"
+                                  className="w-4 h-4 object-contain"
+                                />
+                              ) : (
+                                <ImageIcon className="w-3 h-3 text-[#1877F2]" />
+                              )}
+                            </div>
+                            <span className="text-[11px] font-semibold text-[#14213D] truncate">
+                              {siteName || 'BLUEYAD'} — {siteTagline || 'CONNECT. DISCOVER. GROW.'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <label className="min-h-[40px] px-3.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-[#14213D] inline-flex items-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 text-[#1877F2]" />
+                            {siteFavicon ? 'Replace Favicon' : 'Upload Favicon'}
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              onChange={handleUploadBrandFavicon}
+                              className="sr-only"
+                            />
+                          </label>
+                          {faviconStatus && (
+                            <span className="text-[11px] font-medium text-[#1455B8]">{faviconStatus}</span>
+                          )}
+                        </div>
                       </div>
                     </div>
+                  </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Sponsorship Payment Instructions
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={paymentInstructions}
-                        onChange={(e) => setPaymentInstructions(e.target.value)}
-                        className="w-full p-3 rounded-lg border border-slate-300 text-xs"
-                      />
+                  {/* Platform Settings & Backup */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#14213D]">Platform Settings &amp; Backup</h2>
+                        <p className="text-xs text-[#64748B]">
+                          Configure primary admin email, sponsorship payment instructions, default listing expiry, or export a JSON snapshot.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDownloadBackup}
+                        className="min-h-[40px] px-3.5 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-4 h-4" />
+                        Export JSON Backup
+                      </button>
                     </div>
-                    <div className="flex flex-wrap items-end gap-3">
+
+                    <form onSubmit={handleSaveSettings} className="space-y-4 pt-3 border-t border-slate-100">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Primary Admin Email
+                          </label>
+                          <input
+                            type="email"
+                            maxLength={120}
+                            value={adminEmail}
+                            onChange={(e) => setAdminEmail(e.target.value)}
+                            placeholder="makuhwa05@gmail.com"
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Default Listing Expiry (Days)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="365"
+                            value={listingExpiryDays}
+                            onChange={(e) => setListingExpiryDays(e.target.value)}
+                            className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs w-40"
+                          />
+                        </div>
+                      </div>
+
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Default Listing Expiry (Days)
+                          Sponsorship Payment Instructions
                         </label>
-                        <input
-                          type="number"
-                          min="1"
-                          max="365"
-                          value={listingExpiryDays}
-                          onChange={(e) => setListingExpiryDays(e.target.value)}
-                          className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs w-32"
+                        <textarea
+                          rows={2}
+                          value={paymentInstructions}
+                          onChange={(e) => setPaymentInstructions(e.target.value)}
+                          className="w-full p-3 rounded-lg border border-slate-300 text-xs"
                         />
                       </div>
                       <button
@@ -5551,8 +5686,8 @@ export function AdminDashboard({
                       >
                         Save Settings
                       </button>
-                    </div>
-                  </form>
+                    </form>
+                  </div>
                 </div>
               )}
 

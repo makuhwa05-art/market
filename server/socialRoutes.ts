@@ -1527,14 +1527,6 @@ export function registerSocialRoutes(
         return;
       }
 
-      if (targetType === 'single') {
-        const viewer = await resolveUser(req);
-        const check = await checkTargetSingleVisibleToViewer(viewer?.id, targetId);
-        if (!check.ok) {
-          res.status(check.httpStatus).json({ error: check.error, comments: [] });
-          return;
-        }
-      }
       if (explicitReactionProvided && !VALID_REACTIONS.has(rawReaction)) {
         res.status(400).json({ error: 'Invalid reaction type.' });
         return;
@@ -1680,6 +1672,15 @@ export function registerSocialRoutes(
       if (!VALID_TARGET_TYPES.has(targetType) || !targetId) {
         res.status(400).json({ error: 'Invalid item reference.' });
         return;
+      }
+
+      if (targetType === 'single') {
+        const viewer = await resolveUser(req);
+        const check = await checkTargetSingleVisibleToViewer(viewer?.id, targetId);
+        if (!check.ok) {
+          res.status(check.httpStatus).json({ error: check.error, comments: [] });
+          return;
+        }
       }
 
       const rows = await db

@@ -15,7 +15,8 @@ export type RealtimeEventType =
   | 'social:commented'
   | 'listing:moderated'
   | 'notification:new'
-  | 'chat:message';
+  | 'chat:message'
+  | 'branding:updated';
 
 export interface ParsedRealtimeEvent<T = Record<string, unknown>> {
   type: RealtimeEventType;

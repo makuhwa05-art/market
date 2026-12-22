@@ -325,6 +325,7 @@ export function SocialFeed({
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [counts, setCounts] = useState({ general: 0, houses: 0, jobs: 0, market: 0, singles: 0 });
+  const [requiresSinglesProfile, setRequiresSinglesProfile] = useState(false);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const itemsRef = useRef<SocialFeedItem[]>([]);
   itemsRef.current = items;
@@ -472,8 +473,8 @@ export function SocialFeed({
 
   const buildFeedCacheKey = useCallback(
     (targetPage: number) =>
-      `social:${filter}:${sortMode}:${searchQuery || '_'}:${locFilter.country}:${locFilter.province}:${locFilter.city}:p${targetPage}`,
-    [filter, sortMode, searchQuery, locFilter]
+      `social:u${user?.id ?? 'anon'}:${filter}:${sortMode}:${searchQuery || '_'}:${locFilter.country}:${locFilter.province}:${locFilter.city}:p${targetPage}`,
+    [user?.id, filter, sortMode, searchQuery, locFilter]
   );
 
   const buildFeedQuery = useCallback(
@@ -569,6 +570,7 @@ export function SocialFeed({
       }
       setTotalPages(nextTotalPages);
       if (data.counts) setCounts(data.counts);
+      setRequiresSinglesProfile(Boolean(data.requiresSinglesProfile));
 
       void setCachedData(cacheKey, {
         items: incoming,
@@ -607,6 +609,11 @@ export function SocialFeed({
       setBackgroundUpdating(false);
     }
   }, [page, buildFeedCacheKey, buildFeedQuery, authHeaders]);
+
+  useEffect(() => {
+    setItems((prev) => prev.filter((it) => it.itemType !== 'single'));
+    setRequiresSinglesProfile(false);
+  }, [user?.id]);
 
   useEffect(() => {
     fetchFeed();
@@ -1965,19 +1972,34 @@ export function SocialFeed({
             </button>
           </div>
         ) : items.length === 0 ? (
-          <div className="bg-white border border-[#E5EAF1] rounded-2xl p-8 text-center space-y-2">
+          <div className="bg-white border border-[#E5EAF1] rounded-2xl p-8 text-center space-y-3">
             <p className="text-base font-bold text-[#14213D]">
-              {filter === 'following'
-                ? 'You are not following anyone yet'
-                : filter === 'reels'
-                  ? 'No video Reels found'
-                  : 'No updates found'}
+              {filter === 'singles' && requiresSinglesProfile
+                ? 'Complete your 18+ Singles profile first'
+                : filter === 'following'
+                  ? 'You are not following anyone yet'
+                  : filter === 'reels'
+                    ? 'No video Reels found'
+                    : 'No updates found'}
             </p>
-            <p className="text-xs text-[#64748B]">
-              {filter === 'following'
-                ? 'Follow creators and community members in All Feed to see their updates here.'
-                : 'Try switching filters or share the first update in your city.'}
+            <p className="text-xs text-[#64748B] max-w-md mx-auto">
+              {filter === 'singles' && requiresSinglesProfile
+                ? 'To protect strict opposite-gender privacy (men see women only, women see men only), sign in and finish your 18+ Singles profile before browsing Singles.'
+                : filter === 'following'
+                  ? 'Follow creators and community members in All Feed to see their updates here.'
+                  : 'Try switching filters or share the first update in your city.'}
             </p>
+            {filter === 'singles' && requiresSinglesProfile && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => (user ? onNavigateTab('singles') : onOpenAuth('profile'))}
+                  className="min-h-[40px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
+                >
+                  {user ? 'Open 18+ Singles Setup' : 'Sign In to Join Singles'}
+                </button>
+              </div>
+            )}
           </div>
         ) : filter === 'reels' ? (
           <div className="space-y-4">

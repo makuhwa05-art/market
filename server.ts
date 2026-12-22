@@ -58,6 +58,7 @@ import { registerLocationRoutes } from './server/locationRoutes.ts';
 import { registerChatRoutes } from './server/chatRoutes.ts';
 import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
 import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
+import { registerWelcomeRoutes } from './server/welcomeRoutes.ts';
 import { findProvinceByCity } from './src/data/locations.ts';
 import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
@@ -364,6 +365,7 @@ async function startServer() {
         datingEnabled,
         datingAllowHiv,
         siteName,
+        siteTagline,
         siteLogo,
         siteFavicon,
         platformConfigSummary,
@@ -390,6 +392,7 @@ async function startServer() {
         getSettingValue('dating_enabled', 'true'),
         getSettingValue('dating_allow_hiv_disclosure', 'true'),
         getSettingValue('site_name', 'BLUEYAD'),
+        getSettingValue('site_tagline', 'CONNECT. DISCOVER. GROW.'),
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
         getPublicPlatformConfigSummary(),
@@ -397,7 +400,7 @@ async function startServer() {
 
       const payload = {
         siteName: siteName || 'BLUEYAD',
-        siteTagline: 'CONNECT. DISCOVER. GROW.',
+        siteTagline: siteTagline || 'CONNECT. DISCOVER. GROW.',
         siteDescription: 'Your world. Your people. Your opportunities.',
         siteLogo: siteLogo || null,
         siteFavicon: siteFavicon || null,
@@ -415,9 +418,30 @@ async function startServer() {
         platformConfig: platformConfigSummary,
       };
       metaCache = { payload, expiresAtMs: nowMs + 20_000 };
+      res.setHeader('Cache-Control', 'no-cache');
       res.json(payload);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load metadata.' });
+    }
+  });
+
+  app.get('/api/branding/favicon', async (_req, res) => {
+    try {
+      const saved = await getSettingValue('site_favicon', '');
+      const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+        (saved || '').trim()
+      );
+      if (!match) {
+        res.redirect(302, '/favicon.png');
+        return;
+      }
+      const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.send(buffer);
+    } catch {
+      res.redirect(302, '/favicon.png');
     }
   });
 
@@ -4048,10 +4072,19 @@ async function startServer() {
   // Settings & Data Export Backup
   app.get('/api/admin/settings', requireAdminPerm('manage_settings'), async (_req, res) => {
     try {
-      const [paymentInstructions, listingExpiryDays, siteName, siteLogo, siteFavicon, adminEmail] = await Promise.all([
+      const [
+        paymentInstructions,
+        listingExpiryDays,
+        siteName,
+        siteTagline,
+        siteLogo,
+        siteFavicon,
+        adminEmail,
+      ] = await Promise.all([
         getSettingValue('payment_instructions', ''),
         getSettingValue('listing_expiry_days', '30'),
         getSettingValue('site_name', 'BLUEYAD'),
+        getSettingValue('site_tagline', 'CONNECT. DISCOVER. GROW.'),
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
         getSettingValue('admin_email', 'makuhwa05@gmail.com'),
@@ -4060,6 +4093,7 @@ async function startServer() {
         paymentInstructions,
         listingExpiryDays: Number(listingExpiryDays) || 30,
         siteName: siteName || 'BLUEYAD',
+        siteTagline: siteTagline || 'CONNECT. DISCOVER. GROW.',
         siteLogo: siteLogo || null,
         siteFavicon: siteFavicon || null,
         adminEmail: adminEmail || 'makuhwa05@gmail.com',
@@ -4072,9 +4106,30 @@ async function startServer() {
   app.put('/api/admin/settings', requireAdminPerm('manage_settings'), async (req: AuthedAdminRequest, res) => {
     try {
       const admin = req.currentAdmin!;
-      const paymentInstructions = cleanText(req.body?.paymentInstructions, 500);
-      const listingExpiryDays = Math.max(1, Math.min(365, Number(req.body?.listingExpiryDays) || 30));
-      const siteName = cleanText(req.body?.siteName, 60) || 'BLUEYAD';
+      const upserts: Array<[string, string]> = [];
+
+      if (req.body?.paymentInstructions !== undefined) {
+        upserts.push(['payment_instructions', cleanText(req.body.paymentInstructions, 500)]);
+      }
+      if (req.body?.listingExpiryDays !== undefined) {
+        const listingExpiryDays = Math.max(1, Math.min(365, Number(req.body.listingExpiryDays) || 30));
+        upserts.push(['listing_expiry_days', String(listingExpiryDays)]);
+      }
+
+      const siteNameProvided = req.body?.siteName !== undefined;
+      const siteName = siteNameProvided ? cleanText(req.body.siteName, 60) || 'BLUEYAD' : undefined;
+      if (siteName !== undefined) {
+        upserts.push(['site_name', siteName]);
+      }
+
+      const siteTaglineProvided = req.body?.siteTagline !== undefined;
+      const siteTagline = siteTaglineProvided
+        ? cleanText(req.body.siteTagline, 90) || 'CONNECT. DISCOVER. GROW.'
+        : undefined;
+      if (siteTagline !== undefined) {
+        upserts.push(['site_tagline', siteTagline]);
+      }
+
       const adminEmailProvided = req.body?.adminEmail !== undefined;
       const adminEmail = adminEmailProvided ? cleanText(req.body.adminEmail, 120).toLowerCase() : '';
 
@@ -4082,12 +4137,6 @@ async function startServer() {
         res.status(400).json({ error: 'Enter a valid primary admin email address.' });
         return;
       }
-
-      const upserts: Array<[string, string]> = [
-        ['payment_instructions', paymentInstructions],
-        ['listing_expiry_days', String(listingExpiryDays)],
-        ['site_name', siteName],
-      ];
 
       if (adminEmailProvided) {
         upserts.push(['admin_email', adminEmail]);
@@ -4103,9 +4152,11 @@ async function startServer() {
         if (req.body.siteLogo === null || req.body.siteLogo === '') {
           upserts.push(['site_logo', '']);
         } else {
-          const cleanLogo = sanitizeBrandAsset(req.body.siteLogo, 350_000);
+          const cleanLogo = sanitizeBrandAsset(req.body.siteLogo, 700_000);
           if (!cleanLogo) {
-            res.status(400).json({ error: 'Invalid or oversized site logo image.' });
+            res.status(400).json({
+              error: 'Invalid or oversized site logo image. Use a PNG, JPG, or WebP file under 500 KB.',
+            });
             return;
           }
           upserts.push(['site_logo', cleanLogo]);
@@ -4116,37 +4167,63 @@ async function startServer() {
         if (req.body.siteFavicon === null || req.body.siteFavicon === '') {
           upserts.push(['site_favicon', '']);
         } else {
-          const cleanFavicon = sanitizeBrandAsset(req.body.siteFavicon, 120_000);
+          const cleanFavicon = sanitizeBrandAsset(req.body.siteFavicon, 200_000);
           if (!cleanFavicon) {
-            res.status(400).json({ error: 'Invalid or oversized favicon image.' });
+            res.status(400).json({
+              error: 'Invalid or oversized favicon image. Use a PNG, JPG, or WebP file under 150 KB.',
+            });
             return;
           }
           upserts.push(['site_favicon', cleanFavicon]);
         }
       }
 
-      await Promise.all(
-        upserts.map(([key, value]) =>
-          db
-            .insert(platformSettings)
-            .values({ key, value, updatedAt: new Date() })
-            .onConflictDoUpdate({
-              target: platformSettings.key,
-              set: { value, updatedAt: new Date() },
-            })
-        )
-      );
+      if (upserts.length > 0) {
+        await Promise.all(
+          upserts.map(([key, value]) =>
+            db
+              .insert(platformSettings)
+              .values({ key, value, updatedAt: new Date() })
+              .onConflictDoUpdate({
+                target: platformSettings.key,
+                set: { value, updatedAt: new Date() },
+              })
+          )
+        );
+      }
+
+      const [latestSiteName, latestTagline, latestLogo, latestFavicon] = await Promise.all([
+        getSettingValue('site_name', 'BLUEYAD'),
+        getSettingValue('site_tagline', 'CONNECT. DISCOVER. GROW.'),
+        getSettingValue('site_logo', ''),
+        getSettingValue('site_favicon', ''),
+      ]);
 
       await logAudit({
         actorType: 'admin',
         actorId: String(admin.id),
         actorName: admin.fullName,
         action: 'settings_updated',
-        summary: `${admin.fullName} updated platform settings and site branding (${siteName})`,
+        summary: `${admin.fullName} updated platform settings and site branding (${latestSiteName})`,
       });
 
       invalidateMetaCache();
-      res.json({ ok: true });
+      emitRealtimeEvent({
+        type: 'branding:updated',
+        payload: {
+          siteName: latestSiteName || 'BLUEYAD',
+          siteTagline: latestTagline || 'CONNECT. DISCOVER. GROW.',
+          siteLogo: latestLogo || null,
+          siteFavicon: latestFavicon || null,
+        },
+      });
+      res.json({
+        ok: true,
+        siteName: latestSiteName || 'BLUEYAD',
+        siteTagline: latestTagline || 'CONNECT. DISCOVER. GROW.',
+        siteLogo: latestLogo || null,
+        siteFavicon: latestFavicon || null,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to save settings.' });
     }
@@ -4245,6 +4322,11 @@ async function startServer() {
 
   registerRealtimeRoutes(app, {
     resolveUser: resolveFirebaseUser,
+  });
+
+  registerWelcomeRoutes(app, {
+    resolveUser: resolveFirebaseUser,
+    requireUserAuth: requireUserAuth as express.RequestHandler,
   });
 
   app.all('/api/*', (_req, res) => {

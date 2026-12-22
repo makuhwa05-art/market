@@ -16,7 +16,6 @@ import {
   MessageSquare,
   Pencil,
   Plus,
-  RefreshCw,
   Share2,
   ShoppingBag,
   Sparkles,
@@ -28,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeEvent } from '../hooks/useRealtimeAndPWA';
 import type {
   HouseListing,
   JobListing,
@@ -104,22 +104,27 @@ export function UserDashboardModal({
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (silent = false) => {
     if (!user) return;
-    setLoading(true);
-    setError('');
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
-      const res = await fetch('/api/dashboard/me', { headers: authHeaders() });
+      const res = await fetch('/api/dashboard/me', {
+        headers: authHeaders(),
+        cache: 'no-store',
+      });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(body.error || 'Could not load your dashboard.');
+        if (!silent) setError(body.error || 'Could not load your dashboard.');
         return;
       }
       setData(body as UserDashboardData);
     } catch {
-      setError('Network error loading dashboard.');
+      if (!silent) setError('Network error loading dashboard.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [user, authHeaders]);
 
@@ -127,9 +132,35 @@ export function UserDashboardModal({
     if (isOpen) {
       setActiveTab(initialTab);
       setConfirmDeleteKey(null);
-      void loadDashboard();
+      void loadDashboard(false);
     }
   }, [isOpen, initialTab, loadDashboard]);
+
+  // Silent background refresh while dashboard is open (never stale-caches wallet/payments)
+  useRealtimeEvent(
+    ['listing:moderated', 'notification:new', 'post:created', 'post:deleted'],
+    () => {
+      if (!isOpen || !user || document.hidden) return;
+      void Promise.all([loadDashboard(true), refreshProfile()]);
+    },
+    isOpen && Boolean(user)
+  );
+
+  useEffect(() => {
+    if (!isOpen || !user) return;
+    const syncFresh = () => {
+      if (document.hidden || !navigator.onLine) return;
+      void Promise.all([loadDashboard(true), refreshProfile()]);
+    };
+    const timer = window.setInterval(syncFresh, 45_000);
+    document.addEventListener('visibilitychange', syncFresh);
+    window.addEventListener('online', syncFresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncFresh);
+      window.removeEventListener('online', syncFresh);
+    };
+  }, [isOpen, user, loadDashboard, refreshProfile]);
 
   if (!isOpen) return null;
 
@@ -312,19 +343,6 @@ export function UserDashboardModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {user && (
-              <button
-                type="button"
-                onClick={() => {
-                  void Promise.all([loadDashboard(), refreshProfile()]);
-                }}
-                disabled={loading}
-                aria-label="Refresh dashboard metrics"
-                className="min-h-[40px] min-w-[40px] rounded-xl border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-[#64748B] hover:text-[#1877F2] flex items-center justify-center transition-colors"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}

@@ -115,6 +115,7 @@ export function SinglesSection({
   const [displayName, setDisplayName] = useState('');
   const [age, setAge] = useState('25');
   const [gender, setGender] = useState<'female' | 'male'>('female');
+  const [genderLocked, setGenderLocked] = useState(false);
   const [formLoc, setFormLoc] = useState<LocationValue>({
     country: 'Zimbabwe',
     province: 'Harare',
@@ -163,11 +164,16 @@ export function SinglesSection({
         setMyProfile(data.profile ?? null);
         setActiveSubscription(data.activeSubscription ?? null);
         setMySelections(data.selections ?? []);
+        const locked = Boolean(data.genderLocked || data.registeredGender || data.profile?.gender);
+        setGenderLocked(locked);
+        if (data.registeredGender === 'male' || data.registeredGender === 'female') {
+          setGender(data.registeredGender);
+        }
         if (data.profile) {
           const p = data.profile as DatingProfilePrivate & { province?: string };
           setDisplayName(p.displayName);
           setAge(String(p.age));
-          setGender(p.gender);
+          setGender(data.registeredGender || p.gender);
           setFormLoc({
             country: p.country || 'Zimbabwe',
             province: p.province || findProvinceByCity(p.country || 'Zimbabwe', p.city) || 'Harare',
@@ -382,8 +388,15 @@ export function SinglesSection({
         return;
       }
       setMyProfile(data.profile);
+      setGenderLocked(true);
       setEditingProfile(false);
-      if (user) updateUser({ ...user, datingOptIn: 'yes' });
+      if (user) {
+        updateUser({
+          ...user,
+          datingOptIn: 'yes',
+          registeredGender: data.profile.gender,
+        });
+      }
       setNotice(
         data.profile.approvalStatus === 'pending'
           ? 'Dating profile saved and submitted for admin approval.'
@@ -750,15 +763,23 @@ export function SinglesSection({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Gender *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Gender * {genderLocked && <span className="text-[11px] font-normal text-[#1455B8]">(Locked)</span>}
+              </label>
               <select
                 value={gender}
+                disabled={genderLocked}
                 onChange={(e) => setGender(e.target.value as 'female' | 'male')}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm bg-white"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm bg-white disabled:bg-[#F7F9FC] disabled:text-[#64748B] disabled:cursor-not-allowed"
               >
                 <option value="female">Female (I want to meet Men)</option>
                 <option value="male">Male (I want to meet Women)</option>
               </select>
+              <p className="text-[11px] text-[#64748B] mt-1">
+                {genderLocked
+                  ? 'Locked to your registered dating gender. Contact admin if a correction is needed.'
+                  : 'Cannot be changed after registration to enforce opposite-gender visibility.'}
+              </p>
             </div>
           </div>
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { BadgeCheck, Bookmark, Eye, MessageCircle, Pencil, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { HouseListing, JobListing, MarketListing } from '../types';
+import { formatDisplayName } from '../utils/displayName';
 import {
   buildHouseWhatsAppMessage,
   buildJobWhatsAppMessage,
@@ -187,7 +188,7 @@ export function JobCard({
                 onClick={() => onViewAuthor(job.userId!)}
                 className="font-semibold text-[#1455B8] hover:underline"
               >
-                {job.authorName}
+                {formatDisplayName(job.authorName)}
               </button>
             </>
           )}
@@ -354,7 +355,7 @@ export function MarketCard({
                   onClick={() => onViewAuthor(item.userId!)}
                   className="font-semibold text-[#1455B8] hover:underline"
                 >
-                  {item.authorName}
+                  {formatDisplayName(item.authorName)}
                 </button>
               </>
             )}
@@ -513,7 +514,7 @@ export function HouseCard({
                   onClick={() => onViewAuthor(house.userId!)}
                   className="font-semibold text-[#1455B8] hover:underline"
                 >
-                  {house.authorName}
+                  {formatDisplayName(house.authorName)}
                 </button>
               </>
             )}

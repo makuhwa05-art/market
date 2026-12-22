@@ -15,6 +15,7 @@ import {
   paymentTransactions,
   platformSettings,
   reports,
+  socialPosts,
   sponsorshipPayments,
   sponsorshipPlans,
   users,
@@ -1011,7 +1012,7 @@ export function registerDatingAndPaymentRoutes(
       const manualMethod = cleanText(req.body?.manualMethod, 40) || 'EcoCash';
       const manualReference = cleanText(req.body?.manualReference, 120);
 
-      if (!['dating_package', 'sponsored_job', 'sponsored_market', 'sponsored_house'].includes(featureType)) {
+      if (!['dating_package', 'sponsored_job', 'sponsored_market', 'sponsored_house', 'sponsored_social'].includes(featureType)) {
         res.status(400).json({ error: 'Invalid payment feature type.' });
         return;
       }
@@ -1098,6 +1099,16 @@ export function registerDatingAndPaymentRoutes(
             .where(and(eq(marketItems.id, targetId), eq(marketItems.userId, user.id)))
             .limit(1);
           targetTitle = row?.title ?? '';
+        } else if (featureType === 'sponsored_social') {
+          const [row] = await db
+            .select()
+            .from(socialPosts)
+            .where(and(eq(socialPosts.id, targetId), eq(socialPosts.userId, user.id)))
+            .limit(1);
+          if (row) {
+            const snippet = (row.content || '').trim().slice(0, 56);
+            targetTitle = snippet ? `Post: ${snippet}` : `Social Post #${row.id}`;
+          }
         } else {
           const [row] = await db
             .select()
@@ -1108,7 +1119,7 @@ export function registerDatingAndPaymentRoutes(
         }
 
         if (!targetTitle) {
-          res.status(404).json({ error: 'Listing not found in your account.' });
+          res.status(404).json({ error: 'Post or listing not found in your account.' });
           return;
         }
 
@@ -1184,7 +1195,9 @@ export function registerDatingAndPaymentRoutes(
             ? 'job'
             : featureType === 'sponsored_market'
               ? 'market'
-              : 'house';
+              : featureType === 'sponsored_social'
+                ? 'social'
+                : 'house';
         const [sp] = await db
           .insert(sponsorshipPayments)
           .values({
@@ -2016,6 +2029,7 @@ export function registerDatingAndPaymentRoutes(
             sponsored_job: sumFeature('sponsored_job'),
             sponsored_market: sumFeature('sponsored_market'),
             sponsored_house: sumFeature('sponsored_house'),
+            sponsored_social: sumFeature('sponsored_social'),
             wallet_topup: sumFeature('wallet_topup'),
           },
           revenueByGateway: {

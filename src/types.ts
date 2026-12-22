@@ -10,7 +10,7 @@ export type SocialCategoryFilter =
   | 'jobs'
   | 'market';
 
-export type FeedSortMode = 'recommended' | 'popular' | 'latest';
+export type FeedSortMode = 'recommended' | 'latest' | 'most_viewed' | 'popular';
 
 export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'support';
 export type ReactionSummary = Record<ReactionType, number>;
@@ -44,6 +44,7 @@ export interface SocialFeedItem {
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;
+  sponsoredUntil?: string | null;
   campaignKey?: string;
   ctaUrl?: string | null;
   ctaLabel?: string | null;

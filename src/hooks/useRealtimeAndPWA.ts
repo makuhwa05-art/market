@@ -16,6 +16,9 @@ export type RealtimeEventType =
   | 'listing:moderated'
   | 'notification:new'
   | 'chat:message'
+  | 'chat:typing'
+  | 'chat:read'
+  | 'chat:translated'
   | 'branding:updated';
 
 export interface ParsedRealtimeEvent<T = Record<string, unknown>> {
@@ -397,10 +400,23 @@ export function usePWAUpdate() {
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (import.meta.env.DEV) {
+      // Clean up any stale dev service worker left from earlier sessions
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            void reg.unregister();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     try {
       const updateSW = registerSW({
         immediate: true,
         onNeedRefresh() {
+          // Flag for silent private refresh without ever displaying an intrusive banner
           setNeedRefresh(true);
         },
         onOfflineReady() {
@@ -414,10 +430,9 @@ export function usePWAUpdate() {
   }, []);
 
   const applyUpdate = useCallback(() => {
+    setNeedRefresh(false);
     if (updateFnRef.current) {
       void updateFnRef.current(true);
-    } else {
-      window.location.reload();
     }
   }, []);
 

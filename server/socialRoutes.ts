@@ -132,6 +132,7 @@ export interface UnifiedSocialItem {
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;
+  sponsoredUntil?: string | null;
   campaignKey?: string;
   ctaUrl?: string | null;
   ctaLabel?: string | null;
@@ -255,7 +256,10 @@ export function registerSocialRoutes(
       const locationFilter = cleanText(req.query.location, 60);
       const sortRaw = cleanText(req.query.sort, 20).toLowerCase();
       const sortMode =
-        sortRaw === 'recommended' || sortRaw === 'popular' || sortRaw === 'latest'
+        sortRaw === 'recommended' ||
+        sortRaw === 'popular' ||
+        sortRaw === 'latest' ||
+        sortRaw === 'most_viewed'
           ? sortRaw
           : config.ranking.defaultSort;
       const page = Math.max(1, Number(req.query.page) || 1);
@@ -618,6 +622,7 @@ export function registerSocialRoutes(
           createdAt: p.createdAt.toISOString(),
           editedAt: p.editedAt ? p.editedAt.toISOString() : null,
           isSponsored: Boolean(p.isSponsored && (!p.sponsoredUntil || p.sponsoredUntil >= now)),
+          sponsoredUntil: p.sponsoredUntil ? p.sponsoredUntil.toISOString() : null,
           campaignKey: p.isSponsored ? `social:${p.id}` : undefined,
           likesCount: p.likesCount,
           commentsCount: p.commentsCount,
@@ -650,6 +655,7 @@ export function registerSocialRoutes(
           media: photos.map((url) => ({ type: 'image' as const, url })),
           createdAt: h.createdAt.toISOString(),
           isSponsored: Boolean(h.isSponsored && (!h.sponsoredUntil || h.sponsoredUntil >= now)),
+          sponsoredUntil: h.sponsoredUntil ? h.sponsoredUntil.toISOString() : null,
           campaignKey: h.isSponsored ? `house:${h.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
@@ -689,6 +695,7 @@ export function registerSocialRoutes(
           media: [],
           createdAt: j.createdAt.toISOString(),
           isSponsored: Boolean(j.isSponsored && (!j.sponsoredUntil || j.sponsoredUntil >= now)),
+          sponsoredUntil: j.sponsoredUntil ? j.sponsoredUntil.toISOString() : null,
           campaignKey: j.isSponsored ? `job:${j.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
@@ -726,6 +733,7 @@ export function registerSocialRoutes(
           media: photos.map((url) => ({ type: 'image' as const, url })),
           createdAt: m.createdAt.toISOString(),
           isSponsored: Boolean(m.isSponsored && (!m.sponsoredUntil || m.sponsoredUntil >= now)),
+          sponsoredUntil: m.sponsoredUntil ? m.sponsoredUntil.toISOString() : null,
           campaignKey: m.isSponsored ? `market:${m.id}` : undefined,
           likesCount: 0,
           commentsCount: 0,
@@ -917,15 +925,19 @@ export function registerSocialRoutes(
       const activeTargetCountry = (countryFilter && countryFilter !== 'All' ? countryFilter : viewer?.country || 'All').toLowerCase();
       const activeTargetCity = (locationFilter && locationFilter !== 'All' ? locationFilter : viewer?.city || 'All').toLowerCase();
 
+      const hasExplicitCountry = Boolean(countryFilter && countryFilter !== 'All');
+      const hasExplicitCity = Boolean(locationFilter && locationFilter !== 'All');
+
       if (config.sponsored.enabled && (filter === 'all' || filter === 'general')) {
         for (const row of campaignRows) {
           const c = row.campaign;
           const campCountry = (c.country || 'All').toLowerCase();
           const campCity = (c.city || 'All').toLowerCase();
-          if (campCountry !== 'all' && activeTargetCountry !== 'all' && campCountry !== activeTargetCountry) {
+          // Only filter out campaigns when the user explicitly chose a different location filter
+          if (hasExplicitCountry && campCountry !== 'all' && campCountry !== activeTargetCountry) {
             continue;
           }
-          if (campCity !== 'all' && activeTargetCity !== 'all' && !activeTargetCity.includes(campCity)) {
+          if (hasExplicitCity && campCity !== 'all' && !activeTargetCity.includes(campCity)) {
             continue;
           }
           if (qPattern) {
@@ -965,16 +977,58 @@ export function registerSocialRoutes(
       }
 
       // Sort organic pool according to selected sort mode
-      organicPool.sort((a, b) => {
-        if (sortMode === 'latest') {
+      let orderedOrganic: UnifiedSocialItem[] = [];
+      if (sortMode === 'latest') {
+        orderedOrganic = [...organicPool].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      } else if (sortMode === 'most_viewed') {
+        orderedOrganic = [...organicPool].sort((a, b) => {
+          const viewDiff = (b.viewsCount ?? 0) - (a.viewsCount ?? 0);
+          if (viewDiff !== 0) return viewDiff;
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        }
-        const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
-        if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      });
+        });
+      } else if (sortMode === 'popular') {
+        orderedOrganic = [...organicPool].sort((a, b) => {
+          const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
+          if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        });
+      } else {
+        // Default "Top (Latest & Most Viewed)": interleave freshest posts + highest-viewed posts at the very top
+        const byLatest = [...organicPool].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        const byViews = [...organicPool].sort((a, b) => {
+          const viewDiff = (b.viewsCount ?? 0) - (a.viewsCount ?? 0);
+          if (viewDiff !== 0) return viewDiff;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        });
+        const byScore = [...organicPool].sort((a, b) => {
+          const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
+          if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        });
 
-      // Cooldown-aware sponsored selection (prefer ads not seen in the last 2 hours)
+        const seenIds = new Set<string>();
+        const pushUnique = (item: UnifiedSocialItem | undefined) => {
+          if (!item || seenIds.has(item.id)) return;
+          seenIds.add(item.id);
+          orderedOrganic.push(item);
+        };
+        // Feature top 4 latest & top 4 most-viewed right at the top (alternating, zero duplicates)
+        for (let i = 0; i < 4; i++) {
+          pushUnique(byLatest[i]);
+          if (byViews[i] && (byViews[i].viewsCount ?? 0) > 0) {
+            pushUnique(byViews[i]);
+          }
+        }
+        // Fill remainder by blended score, then recency
+        for (const item of byScore) pushUnique(item);
+        for (const item of byLatest) pushUnique(item);
+      }
+
+      // Cooldown-aware sponsored selection (prefer unseen ads, then most recently boosted)
       const recentlySeenCampaignKeys = new Set(recentSponsoredImpressions.map((r) => r.campaignKey));
       sponsoredPool.sort((a, b) => {
         const aSeen = recentlySeenCampaignKeys.has(a.campaignKey || a.id) ? 1 : 0;
@@ -983,29 +1037,47 @@ export function registerSocialRoutes(
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
 
-      const totalOrganic = organicPool.length;
+      const totalOrganic = orderedOrganic.length;
       const totalPages = Math.max(1, Math.ceil(Math.max(totalOrganic, 1) / limit));
-      const pagedOrganic = organicPool.slice((page - 1) * limit, page * limit);
+      const pagedOrganic = orderedOrganic.slice((page - 1) * limit, page * limit);
 
       let finalFeedItems: UnifiedSocialItem[] = pagedOrganic;
       if (config.sponsored.enabled && sponsoredPool.length > 0 && config.sponsored.maxPerFeed > 0) {
         const freq = Math.max(2, config.sponsored.frequency);
-        const maxSponsored = config.sponsored.maxPerFeed;
+        const maxSponsored = Math.max(1, config.sponsored.maxPerFeed);
         const injected: UnifiedSocialItem[] = [];
         let spIdx = ((page - 1) * maxSponsored) % sponsoredPool.length;
         let injectedCount = 0;
+        const usedAdIds = new Set<string>();
+
+        const nextAd = () => {
+          for (let tries = 0; tries < sponsoredPool.length; tries++) {
+            const candidate = sponsoredPool[(spIdx + tries) % sponsoredPool.length];
+            const key = candidate.campaignKey || candidate.id;
+            if (!usedAdIds.has(key)) {
+              usedAdIds.add(key);
+              spIdx = (spIdx + tries + 1) % sponsoredPool.length;
+              return candidate;
+            }
+          }
+          return null;
+        };
 
         if (pagedOrganic.length === 0) {
           finalFeedItems = sponsoredPool.slice(0, maxSponsored);
         } else {
+          // Always feature the first active advert prominently (right after post #1 on short feeds, or post #2 otherwise)
+          const firstSlotAfterIndex = pagedOrganic.length <= freq ? 0 : 1;
           for (let i = 0; i < pagedOrganic.length; i++) {
             injected.push(pagedOrganic[i]);
-            if ((i + 1) % freq === 0 && injectedCount < maxSponsored && injectedCount < sponsoredPool.length) {
-              const ad = sponsoredPool[spIdx % sponsoredPool.length];
-              // Avoid duplicating if the underlying organic item wouldn't appear anyway
-              injected.push(ad);
-              spIdx += 1;
-              injectedCount += 1;
+            const shouldInsertFirst = i === firstSlotAfterIndex && injectedCount === 0;
+            const shouldInsertRepeat = i > firstSlotAfterIndex && (i - firstSlotAfterIndex) % freq === 0;
+            if ((shouldInsertFirst || shouldInsertRepeat) && injectedCount < maxSponsored) {
+              const ad = nextAd();
+              if (ad) {
+                injected.push(ad);
+                injectedCount += 1;
+              }
             }
           }
           finalFeedItems = injected;
@@ -2730,17 +2802,25 @@ export function registerSocialRoutes(
   app.get('/api/sponsored/my-stats', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      const [myCampaigns, mySponsoredJobs, mySponsoredHouses, mySponsoredMarket] = await Promise.all([
+      const [myCampaigns, mySponsoredJobs, mySponsoredHouses, mySponsoredMarket, mySponsoredSocial] = await Promise.all([
         db.select().from(sponsoredCampaigns).where(eq(sponsoredCampaigns.userId, user.id)).orderBy(desc(sponsoredCampaigns.createdAt)),
         db.select({ id: jobs.id, title: jobs.title, viewsCount: jobs.viewsCount, isSponsored: jobs.isSponsored, sponsoredUntil: jobs.sponsoredUntil }).from(jobs).where(and(eq(jobs.userId, user.id), eq(jobs.isSponsored, true))),
         db.select({ id: houses.id, title: houses.title, viewsCount: houses.viewsCount, isSponsored: houses.isSponsored, sponsoredUntil: houses.sponsoredUntil }).from(houses).where(and(eq(houses.userId, user.id), eq(houses.isSponsored, true))),
         db.select({ id: marketItems.id, title: marketItems.title, viewsCount: marketItems.viewsCount, isSponsored: marketItems.isSponsored, sponsoredUntil: marketItems.sponsoredUntil }).from(marketItems).where(and(eq(marketItems.userId, user.id), eq(marketItems.isSponsored, true))),
+        db.select({ id: socialPosts.id, content: socialPosts.content, viewsCount: socialPosts.viewsCount, isSponsored: socialPosts.isSponsored, sponsoredUntil: socialPosts.sponsoredUntil }).from(socialPosts).where(and(eq(socialPosts.userId, user.id), eq(socialPosts.isSponsored, true))),
       ]);
 
       const sponsoredListingKeys = [
         ...mySponsoredJobs.map((j) => ({ key: `job:${j.id}`, title: j.title, type: 'job', views: j.viewsCount, until: j.sponsoredUntil })),
         ...mySponsoredHouses.map((h) => ({ key: `house:${h.id}`, title: h.title, type: 'house', views: h.viewsCount, until: h.sponsoredUntil })),
         ...mySponsoredMarket.map((m) => ({ key: `market:${m.id}`, title: m.title, type: 'market', views: m.viewsCount, until: m.sponsoredUntil })),
+        ...mySponsoredSocial.map((p) => ({
+          key: `social:${p.id}`,
+          title: (p.content || '').trim().slice(0, 56) || `Social Post #${p.id}`,
+          type: 'social',
+          views: p.viewsCount,
+          until: p.sponsoredUntil,
+        })),
       ];
 
       const eventAgg = sponsoredListingKeys.length

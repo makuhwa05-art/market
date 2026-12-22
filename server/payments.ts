@@ -8,6 +8,7 @@ import {
   jobs,
   marketItems,
   paymentTransactions,
+  socialPosts,
   sponsorshipPayments,
   sponsorshipPlans,
   users,
@@ -22,6 +23,7 @@ export type PaymentFeatureType =
   | 'sponsored_job'
   | 'sponsored_market'
   | 'sponsored_house'
+  | 'sponsored_social'
   | 'wallet_topup';
 
 export function getGatewayCapabilities() {
@@ -469,7 +471,8 @@ export async function fulfillPaidTransaction(params: {
     } else if (
       existing.featureType === 'sponsored_job' ||
       existing.featureType === 'sponsored_market' ||
-      existing.featureType === 'sponsored_house'
+      existing.featureType === 'sponsored_house' ||
+      existing.featureType === 'sponsored_social'
     ) {
       const planId = existing.planOrPackageId ?? Number(existing.metadataJson?.planId || 0);
       const [plan] = planId
@@ -484,7 +487,9 @@ export async function fulfillPaidTransaction(params: {
           ? 'job'
           : existing.featureType === 'sponsored_market'
             ? 'market'
-            : 'house';
+            : existing.featureType === 'sponsored_social'
+              ? 'social'
+              : 'house';
 
       if (listingType === 'job') {
         await tx
@@ -496,6 +501,11 @@ export async function fulfillPaidTransaction(params: {
           .update(marketItems)
           .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
           .where(eq(marketItems.id, existing.targetId));
+      } else if (listingType === 'social') {
+        await tx
+          .update(socialPosts)
+          .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
+          .where(eq(socialPosts.id, existing.targetId));
       } else {
         await tx
           .update(houses)
@@ -765,7 +775,9 @@ export async function payWithUserWallet(params: {
           ? 'job'
           : params.featureType === 'sponsored_market'
             ? 'market'
-            : 'house';
+            : params.featureType === 'sponsored_social'
+              ? 'social'
+              : 'house';
 
       if (listingType === 'job') {
         await tx
@@ -777,6 +789,11 @@ export async function payWithUserWallet(params: {
           .update(marketItems)
           .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
           .where(eq(marketItems.id, params.targetId));
+      } else if (listingType === 'social') {
+        await tx
+          .update(socialPosts)
+          .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: now })
+          .where(eq(socialPosts.id, params.targetId));
       } else {
         await tx
           .update(houses)
@@ -896,6 +913,11 @@ export async function refundCentralTransaction(params: {
         .update(houses)
         .set({ isSponsored: false, sponsoredUntil: null, updatedAt: now })
         .where(eq(houses.id, txRow.targetId));
+    } else if (txRow.featureType === 'sponsored_social') {
+      await tx
+        .update(socialPosts)
+        .set({ isSponsored: false, sponsoredUntil: null, updatedAt: now })
+        .where(eq(socialPosts.id, txRow.targetId));
     }
 
     if (txRow.gateway === 'wallet') {

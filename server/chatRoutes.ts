@@ -20,6 +20,19 @@ function cleanText(val: unknown, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
+function formatCleanDisplayName(rawName: string | null | undefined): string {
+  if (!rawName) return 'Member';
+  let cleaned = rawName.trim();
+  if (cleaned.includes('@') && !cleaned.startsWith('@')) cleaned = cleaned.split('@')[0] ?? cleaned;
+  cleaned = cleaned.replace(/^@+/, '').replace(/[,·|].*$/, '').trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Member';
+  const picked = parts.length >= 2 ? [parts[0], parts[parts.length - 1]] : [parts[0]];
+  return picked
+    .map((w) => (w === w.toLowerCase() || w === w.toUpperCase() ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w))
+    .join(' ');
+}
+
 function parsePositiveId(val: unknown): number | null {
   const n = Number(val);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -51,13 +64,84 @@ export function registerChatRoutes(
 ) {
   const chatWriteLimiter = createRateLimiter({
     windowMs: 5 * 60 * 1000,
-    maxRequests: 80,
+    maxRequests: 120,
     keyPrefix: 'chat_write',
     message: 'Too many messages sent in a short time. Please pause briefly.',
     keyGenerator: (req) => {
       const authed = req as AuthedUserRequest;
       return authed.currentUser ? `u:${authed.currentUser.id}` : `ip:${getClientIp(req)}`;
     },
+  });
+
+  const chatTypingLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 90,
+    keyPrefix: 'chat_typing',
+    message: 'Too many typing events.',
+    keyGenerator: (req) => {
+      const authed = req as AuthedUserRequest;
+      return authed.currentUser ? `u:${authed.currentUser.id}` : `ip:${getClientIp(req)}`;
+    },
+  });
+
+  // Live typing indicator (zero DB writes, instant SSE relay to recipient only)
+  app.post('/api/chat/typing', deps.requireUserAuth, chatTypingLimiter, async (req: AuthedUserRequest, res) => {
+    const user = req.currentUser!;
+    const recipientId = parsePositiveId(req.body?.recipientId);
+    const isTyping = Boolean(req.body?.isTyping);
+    if (!recipientId || recipientId === user.id) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    emitRealtimeEvent({
+      type: 'chat:typing',
+      targetUserIds: [recipientId],
+      payload: {
+        fromUserId: user.id,
+        recipientId,
+        isTyping,
+      },
+    });
+    res.json({ ok: true });
+  });
+
+  // Live read receipt marker (marks incoming messages read & notifies sender immediately via SSE)
+  app.post('/api/chat/read/:otherUserId', deps.requireUserAuth, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const otherUserId = parsePositiveId(req.params.otherUserId);
+      if (!otherUserId || otherUserId === user.id) {
+        res.status(400).json({ ok: false });
+        return;
+      }
+      const updated = await db
+        .update(chatMessages)
+        .set({ isRead: true })
+        .where(
+          and(
+            eq(chatMessages.senderId, otherUserId),
+            eq(chatMessages.recipientId, user.id),
+            eq(chatMessages.isRead, false)
+          )
+        )
+        .returning({ id: chatMessages.id, conversationId: chatMessages.conversationId });
+
+      if (updated.length > 0) {
+        emitRealtimeEvent({
+          type: 'chat:read',
+          targetUserIds: [otherUserId],
+          payload: {
+            readerId: user.id,
+            senderId: otherUserId,
+            conversationId: updated[0].conversationId,
+            messageIds: updated.map((r) => r.id),
+          },
+        });
+      }
+      res.json({ ok: true, count: updated.length });
+    } catch {
+      res.status(500).json({ error: 'Failed to mark messages as read.' });
+    }
   });
 
   app.get('/api/chat/unread-count', deps.requireUserAuth, async (req: AuthedUserRequest, res) => {
@@ -127,7 +211,7 @@ export function registerChatRoutes(
             id: c.id,
             otherUser: {
               id: other.id,
-              fullName: other.fullName,
+              fullName: formatCleanDisplayName(other.fullName),
               avatar: other.avatar,
               city: other.city,
               country: other.country,
@@ -189,7 +273,7 @@ export function registerChatRoutes(
           conversationId: null,
           otherUser: {
             id: otherUser.id,
-            fullName: otherUser.fullName,
+            fullName: formatCleanDisplayName(otherUser.fullName),
             avatar: otherUser.avatar,
             city: otherUser.city,
             country: otherUser.country,
@@ -201,7 +285,7 @@ export function registerChatRoutes(
         return;
       }
 
-      await db
+      const markedRead = await db
         .update(chatMessages)
         .set({ isRead: true })
         .where(
@@ -210,7 +294,21 @@ export function registerChatRoutes(
             eq(chatMessages.recipientId, user.id),
             eq(chatMessages.isRead, false)
           )
-        );
+        )
+        .returning({ id: chatMessages.id });
+
+      if (markedRead.length > 0) {
+        emitRealtimeEvent({
+          type: 'chat:read',
+          targetUserIds: [otherUserId],
+          payload: {
+            readerId: user.id,
+            senderId: otherUserId,
+            conversationId: conv.id,
+            messageIds: markedRead.map((r) => r.id),
+          },
+        });
+      }
 
       const rows = await db
         .select()
@@ -241,7 +339,7 @@ export function registerChatRoutes(
         conversationId: conv.id,
         otherUser: {
           id: otherUser.id,
-          fullName: otherUser.fullName,
+          fullName: formatCleanDisplayName(otherUser.fullName),
           avatar: otherUser.avatar,
           city: otherUser.city,
           country: otherUser.country,
@@ -317,27 +415,10 @@ export function registerChatRoutes(
           .where(eq(chatConversations.id, conv.id));
       }
 
-      const translationsJson: Record<string, string> = {};
-      let detectedSource = sourceLang;
+      const senderDisplayName = formatCleanDisplayName(user.fullName);
+      const clientTempId = cleanText(req.body?.clientTempId, 80) || null;
 
-      // Non-blocking / graceful auto-translation into recipient's preferred language if enabled
-      const config = await getPlatformConfig();
-      if (config.languages.translationEnabled && recipient.autoTranslateChat && recipientLang !== sourceLang) {
-        try {
-          const translated = await translateTextWithGemini({
-            text,
-            targetLanguage: recipientLang,
-            sourceLanguage: sourceLang,
-          });
-          translationsJson[recipientLang] = translated.translatedText;
-          if (translated.detectedSourceLanguage && translated.detectedSourceLanguage !== 'auto') {
-            detectedSource = translated.detectedSourceLanguage as typeof sourceLang;
-          }
-        } catch {
-          // Non-blocking: original message is ALWAYS preserved even if AI translation fails or key is unconfigured
-        }
-      }
-
+      // 1. Insert message IMMEDIATELY (no blocking on external AI translation!)
       const [created] = await db
         .insert(chatMessages)
         .values({
@@ -345,18 +426,11 @@ export function registerChatRoutes(
           senderId: user.id,
           recipientId: recipient.id,
           originalText: text,
-          sourceLanguage: detectedSource,
-          translationsJson,
+          sourceLanguage: sourceLang,
+          translationsJson: {},
           isRead: false,
         })
         .returning();
-
-      await notifyUser({
-        userId: recipient.id,
-        title: `New Message from ${user.fullName}`,
-        message: text.slice(0, 120),
-        category: 'chat',
-      });
 
       const serializedMessage = {
         id: created.id,
@@ -370,23 +444,71 @@ export function registerChatRoutes(
         translationsJson: created.translationsJson,
         isRead: created.isRead,
         createdAt: created.createdAt.toISOString(),
+        clientTempId,
       };
 
+      // 2. Broadcast immediately via SSE for instant WhatsApp-speed delivery
       emitRealtimeEvent({
         type: 'chat:message',
         targetUserIds: [recipient.id, user.id],
         payload: {
           conversationId: conv.id,
           senderId: user.id,
+          senderName: senderDisplayName,
           recipientId: recipient.id,
           preview,
           message: serializedMessage,
         },
       });
 
+      // 3. Respond instantly to the sender
       res.status(201).json({
         message: serializedMessage,
       });
+
+      // 4. Run notification + optional auto-translation asynchronously in background
+      void notifyUser({
+        userId: recipient.id,
+        title: `New Message from ${senderDisplayName}`,
+        message: text.slice(0, 120),
+        category: 'chat',
+      }).catch(() => {});
+
+      if (recipient.autoTranslateChat && recipientLang !== sourceLang) {
+        void (async () => {
+          try {
+            const config = await getPlatformConfig();
+            if (!config.languages.translationEnabled) return;
+            const translated = await translateTextWithGemini({
+              text,
+              targetLanguage: recipientLang,
+              sourceLanguage: sourceLang,
+            });
+            const nextTranslations = { [recipientLang]: translated.translatedText };
+            const detectedSource =
+              translated.detectedSourceLanguage && translated.detectedSourceLanguage !== 'auto'
+                ? (translated.detectedSourceLanguage as typeof sourceLang)
+                : sourceLang;
+            await db
+              .update(chatMessages)
+              .set({ translationsJson: nextTranslations, sourceLanguage: detectedSource })
+              .where(eq(chatMessages.id, created.id));
+            emitRealtimeEvent({
+              type: 'chat:translated',
+              targetUserIds: [recipient.id, user.id],
+              payload: {
+                messageId: created.id,
+                conversationId: conv.id,
+                targetLanguage: recipientLang,
+                translatedText: translated.translatedText,
+                sourceLanguage: detectedSource,
+              },
+            });
+          } catch {
+            // Non-blocking: original message is already delivered
+          }
+        })();
+      }
     } catch (err) {
       console.error('Send chat message error:', err);
       res.status(500).json({ error: 'Failed to send message.' });

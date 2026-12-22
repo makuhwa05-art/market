@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { HouseListing, JobListing, MarketListing } from '../types';
+import { formatDisplayName } from '../utils/displayName';
 import {
   buildHouseWhatsAppMessage,
   buildJobWhatsAppMessage,
@@ -535,10 +536,10 @@ export function DetailModal({
                   }}
                   className="font-semibold text-[#1455B8] hover:underline"
                 >
-                  {selection.item.authorName}
+                  {formatDisplayName(selection.item.authorName)}
                 </button>
               ) : (
-                <strong className="font-semibold text-slate-700">{selection.item.authorName}</strong>
+                <strong className="font-semibold text-slate-700">{formatDisplayName(selection.item.authorName)}</strong>
               )}
               {selection.item.isVerified && (
                 <span className="inline-flex items-center gap-0.5 text-[#1877F2] font-semibold">

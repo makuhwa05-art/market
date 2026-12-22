@@ -10,6 +10,7 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -18,6 +19,7 @@ import {
   KeyRound,
   Languages,
   Layers,
+  Link2,
   LogOut,
   Megaphone,
   MessageSquare,
@@ -33,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { sendFirebasePasswordResetEmail } from '../lib/firebase';
+import { buildProfilePath, formatDisplayName } from '../utils/displayName';
 import { evaluatePasswordStrength } from '../utils/passwordStrength';
 import { useOnlineStatus, usePWAInstall } from '../hooks/useRealtimeAndPWA';
 import {
@@ -244,6 +247,7 @@ export function AuthProfileModal({
   const [avatar, setAvatar] = useState<string | null>(null);
   const [datingOptIn, setDatingOptIn] = useState<'unset' | 'yes' | 'no'>('unset');
   const [avatarInfo, setAvatarInfo] = useState('');
+  const [copiedProfileLink, setCopiedProfileLink] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [verifyingReq, setVerifyingReq] = useState(false);
 
@@ -1899,17 +1903,49 @@ export function AuthProfileModal({
               <div className="p-4 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] flex items-center gap-3.5">
                 <div className="w-14 h-14 rounded-full overflow-hidden bg-white border border-[#E5EAF1] flex items-center justify-center shrink-0">
                   {user.avatar ? (
-                    <img src={user.avatar} alt={user.fullName} className="w-full h-full object-contain bg-white" />
+                    <img src={user.avatar} alt={formatDisplayName(user.fullName)} className="w-full h-full object-contain bg-white" />
                   ) : (
                     <UserIcon className="w-6 h-6 text-slate-400" />
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-[#14213D] truncate">{user.fullName}</p>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="text-sm font-bold text-[#14213D] truncate">{formatDisplayName(user.fullName)}</p>
                   <p className="text-xs text-[#64748B] truncate">
                     {user.city} · {formatZimbabwePhoneDisplay(user.whatsapp)}
                   </p>
                   <p className="text-[11px] text-[#64748B] truncate">{user.email}</p>
+                  <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#E5EAF1] text-[11px] font-medium text-[#1455B8] max-w-full">
+                      <Link2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{buildProfilePath(user.fullName, user.id)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const path = buildProfilePath(user.fullName, user.id);
+                        try {
+                          await navigator.clipboard.writeText(`${window.location.origin}${path}`);
+                          setCopiedProfileLink(true);
+                          window.setTimeout(() => setCopiedProfileLink(false), 2000);
+                        } catch {
+                          // ignore clipboard errors
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#E5EAF1] hover:bg-[#EAF3FF] text-[11px] font-semibold text-[#14213D]"
+                    >
+                      {copiedProfileLink ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
 

@@ -98,6 +98,8 @@ interface WelcomePageProps {
   onSignIn: (intent?: WelcomeIntent) => void;
   onSignUp: (intent?: WelcomeIntent) => void;
   onRequireAuth: (intent: WelcomeIntent, message: string) => void;
+  onOpenAdmin?: () => void;
+  isAdminSignedIn?: boolean;
 }
 
 function formatMoney(amount: number, currency = 'USD'): string {
@@ -188,6 +190,8 @@ export function WelcomePage({
   onSignIn,
   onSignUp,
   onRequireAuth,
+  onOpenAdmin,
+  isAdminSignedIn,
 }: WelcomePageProps) {
   const [previewFor, setPreviewFor] = useState<'male' | 'female'>('male');
   const [singles, setSingles] = useState<WelcomeSingle[]>([]);
@@ -1171,7 +1175,18 @@ export function WelcomePage({
             <span aria-hidden="true">·</span>
             <span>{siteTagline}</span>
           </div>
-          <p>&copy; {new Date().getFullYear()} {siteName}. All rights reserved.</p>
+          <div className="flex items-center gap-4">
+            {onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="font-semibold text-[#64748B] hover:text-[#1877F2] transition-colors"
+              >
+                {isAdminSignedIn ? 'Admin Dashboard' : 'Admin'}
+              </button>
+            )}
+            <p>&copy; {new Date().getFullYear()} {siteName}. All rights reserved.</p>
+          </div>
         </div>
       </footer>
     </div>

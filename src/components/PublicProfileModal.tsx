@@ -3,8 +3,11 @@ import {
   BadgeCheck,
   Briefcase,
   Calendar,
+  Check,
+  Copy,
   Eye,
   Home,
+  Link2,
   MapPin,
   MessageSquare,
   ShoppingBag,
@@ -16,6 +19,11 @@ import {
 import { useAuth } from '../context/AuthContext';
 import type { MediaAttachment, PublicUserProfileData } from '../types';
 import { resolveThumbUrl } from '../utils/assetResolver';
+import {
+  buildProfilePath,
+  formatDisplayName,
+  getDisplayInitials,
+} from '../utils/displayName';
 import { getCachedData, setCachedData } from '../utils/localCache';
 import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { DetailSelection } from './DetailModal';
@@ -48,6 +56,7 @@ export function PublicProfileModal({
   const [error, setError] = useState('');
   const [followLoading, setFollowLoading] = useState(false);
   const [tab, setTab] = useState<PublicSectionTab>('all');
+  const [copiedLink, setCopiedLink] = useState(false);
   const [viewerState, setViewerState] = useState<{
     items: MediaAttachment[];
     initialIndex: number;
@@ -159,6 +168,20 @@ export function PublicProfileModal({
 
   if (!userId) return null;
 
+  const displayName = data ? formatDisplayName(data.profile.fullName) : '';
+  const profilePath = data ? buildProfilePath(data.profile.fullName, data.profile.id) : '';
+  const handleCopyProfileLink = async () => {
+    if (!profilePath) return;
+    const fullUrl = `${window.location.origin}${profilePath}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
   const totalCount = data
     ? data.posts.length + data.jobs.length + data.houses.length + data.marketItems.length
     : 0;
@@ -179,7 +202,7 @@ export function PublicProfileModal({
         <div className="px-4 sm:px-6 py-3.5 border-b border-[#E5EAF1] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-[#14213D] truncate">
-              {data ? `${data.profile.fullName}'s Profile` : 'Member Profile'}
+              {data ? `${displayName}'s Profile` : 'Member Profile'}
             </h2>
             <p className="text-[11px] text-[#64748B]">BLUEYAD Public Profile</p>
           </div>
@@ -222,27 +245,22 @@ export function PublicProfileModal({
                         setViewerState({
                           items: [{ type: 'image', url: data.profile.avatar! }],
                           initialIndex: 0,
-                          title: data.profile.fullName,
+                          title: displayName,
                         })
                       }
-                      aria-label={`View ${data.profile.fullName}'s profile picture`}
+                      aria-label={`View ${displayName}'s profile picture`}
                       className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-white shadow-xs shrink-0 bg-[#EAF3FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]"
                     >
                       <img
                         src={resolveThumbUrl(data.profile.avatar, 160) ?? data.profile.avatar}
-                        alt={data.profile.fullName}
+                        alt={displayName}
                         decoding="async"
                         className="w-full h-full object-contain bg-[#EAF3FF]"
                       />
                     </button>
                   ) : (
                     <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#EAF3FF] border border-[#CFE2FF] text-[#1455B8] font-extrabold text-xl flex items-center justify-center shrink-0">
-                      {(data.profile.fullName || 'B')
-                        .split(' ')
-                        .filter(Boolean)
-                        .slice(0, 2)
-                        .map((p) => p[0]?.toUpperCase() ?? '')
-                        .join('')}
+                      {getDisplayInitials(data.profile.fullName)}
                     </div>
                   )}
 
@@ -250,7 +268,7 @@ export function PublicProfileModal({
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <h3 className="text-lg font-extrabold text-[#14213D]">
-                          {data.profile.fullName}
+                          {displayName}
                         </h3>
                         {data.profile.verificationStatus === 'verified' && (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2]">
@@ -314,6 +332,37 @@ export function PublicProfileModal({
                         Joined {formatShortDate(data.profile.createdAt)}
                       </span>
                     </div>
+
+                    {profilePath && (
+                      <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                        <a
+                          href={profilePath}
+                          onClick={(e) => e.preventDefault()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E5EAF1] text-[11px] font-medium text-[#1455B8] hover:border-[#CFE2FF] max-w-full"
+                        >
+                          <Link2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{profilePath}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={handleCopyProfileLink}
+                          aria-label="Copy profile link"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#E5EAF1] hover:bg-[#EAF3FF] text-[11px] font-semibold text-[#14213D] transition-colors"
+                        >
+                          {copiedLink ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+                              Copy link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
 
                     {data.profile.bio ? (
                       <p className="text-sm text-[#14213D] leading-relaxed pt-1 whitespace-pre-line">
@@ -400,7 +449,7 @@ export function PublicProfileModal({
                 <div className="p-8 text-center rounded-xl border border-[#E5EAF1] bg-[#F7F9FC]">
                   <p className="text-sm font-semibold text-[#14213D]">No public posts or listings yet</p>
                   <p className="text-xs text-[#64748B] mt-1">
-                    Approved listings and public community posts by {data.profile.fullName} will appear here.
+                    Approved listings and public community posts by {displayName} will appear here.
                   </p>
                 </div>
               ) : (
@@ -448,7 +497,7 @@ export function PublicProfileModal({
                                         setViewerState({
                                           items: mediaList,
                                           initialIndex: idx,
-                                          title: `${data.profile.fullName} — Post`,
+                                          title: `${displayName} — Post`,
                                         })
                                       }
                                     />
@@ -460,7 +509,7 @@ export function PublicProfileModal({
                                         setViewerState({
                                           items: mediaList,
                                           initialIndex: idx,
-                                          title: `${data.profile.fullName} — Post`,
+                                          title: `${displayName} — Post`,
                                         })
                                       }
                                       className="block w-full rounded-lg overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]"

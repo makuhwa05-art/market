@@ -37,6 +37,7 @@ import type {
   UserDashboardData,
 } from '../types';
 import { resolveThumbUrl } from '../utils/assetResolver';
+import { formatDisplayName } from '../utils/displayName';
 import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { AccountModalTab } from './AuthProfileModal';
 import type { DetailSelection } from './DetailModal';
@@ -336,7 +337,7 @@ export function UserDashboardModal({
               </h2>
               <p className="text-xs text-[#64748B] truncate">
                 {user
-                  ? `${user.fullName} · Wall insights, ads, wallet & subscriptions`
+                  ? `${formatDisplayName(user.fullName)} · Wall insights, ads, wallet & subscriptions`
                   : 'Sign in to view your personal insights'}
               </p>
             </div>
@@ -1059,7 +1060,7 @@ export function UserDashboardModal({
                               {user.avatar ? (
                                 <img
                                   src={resolveThumbUrl(user.avatar, 160) ?? user.avatar}
-                                  alt={user.fullName}
+                                  alt={formatDisplayName(user.fullName)}
                                   className="w-full h-full object-contain bg-white"
                                 />
                               ) : (
@@ -1068,7 +1069,7 @@ export function UserDashboardModal({
                             </div>
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex items-center gap-1.5">
-                                <h3 className="text-base font-bold text-[#14213D] truncate">{user.fullName}</h3>
+                                <h3 className="text-base font-bold text-[#14213D] truncate">{formatDisplayName(user.fullName)}</h3>
                                 {user.verificationStatus === 'verified' && (
                                   <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" aria-label="Verified" />
                                 )}

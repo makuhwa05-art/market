@@ -1976,8 +1976,8 @@ async function startServer() {
       const paymentMethod = cleanText(req.body?.paymentMethod, 40);
       const paymentReference = cleanText(req.body?.paymentReference, 120);
 
-      if (!['job', 'market', 'house'].includes(listingType) || !Number.isInteger(listingId)) {
-        res.status(400).json({ error: 'Invalid listing selection.' });
+      if (!['job', 'market', 'house', 'social'].includes(listingType) || !Number.isInteger(listingId)) {
+        res.status(400).json({ error: 'Invalid post or listing selection.' });
         return;
       }
       if (!paymentMethod || paymentReference.length < 3) {
@@ -2011,6 +2011,16 @@ async function startServer() {
           .where(and(eq(marketItems.id, listingId), eq(marketItems.userId, user.id)))
           .limit(1);
         listingTitle = row?.title ?? '';
+      } else if (listingType === 'social') {
+        const [row] = await db
+          .select()
+          .from(socialPosts)
+          .where(and(eq(socialPosts.id, listingId), eq(socialPosts.userId, user.id)))
+          .limit(1);
+        if (row) {
+          const snippet = (row.content || '').trim().slice(0, 56);
+          listingTitle = snippet ? `Post: ${snippet}` : `Social Post #${row.id}`;
+        }
       } else {
         const [row] = await db
           .select()
@@ -2048,7 +2058,9 @@ async function startServer() {
             ? 'sponsored_job'
             : listingType === 'market'
               ? 'sponsored_market'
-              : 'sponsored_house',
+              : listingType === 'social'
+                ? 'sponsored_social'
+                : 'sponsored_house',
         targetId: listingId,
         targetTitle: listingTitle,
         planOrPackageId: plan.id,
@@ -3962,6 +3974,11 @@ async function startServer() {
             .update(houses)
             .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: startsAt })
             .where(eq(houses.id, payment.listingId));
+        } else if (payment.listingType === 'social') {
+          await tx
+            .update(socialPosts)
+            .set({ isSponsored: true, sponsoredUntil: expiresAt, updatedAt: startsAt })
+            .where(eq(socialPosts.id, payment.listingId));
         }
       });
 
@@ -4706,6 +4723,19 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send('export default function registerDevSW() {}\n');
+    });
+    app.get('/dev-sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(
+        "self.addEventListener('install', () => self.skipWaiting());\n" +
+          "self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister().then(() => caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))))));\n"
+      );
+    });
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

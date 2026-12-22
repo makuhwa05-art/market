@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Plus,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   User as UserIcon,
@@ -56,10 +57,12 @@ import type {
   MarketListing,
   PlatformMeta,
   SavedListingItem,
+  SocialFeedItem,
   TabType,
 } from './types';
 import { resolveThumbUrl } from './utils/assetResolver';
 import { applySiteFavicon } from './utils/branding';
+import { formatDisplayName, parseProfileUserIdFromPath } from './utils/displayName';
 import {
   enqueueOfflineAction,
   getCachedData,
@@ -87,6 +90,9 @@ const PublicProfileModal = lazy(() =>
 );
 const SinglesSection = lazy(() =>
   import('./components/SinglesSection').then((m) => ({ default: m.SinglesSection }))
+);
+const SponsorPostModal = lazy(() =>
+  import('./components/SponsorPostModal').then((m) => ({ default: m.SponsorPostModal }))
 );
 const UserDashboardModal = lazy(() =>
   import('./components/UserDashboardModal').then((m) => ({ default: m.UserDashboardModal }))
@@ -185,6 +191,7 @@ function MainApp({
   const [chatOpen, setChatOpen] = useState(false);
   const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
   const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [sponsorTarget, setSponsorTarget] = useState<SocialFeedItem | null>(null);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
   const [actionToast, setActionToast] = useState<string>('');
   const toastTimerRef = useRef<number | null>(null);
@@ -295,9 +302,20 @@ function MainApp({
     }
   }, []);
 
+  // Open PublicProfileModal when navigating directly to /@username.<id> or /profile/<id>
   useEffect(() => {
-    const minTimer = window.setTimeout(() => setSplashMinElapsed(true), 180);
-    const maxTimer = window.setTimeout(() => setMetaLoaded(true), 950);
+    const syncFromPath = () => {
+      const uid = parseProfileUserIdFromPath(window.location.pathname);
+      if (uid) setPublicProfileUserId(uid);
+    };
+    syncFromPath();
+    window.addEventListener('popstate', syncFromPath);
+    return () => window.removeEventListener('popstate', syncFromPath);
+  }, []);
+
+  useEffect(() => {
+    const minTimer = window.setTimeout(() => setSplashMinElapsed(true), 60);
+    const maxTimer = window.setTimeout(() => setMetaLoaded(true), 420);
     return () => {
       window.clearTimeout(minTimer);
       window.clearTimeout(maxTimer);
@@ -308,7 +326,7 @@ function MainApp({
 
   useEffect(() => {
     if (!splashExiting) return;
-    const hideTimer = window.setTimeout(() => setSplashVisible(false), 260);
+    const hideTimer = window.setTimeout(() => setSplashVisible(false), 180);
     return () => window.clearTimeout(hideTimer);
   }, [splashExiting]);
 
@@ -353,17 +371,29 @@ function MainApp({
     }
   });
 
-  // Apply pending service-worker updates quietly when tab goes hidden
+  // Privately apply pending app updates without showing any notification banner
   useEffect(() => {
     if (!needRefresh) return;
+    const canApplySilently = () => !postModalOpen && !authModalOpen && !chatOpen && !dashboardOpen;
+
     const onHidden = () => {
-      if (document.hidden && !postModalOpen && !authModalOpen) {
+      if (document.hidden && canApplySilently()) {
         applyUpdate();
       }
     };
     document.addEventListener('visibilitychange', onHidden);
-    return () => document.removeEventListener('visibilitychange', onHidden);
-  }, [needRefresh, postModalOpen, authModalOpen, applyUpdate]);
+
+    const idleTimer = window.setTimeout(() => {
+      if (canApplySilently()) {
+        applyUpdate();
+      }
+    }, 1800);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.clearTimeout(idleTimer);
+    };
+  }, [needRefresh, postModalOpen, authModalOpen, chatOpen, dashboardOpen, applyUpdate]);
 
   // Verify returning Paynow / PayPal checkouts server-side when user returns from gateway
   useEffect(() => {
@@ -788,33 +818,38 @@ function MainApp({
           <div
             aria-live="polite"
             aria-label={`Loading ${siteTitle}`}
-            className={`fixed inset-0 z-50 flex items-center justify-center bg-[#14213D] text-white px-6 transition-opacity duration-300 ${
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-[#14213D] text-white px-6 transition-opacity duration-200 ${
               splashExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            <div className="blueyad-splash-card w-full max-w-sm text-center space-y-5">
-              <div className="mx-auto w-16 h-16 rounded-2xl bg-[#1877F2] border border-white/20 flex items-center justify-center shadow-lg blueyad-emblem-beat overflow-hidden">
-                {meta.siteLogo ? (
-                  <img
-                    src={meta.siteLogo}
-                    alt={siteTitle}
-                    className="w-full h-full object-contain p-1.5"
-                  />
-                ) : (
-                  <Sparkles className="w-8 h-8 text-white" aria-hidden="true" />
-                )}
+            <div className="blueyad-splash-card w-full max-w-xs text-center space-y-4">
+              <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full border-2 border-white/15 border-t-[#60A5FA] blueyad-loader-ring"
+                />
+                <div className="w-14 h-14 rounded-2xl bg-[#1877F2] border border-white/20 flex items-center justify-center shadow-lg overflow-hidden">
+                  {meta.siteLogo ? (
+                    <img
+                      src={meta.siteLogo}
+                      alt={siteTitle}
+                      className="w-full h-full object-contain p-1.5"
+                    />
+                  ) : (
+                    <Sparkles className="w-7 h-7 text-white" aria-hidden="true" />
+                  )}
+                </div>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#93C5FD]">
                   {siteTagline}
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                   {siteTitle}
                 </h2>
-                <p className="text-xs sm:text-sm text-slate-300">{siteDescription}</p>
               </div>
-              <div className="mx-auto w-48 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                <div className="h-full w-1/2 rounded-full bg-[#1877F2] blueyad-splash-bar" />
+              <div className="mx-auto w-36 h-1 rounded-full bg-white/15 overflow-hidden">
+                <div className="h-full w-1/2 rounded-full bg-[#60A5FA] blueyad-splash-bar" />
               </div>
             </div>
           </div>
@@ -830,6 +865,8 @@ function MainApp({
           onRequireAuth={(intent, message) =>
             openAccountModal('profile', message, false, 'signin', intent)
           }
+          onOpenAdmin={onOpenAdmin}
+          isAdminSignedIn={isAdminSignedIn}
         />
 
         <Suspense fallback={null}>
@@ -911,35 +948,40 @@ function MainApp({
         <div
           aria-live="polite"
           aria-label={`Loading ${siteTitle}`}
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-[#14213D] text-white px-6 transition-opacity duration-300 ${
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-[#14213D] text-white px-6 transition-opacity duration-200 ${
             splashExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
           }`}
         >
-          <div className="blueyad-splash-card w-full max-w-sm text-center space-y-5">
-            <div className="mx-auto w-16 h-16 rounded-2xl bg-[#1877F2] border border-white/20 flex items-center justify-center shadow-lg blueyad-emblem-beat overflow-hidden">
-              {meta.siteLogo ? (
-                <img
-                  src={meta.siteLogo}
-                  alt={siteTitle}
-                  className="w-full h-full object-contain p-1.5"
-                />
-              ) : (
-                <Sparkles className="w-8 h-8 text-white" aria-hidden="true" />
-              )}
+          <div className="blueyad-splash-card w-full max-w-xs text-center space-y-4">
+            <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full border-2 border-white/15 border-t-[#60A5FA] blueyad-loader-ring"
+              />
+              <div className="w-14 h-14 rounded-2xl bg-[#1877F2] border border-white/20 flex items-center justify-center shadow-lg overflow-hidden">
+                {meta.siteLogo ? (
+                  <img
+                    src={meta.siteLogo}
+                    alt={siteTitle}
+                    className="w-full h-full object-contain p-1.5"
+                  />
+                ) : (
+                  <Sparkles className="w-7 h-7 text-white" aria-hidden="true" />
+                )}
+              </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#93C5FD]">
                 {siteTagline}
               </p>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                 {siteTitle}
               </h2>
-              <p className="text-xs sm:text-sm text-slate-300">{siteDescription}</p>
             </div>
 
-            <div className="mx-auto w-48 h-1.5 rounded-full bg-white/15 overflow-hidden">
-              <div className="h-full w-1/2 rounded-full bg-[#1877F2] blueyad-splash-bar" />
+            <div className="mx-auto w-36 h-1 rounded-full bg-white/15 overflow-hidden">
+              <div className="h-full w-1/2 rounded-full bg-[#60A5FA] blueyad-splash-bar" />
             </div>
           </div>
         </div>
@@ -1070,12 +1112,12 @@ function MainApp({
               <button
                 type="button"
                 onClick={onOpenAdmin}
-                aria-label="Switch to Admin Dashboard"
-                title="Switch to Admin Dashboard"
-                className="min-h-[40px] px-2.5 sm:px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#14213D] hover:bg-[#1e2f54] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                aria-label="Open Admin Dashboard"
+                title="Open Admin Dashboard"
+                className="min-h-[40px] px-2.5 sm:px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#14213D] hover:bg-[#1e2f54] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 shadow-xs"
               >
-                <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Dashboard</span>
+                <ShieldCheck className="w-4 h-4 text-[#60A5FA] shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Admin Dashboard</span>
                 <span className="sm:hidden">Admin</span>
               </button>
             )}
@@ -1091,15 +1133,15 @@ function MainApp({
                 {user?.avatar ? (
                   <img
                     src={resolveThumbUrl(user.avatar, 160) ?? user.avatar}
-                    alt={user.fullName}
+                    alt={formatDisplayName(user.fullName)}
                     decoding="async"
                     className="w-6 h-6 rounded-full object-contain bg-[#F7F9FC] shrink-0"
                   />
                 ) : (
                   <UserIcon className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
                 )}
-                <span className="max-w-[90px] truncate">
-                  {user ? user.fullName.split(' ')[0] : 'Account'}
+                <span className="max-w-[125px] sm:max-w-[160px] truncate">
+                  {user ? formatDisplayName(user.fullName) : 'Account'}
                 </span>
                 {unreadCount > 0 && (
                   <span
@@ -1115,7 +1157,7 @@ function MainApp({
                   {user ? (
                     <>
                       <div className="px-4 py-2.5 border-b border-[#E5EAF1]">
-                        <p className="text-sm font-bold text-[#14213D] truncate">{user.fullName}</p>
+                        <p className="text-sm font-bold text-[#14213D] truncate">{formatDisplayName(user.fullName)}</p>
                         <p className="text-xs text-[#64748B] truncate">{user.email}</p>
                         <div className="mt-2 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#EAF3FF]">
                           <span className="text-[11px] font-semibold text-[#1455B8] inline-flex items-center gap-1">
@@ -1129,6 +1171,19 @@ function MainApp({
                       </div>
 
                       <div className="py-1">
+                        {isAdminSignedIn && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              onOpenAdmin();
+                            }}
+                            className="w-full min-h-[42px] px-4 text-left text-xs font-bold text-white bg-[#14213D] hover:bg-[#1e2f54] flex items-center gap-2.5 mb-1"
+                          >
+                            <ShieldCheck className="w-4 h-4 text-[#60A5FA] shrink-0" />
+                            Admin Dashboard
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1290,7 +1345,7 @@ function MainApp({
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="font-display text-sm sm:text-base font-bold text-[#14213D]">
                     {user
-                      ? `Welcome back, ${user.fullName.split(' ')[0]} — ${siteTitle}`
+                      ? `Welcome back, ${formatDisplayName(user.fullName)} — ${siteTitle}`
                       : `Welcome to ${siteTitle}`}
                   </h2>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
@@ -1387,6 +1442,7 @@ function MainApp({
             onNavigateTab={handleSelectTab}
             onOpenDetail={(sel) => setDetailSelection(sel)}
             onOpenPostModal={openNewPostModal}
+            onSponsorItem={(item) => setSponsorTarget(item)}
             onOpenAuth={(section) => {
               if (section === 'ads') openAccountModal('listings');
               else if (section === 'saved') openAccountModal('saved');
@@ -1827,7 +1883,12 @@ function MainApp({
               setPublicProfileUserId(null);
               openAccountModal('profile', 'Sign in to follow members and message privately.');
             }}
-            onClose={() => setPublicProfileUserId(null)}
+            onClose={() => {
+              setPublicProfileUserId(null);
+              if (parseProfileUserIdFromPath(window.location.pathname) !== null) {
+                window.history.replaceState({}, '', '/');
+              }
+            }}
             onOpenListing={(sel) => setDetailSelection(sel)}
           />
         )}
@@ -1847,6 +1908,22 @@ function MainApp({
               setChatOpen(true);
             }}
             onDataChanged={() => {
+              void fetchFeed();
+              setSocialRefreshKey((k) => k + 1);
+            }}
+          />
+        )}
+
+        {sponsorTarget && (
+          <SponsorPostModal
+            item={sponsorTarget}
+            plans={meta.sponsorshipPlans}
+            paymentCapabilities={meta.paymentCapabilities}
+            paymentInstructions={meta.paymentInstructions}
+            onClose={() => setSponsorTarget(null)}
+            onAddMoney={() => openAccountModal('profile', undefined, true)}
+            onSuccess={(msg) => {
+              showActionToast(msg);
               void fetchFeed();
               setSocialRefreshKey((k) => k + 1);
             }}
@@ -1971,12 +2048,9 @@ function MainApp({
 function AppShell() {
   const { user, authMethod, getFirebaseIdToken } = useAuth();
   const [isAdminRoute, setIsAdminRoute] = useState(() => {
+    const path = window.location.pathname.toLowerCase();
     const params = new URLSearchParams(window.location.search);
-    return (
-      window.location.pathname === '/admin' ||
-      window.location.pathname.startsWith('/admin/') ||
-      Boolean(params.get('adminResetToken'))
-    );
+    return path === '/admin' || path.startsWith('/admin/') || Boolean(params.get('adminResetToken'));
   });
   // Held strictly in React memory across Front Site <-> Admin Dashboard switching
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -1985,11 +2059,10 @@ function AppShell() {
 
   useEffect(() => {
     const onPopState = () => {
+      const path = window.location.pathname.toLowerCase();
       const params = new URLSearchParams(window.location.search);
       setIsAdminRoute(
-        window.location.pathname === '/admin' ||
-          window.location.pathname.startsWith('/admin/') ||
-          Boolean(params.get('adminResetToken'))
+        path === '/admin' || path.startsWith('/admin/') || Boolean(params.get('adminResetToken'))
       );
     };
     window.addEventListener('popstate', onPopState);

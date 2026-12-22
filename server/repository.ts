@@ -674,6 +674,10 @@ export async function expireStaleSponsorships(force = false): Promise<void> {
         .set({ isSponsored: false })
         .where(and(eq(houses.isSponsored, true), lte(houses.sponsoredUntil, now))),
       db
+        .update(socialPosts)
+        .set({ isSponsored: false })
+        .where(and(eq(socialPosts.isSponsored, true), lte(socialPosts.sponsoredUntil, now))),
+      db
         .update(sponsorshipPayments)
         .set({ status: 'expired' })
         .where(and(eq(sponsorshipPayments.status, 'confirmed'), lte(sponsorshipPayments.expiresAt, now))),

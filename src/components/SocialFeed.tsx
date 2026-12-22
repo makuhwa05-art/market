@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   MapPin,
   Maximize2,
+  Megaphone,
   MessageCircle,
   MessageSquare,
   Pencil,
@@ -47,6 +48,7 @@ import type {
   UserQuotaStatus,
 } from '../types';
 import { resolveAssetUrl, resolveThumbUrl } from '../utils/assetResolver';
+import { formatDisplayName } from '../utils/displayName';
 import { compressImageFile } from '../utils/imageCompression';
 import {
   enqueueOfflineAction,
@@ -54,7 +56,7 @@ import {
   removeCachedKeysByPrefix,
   setCachedData,
 } from '../utils/localCache';
-import { formatTimeAgo } from '../utils/whatsapp';
+import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
@@ -72,6 +74,7 @@ interface SocialFeedProps {
   onNavigateTab: (tab: TabType) => void;
   onOpenDetail: (selection: DetailSelection) => void;
   onOpenPostModal: () => void;
+  onSponsorItem?: (item: SocialFeedItem) => void;
   onOpenAuth: (section?: 'profile' | 'ads' | 'saved' | 'notifications' | 'wallet') => void;
 }
 
@@ -291,6 +294,7 @@ export function SocialFeed({
   onNavigateTab,
   onOpenDetail,
   onOpenPostModal,
+  onSponsorItem,
   onOpenAuth,
 }: SocialFeedProps) {
   const {
@@ -1408,7 +1412,9 @@ export function SocialFeed({
   };
 
   const handleShare = async (item: SocialFeedItem) => {
-    const shareTitle = item.title || `${item.authorName} on BLUEYAD`;
+    const authorLabel =
+      item.itemType === 'single' ? item.authorName : formatDisplayName(item.authorName);
+    const shareTitle = item.title || `${authorLabel} on BLUEYAD`;
     const shareUrl = `${window.location.origin}/?item=${encodeURIComponent(item.id)}`;
 
     try {
@@ -1475,10 +1481,10 @@ export function SocialFeed({
         {user ? (
           <div className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-4">
             <div className="flex items-center gap-3">
-              <AvatarBadge src={user.avatar} name={user.fullName} size="lg" />
+              <AvatarBadge src={user.avatar} name={formatDisplayName(user.fullName)} size="lg" />
               <div className="min-w-0">
                 <p className="text-sm font-bold text-[#14213D] truncate flex items-center gap-1">
-                  <span className="truncate">{user.fullName}</span>
+                  <span className="truncate">{formatDisplayName(user.fullName)}</span>
                   {user.verificationStatus === 'verified' && (
                     <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" aria-label="Verified" />
                   )}
@@ -1648,7 +1654,7 @@ export function SocialFeed({
         <section className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-3">
           <form onSubmit={handlePublishPost} className="space-y-3">
             <div className="flex items-start gap-3">
-              <AvatarBadge src={user?.avatar ?? null} name={user?.fullName || 'You'} />
+              <AvatarBadge src={user?.avatar ?? null} name={user ? formatDisplayName(user.fullName) : 'You'} />
               <div className="flex-1 min-w-0">
                 <textarea
                   rows={2}
@@ -1659,7 +1665,7 @@ export function SocialFeed({
                   onChange={(e) => setPostContent(e.target.value)}
                   placeholder={
                     user
-                      ? `Share an update, photo, or video with BLUEYAD, ${user.fullName.split(' ')[0]}...`
+                      ? `Share an update, photo, or video with BLUEYAD, ${formatDisplayName(user.fullName)}...`
                       : authLoading
                         ? 'Checking your session...'
                         : t('feed.placeholder', 'Sign in to share updates with your BLUEYAD community...')
@@ -1874,9 +1880,10 @@ export function SocialFeed({
                 aria-label="Sort feed"
                 className="min-h-[38px] px-2.5 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-semibold text-[#14213D]"
               >
-                <option value="recommended">{t('feed.sort_recommended', 'Recommended')}</option>
-                <option value="popular">{t('feed.sort_popular', 'Popular (Most Liked & Viewed)')}</option>
-                <option value="latest">{t('feed.sort_latest', 'Latest')}</option>
+                <option value="recommended">{t('feed.sort_recommended', 'Top (Latest & Most Viewed)')}</option>
+                <option value="latest">{t('feed.sort_latest', 'Latest First')}</option>
+                <option value="most_viewed">{t('feed.sort_most_viewed', 'Most Viewed')}</option>
+                <option value="popular">{t('feed.sort_popular', 'Most Popular')}</option>
               </select>
               <button
                 type="submit"
@@ -2042,7 +2049,7 @@ export function SocialFeed({
                 <section className="bg-white border border-[#E5EAF1] rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold text-[#14213D]">
-                      Comments on {targetItem.authorName}&apos;s Reel ({targetItem.commentsCount})
+                      Comments on {targetItem.itemType === 'single' ? targetItem.authorName : formatDisplayName(targetItem.authorName)}&apos;s Reel ({targetItem.commentsCount})
                     </h4>
                     <button
                       type="button"
@@ -2061,11 +2068,11 @@ export function SocialFeed({
                       {topLevel.map((c) => (
                         <div key={c.id} className="space-y-1.5">
                           <div className="flex items-start gap-2">
-                            <AvatarBadge src={c.authorAvatar} name={c.authorName} size="sm" />
+                            <AvatarBadge src={c.authorAvatar} name={formatDisplayName(c.authorName)} size="sm" />
                             <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-2">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
-                                  {c.authorName}
+                                  {formatDisplayName(c.authorName)}
                                   {c.authorVerified && <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2]" />}
                                 </span>
                                 <span className="text-[11px] text-[#64748B]">{formatTimeAgo(c.createdAt)}</span>
@@ -2076,7 +2083,7 @@ export function SocialFeed({
                                 onClick={() =>
                                   setReplyingToByItem((prev) => ({
                                     ...prev,
-                                    [targetItem.id]: { id: c.id, authorName: c.authorName },
+                                    [targetItem.id]: { id: c.id, authorName: formatDisplayName(c.authorName) },
                                   }))
                                 }
                                 className="mt-1 text-[11px] font-semibold text-[#1877F2] hover:underline"
@@ -2087,11 +2094,11 @@ export function SocialFeed({
                           </div>
                           {(repliesByParent[c.id] ?? []).map((reply) => (
                             <div key={reply.id} className="ml-6 pl-3 border-l-2 border-[#E5EAF1] flex items-start gap-2">
-                              <AvatarBadge src={reply.authorAvatar} name={reply.authorName} size="sm" />
+                              <AvatarBadge src={reply.authorAvatar} name={formatDisplayName(reply.authorName)} size="sm" />
                               <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-1.5">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
-                                    {reply.authorName}
+                                    {formatDisplayName(reply.authorName)}
                                     {reply.authorVerified && <BadgeCheck className="w-3 h-3 text-[#1877F2]" />}
                                   </span>
                                   <span className="text-[11px] text-[#64748B]">{formatTimeAgo(reply.createdAt)}</span>
@@ -2107,7 +2114,7 @@ export function SocialFeed({
                   <form onSubmit={(e) => handleSubmitComment(e, targetItem)} className="space-y-1.5">
                     {replyTarget && (
                       <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#EAF3FF] text-[11px] font-semibold text-[#1455B8]">
-                        <span>Replying to {replyTarget.authorName}</span>
+                        <span>Replying to {formatDisplayName(replyTarget.authorName)}</span>
                         <button
                           type="button"
                           onClick={() => setReplyingToByItem((prev) => ({ ...prev, [targetItem.id]: null }))}
@@ -2127,7 +2134,7 @@ export function SocialFeed({
                         onChange={(e) =>
                           setCommentDrafts((prev) => ({ ...prev, [targetItem.id]: e.target.value }))
                         }
-                        placeholder={replyTarget ? `Reply to ${replyTarget.authorName}...` : 'Write a comment...'}
+                        placeholder={replyTarget ? `Reply to ${formatDisplayName(replyTarget.authorName)}...` : 'Write a comment...'}
                         className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D]"
                       />
                       <button
@@ -2164,8 +2171,10 @@ export function SocialFeed({
               return (
                 <article
                   key={item.id}
-                  className={`bg-white border rounded-2xl overflow-hidden ${
-                    item.isSponsored ? 'border-amber-300' : 'border-[#E5EAF1]'
+                  className={`bg-white border rounded-2xl overflow-hidden transition-shadow ${
+                    item.isSponsored
+                      ? 'border-[#CFE2FF] ring-1 ring-[#EAF3FF] shadow-sm'
+                      : 'border-[#E5EAF1]'
                   }`}
                 >
                   <FeedVisibilityTracker
@@ -2173,6 +2182,20 @@ export function SocialFeed({
                     onViewed={handleTrackView}
                     onSponsoredImpression={(it) => handleTrackSponsored(it, 'impression')}
                   />
+
+                  {item.isSponsored && (
+                    <div className="px-4 py-1.5 bg-[#EAF3FF] border-b border-[#CFE2FF] flex items-center justify-between gap-2 text-[11px] font-bold text-[#1455B8]">
+                      <span className="inline-flex items-center gap-1.5 uppercase tracking-wider">
+                        <Megaphone className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
+                        {t('feed.sponsored_featured', 'Sponsored · Featured Ad')}
+                      </span>
+                      {user && item.authorId === user.id && item.sponsoredUntil && (
+                        <span className="font-semibold text-[#1877F2]">
+                          Active until {formatShortDate(item.sponsoredUntil)}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Card Header */}
                   <div className="p-4 pb-2.5 flex items-start justify-between gap-3">
@@ -2187,9 +2210,16 @@ export function SocialFeed({
                           }
                         }}
                         className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]"
-                        title={item.itemType === 'single' ? 'Open Singles section' : `View ${item.authorName}'s profile`}
+                        title={
+                          item.itemType === 'single'
+                            ? 'Open Singles section'
+                            : `View ${formatDisplayName(item.authorName)}'s profile`
+                        }
                       >
-                        <AvatarBadge src={item.authorAvatar} name={item.authorName} />
+                        <AvatarBadge
+                          src={item.authorAvatar}
+                          name={item.itemType === 'single' ? item.authorName : formatDisplayName(item.authorName)}
+                        />
                       </button>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2204,7 +2234,7 @@ export function SocialFeed({
                             }}
                             className="text-sm font-bold text-[#14213D] hover:text-[#1877F2] hover:underline truncate text-left"
                           >
-                            {item.authorName}
+                            {item.itemType === 'single' ? item.authorName : formatDisplayName(item.authorName)}
                           </button>
                           {item.authorVerified && (
                             <BadgeCheck
@@ -2276,7 +2306,7 @@ export function SocialFeed({
                           <button
                             type="button"
                             onClick={() => onOpenChat(item.authorId)}
-                            title={`Message ${item.authorName}`}
+                            title={`Message ${formatDisplayName(item.authorName)}`}
                             className="min-h-[32px] px-2.5 rounded-lg bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                           >
                             <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2827,6 +2857,26 @@ export function SocialFeed({
                         </button>
                       )}
 
+                      {user &&
+                        item.authorId === user.id &&
+                        item.itemType !== 'single' &&
+                        !item.id.startsWith('campaign:') &&
+                        item.targetId > 0 &&
+                        onSponsorItem && (
+                          <button
+                            type="button"
+                            onClick={() => onSponsorItem(item)}
+                            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors ${
+                              item.isSponsored
+                                ? 'bg-[#EAF3FF] text-[#1455B8] border border-[#CFE2FF] hover:bg-[#D9E9FF]'
+                                : 'bg-[#1877F2] hover:bg-[#1455B8] text-white'
+                            }`}
+                          >
+                            <Megaphone className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{item.isSponsored ? 'Extend Ad' : 'Sponsor'}</span>
+                          </button>
+                        )}
+
                       {item.itemType === 'social' && !isOwnSocial && item.targetId > 0 && (
                         <button
                           type="button"
@@ -2932,11 +2982,11 @@ export function SocialFeed({
                             {topLevelComments.map((c) => (
                               <div key={c.id} className="space-y-1.5">
                                 <div className="flex items-start gap-2.5">
-                                  <AvatarBadge src={c.authorAvatar} name={c.authorName} size="sm" />
+                                  <AvatarBadge src={c.authorAvatar} name={formatDisplayName(c.authorName)} size="sm" />
                                   <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
-                                        {c.authorName}
+                                        {formatDisplayName(c.authorName)}
                                         {c.authorVerified && (
                                           <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2]" />
                                         )}
@@ -2953,7 +3003,7 @@ export function SocialFeed({
                                       onClick={() =>
                                         setReplyingToByItem((prev) => ({
                                           ...prev,
-                                          [item.id]: { id: c.id, authorName: c.authorName },
+                                          [item.id]: { id: c.id, authorName: formatDisplayName(c.authorName) },
                                         }))
                                       }
                                       className="mt-1 text-[11px] font-semibold text-[#1877F2] hover:underline"
@@ -2970,13 +3020,13 @@ export function SocialFeed({
                                   >
                                     <AvatarBadge
                                       src={reply.authorAvatar}
-                                      name={reply.authorName}
+                                      name={formatDisplayName(reply.authorName)}
                                       size="sm"
                                     />
                                     <div className="flex-1 min-w-0 bg-[#F7F9FC] border border-[#E5EAF1] rounded-xl px-3 py-1.5">
                                       <div className="flex items-center justify-between gap-2">
                                         <span className="text-xs font-bold text-[#14213D] inline-flex items-center gap-1">
-                                          {reply.authorName}
+                                          {formatDisplayName(reply.authorName)}
                                           {reply.authorVerified && (
                                             <BadgeCheck className="w-3 h-3 text-[#1877F2]" />
                                           )}
@@ -3002,7 +3052,7 @@ export function SocialFeed({
                         >
                           {replyTarget && (
                             <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#EAF3FF] text-[11px] font-semibold text-[#1455B8]">
-                              <span>Replying to {replyTarget.authorName}</span>
+                              <span>Replying to {formatDisplayName(replyTarget.authorName)}</span>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -3026,7 +3076,7 @@ export function SocialFeed({
                               }
                               placeholder={
                                 replyTarget
-                                  ? `Reply to ${replyTarget.authorName}...`
+                                  ? `Reply to ${formatDisplayName(replyTarget.authorName)}...`
                                   : user
                                     ? 'Write a comment...'
                                     : authLoading

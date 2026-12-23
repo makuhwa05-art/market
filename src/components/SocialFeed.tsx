@@ -1344,7 +1344,7 @@ export function SocialFeed({
         parentCommentId: replyTarget?.id ?? null,
         authorName: user.fullName,
         authorAvatar: user.avatar ?? null,
-        authorVerified: user.verificationStatus === 'verified',
+        authorVerified: Boolean(user.isBlueVerified),
         content: text,
         createdAt: new Date().toISOString(),
       };
@@ -1485,7 +1485,7 @@ export function SocialFeed({
               <div className="min-w-0">
                 <p className="text-sm font-bold text-[#14213D] truncate flex items-center gap-1">
                   <span className="truncate">{formatDisplayName(user.fullName)}</span>
-                  {user.verificationStatus === 'verified' && (
+                  {Boolean(user.isBlueVerified) && (
                     <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" aria-label="Verified" />
                   )}
                 </p>
@@ -3195,7 +3195,7 @@ export function SocialFeed({
             profiles, inspect rentals or goods in person before paying deposits, and keep all
             Singles WhatsApp details private.
           </p>
-          {user && user.verificationStatus !== 'verified' && (
+          {user && !user.isBlueVerified && (
             <button
               type="button"
               onClick={() => onOpenAuth('profile')}

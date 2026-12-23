@@ -270,7 +270,7 @@ export function PublicProfileModal({
                         <h3 className="text-lg font-extrabold text-[#14213D]">
                           {displayName}
                         </h3>
-                        {data.profile.verificationStatus === 'verified' && (
+                        {Boolean(data.profile.isVerified) && (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1877F2]">
                             <BadgeCheck className="w-4 h-4" aria-hidden="true" />
                             Verified

@@ -18,11 +18,11 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 export function getClientIp(req: express.Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+  // Rely on Express's trust-proxy-validated req.ip rather than trusting raw client-supplied X-Forwarded-For entries
+  if (typeof req.ip === 'string' && req.ip.trim()) {
+    return req.ip.trim();
   }
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  return req.socket?.remoteAddress || 'unknown';
 }
 
 export function createRateLimiter(options: {

@@ -32,6 +32,7 @@ import type {
   HouseListing,
   JobListing,
   MarketListing,
+  PaymentCapabilities,
   SocialFeedItem,
   TabType,
   UserDashboardData,
@@ -42,6 +43,7 @@ import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { AccountModalTab } from './AuthProfileModal';
 import type { DetailSelection } from './DetailModal';
 import type { EditTarget } from './PostModal';
+import { VerificationStatusPanel } from './VerificationStatusPanel';
 
 export type UserDashboardTab =
   | 'overview'
@@ -63,6 +65,8 @@ interface UserDashboardModalProps {
   onOpenListingDetail: (selection: DetailSelection) => void;
   onOpenChat: () => void;
   onDataChanged: () => void;
+  paymentCapabilities?: PaymentCapabilities;
+  paymentInstructions?: string;
 }
 
 const APPROVAL_STYLES: Record<string, { label: string; cls: string }> = {
@@ -96,6 +100,8 @@ export function UserDashboardModal({
   onOpenListingDetail,
   onOpenChat,
   onDataChanged,
+  paymentCapabilities,
+  paymentInstructions,
 }: UserDashboardModalProps) {
   const { user, authHeaders, refreshProfile } = useAuth();
   const [activeTab, setActiveTab] = useState<UserDashboardTab>(initialTab);
@@ -1053,6 +1059,7 @@ export function UserDashboardModal({
 
                     {/* MY ACCOUNT TAB */}
                     {activeTab === 'account' && (
+                      <div className="space-y-4">
                       <div className="bg-white border border-[#E5EAF1] rounded-2xl p-5 space-y-5">
                         <div className="flex flex-wrap items-center justify-between gap-4">
                           <div className="flex items-center gap-3.5 min-w-0">
@@ -1070,7 +1077,7 @@ export function UserDashboardModal({
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex items-center gap-1.5">
                                 <h3 className="text-base font-bold text-[#14213D] truncate">{formatDisplayName(user.fullName)}</h3>
-                                {user.verificationStatus === 'verified' && (
+                                {Boolean(user.isBlueVerified) && (
                                   <BadgeCheck className="w-4 h-4 text-[#1877F2] shrink-0" aria-label="Verified" />
                                 )}
                               </div>
@@ -1082,15 +1089,15 @@ export function UserDashboardModal({
                           </div>
 
                           <div className="flex items-center gap-2">
-                            {user.verificationStatus === 'verified' ? (
+                            {Boolean(user.isBlueVerified) ? (
                               <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#EAF3FF] text-[#1455B8] text-xs font-bold">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                Verified Account
+                                Blue Verified
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold capitalize">
+                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold capitalize">
                                 <Clock className="w-3.5 h-3.5" />
-                                {user.verificationStatus}
+                                {(user.verificationBadgeStatus || 'not_verified').replace('_', ' ')}
                               </span>
                             )}
                           </div>
@@ -1137,6 +1144,12 @@ export function UserDashboardModal({
                             Notifications
                           </button>
                         </div>
+                      </div>
+                      <VerificationStatusPanel
+                        compact
+                        paymentCapabilities={paymentCapabilities}
+                        paymentInstructions={paymentInstructions}
+                      />
                       </div>
                     )}
                   </>

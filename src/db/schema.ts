@@ -33,7 +33,18 @@ export const users = pgTable('users', {
   registeredGender: text('registered_gender'), // 'male' | 'female' (locked once registered)
   verificationStatus: text('verification_status').notNull().default('unverified'),
   verificationNote: text('verification_note'),
-  accountStatus: text('account_status').notNull().default('active'),
+  verificationBadgeStatus: text('verification_badge_status').notNull().default('not_verified'), // 'not_verified' | 'pending' | 'id_submitted' | 'approved' | 'rejected' | 'paid'
+  isBlueVerified: boolean('is_blue_verified').notNull().default(false),
+  verificationMethod: text('verification_method'), // 'id' | 'paid' | 'admin' | null
+  verifiedAt: timestamp('verified_at'),
+  verifiedByAdminId: integer('verified_by_admin_id'),
+  verificationRevokedAt: timestamp('verification_revoked_at'),
+  verificationRevokedReason: text('verification_revoked_reason'),
+  accountStatus: text('account_status').notNull().default('pending'),
+  accountApprovalStatus: text('account_approval_status').notNull().default('pending'), // 'pending' | 'approved' | 'rejected' | 'suspended'
+  accountStatusReason: text('account_status_reason'),
+  accountApprovedAt: timestamp('account_approved_at'),
+  accountApprovedByAdminId: integer('account_approved_by_admin_id'),
   tokenVersion: integer('token_version').notNull().default(1),
   walletBalanceUsd: doublePrecision('wallet_balance_usd').notNull().default(0),
   profileViewsCount: integer('profile_views_count').notNull().default(0),
@@ -692,6 +703,68 @@ export const translationCache = pgTable('translation_cache', {
   translatedText: text('translated_text').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const idVerificationSubmissions = pgTable(
+  'id_verification_submissions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    documentType: text('document_type').notNull(), // 'national_id' | 'passport' | 'drivers_license'
+    documentNumberMasked: text('document_number_masked').notNull().default(''),
+    frontFileName: text('front_file_name').notNull(),
+    frontMimeType: text('front_mime_type').notNull(),
+    frontSizeBytes: integer('front_size_bytes').notNull(),
+    backFileName: text('back_file_name'),
+    backMimeType: text('back_mime_type'),
+    backSizeBytes: integer('back_size_bytes'),
+    selfieFileName: text('selfie_file_name'),
+    selfieMimeType: text('selfie_mime_type'),
+    selfieSizeBytes: integer('selfie_size_bytes'),
+    notes: text('notes'),
+    status: text('status').notNull().default('id_submitted'), // 'id_submitted' | 'approved' | 'rejected'
+    rejectionReason: text('rejection_reason'),
+    reviewedByAdminId: integer('reviewed_by_admin_id'),
+    reviewedByAdminName: text('reviewed_by_admin_name'),
+    reviewedAt: timestamp('reviewed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('id_verif_user_idx').on(table.userId, table.createdAt),
+    index('id_verif_status_idx').on(table.status, table.createdAt),
+  ]
+);
+
+export const verificationHistory = pgTable(
+  'verification_history',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    eventType: text('event_type').notNull(), // 'account_pending' | 'account_approved' | 'account_rejected' | 'account_suspended' | 'account_reinstated' | 'id_submitted' | 'id_approved' | 'id_rejected' | 'paid_verified' | 'badge_granted' | 'badge_revoked'
+    previousAccountStatus: text('previous_account_status'),
+    newAccountStatus: text('new_account_status'),
+    previousBadgeStatus: text('previous_badge_status'),
+    newBadgeStatus: text('new_badge_status'),
+    method: text('method'), // 'id' | 'paid' | 'admin' | null
+    reason: text('reason'),
+    paymentTransactionId: integer('payment_transaction_id').references(() => paymentTransactions.id, {
+      onDelete: 'set null',
+    }),
+    idSubmissionId: integer('id_submission_id'),
+    actorType: text('actor_type').notNull().default('system'), // 'user' | 'admin' | 'system'
+    actorId: text('actor_id'),
+    actorName: text('actor_name').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('verif_history_user_idx').on(table.userId, table.createdAt),
+    index('verif_history_event_idx').on(table.eventType, table.createdAt),
+  ]
+);
 
 export const usersRelations = relations(users, ({ many, one }) => ({
   jobs: many(jobs),

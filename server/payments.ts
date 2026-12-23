@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, gte, sql } from 'drizzle-orm';
+import { and, eq, gte, notInArray, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
   datingPackages,
@@ -16,6 +16,14 @@ import {
   walletTransactions,
 } from '../src/db/schema.ts';
 import { logAudit, notifyUser } from './repository.ts';
+import {
+  deriveLegacyVerificationStatus,
+  isUserAccountApproved,
+  isUserBlueVerified,
+  recordVerificationHistory,
+  resolveAccountApprovalStatus,
+  type VerificationMethod,
+} from './verificationService.ts';
 
 export type PaymentGateway = 'paynow' | 'paypal' | 'manual' | 'wallet';
 export type PaymentFeatureType =
@@ -24,7 +32,8 @@ export type PaymentFeatureType =
   | 'sponsored_market'
   | 'sponsored_house'
   | 'sponsored_social'
-  | 'wallet_topup';
+  | 'wallet_topup'
+  | 'blue_verification';
 
 export function getGatewayCapabilities() {
   const paynowConfigured = Boolean(
@@ -284,6 +293,7 @@ export async function createPayPalOrder(params: {
 export async function captureAndVerifyPayPalOrder(params: {
   orderId: string;
   expectedAmountUsd: number;
+  expectedReference?: string;
 }): Promise<{ captureId: string; paidAmountUsd: number }> {
   const accessToken = await getPayPalAccessToken();
   const res = await fetch(
@@ -301,10 +311,13 @@ export async function captureAndVerifyPayPalOrder(params: {
     status?: string;
     message?: string;
     purchase_units?: Array<{
+      reference_id?: string;
+      custom_id?: string;
       payments?: {
         captures?: Array<{
           id?: string;
           status?: string;
+          custom_id?: string;
           amount?: { value?: string; currency_code?: string };
         }>;
       };
@@ -315,9 +328,17 @@ export async function captureAndVerifyPayPalOrder(params: {
     throw new Error(data.message || 'PayPal payment has not been completed.');
   }
 
-  const capture = data.purchase_units?.[0]?.payments?.captures?.[0];
+  const unit = data.purchase_units?.[0];
+  const capture = unit?.payments?.captures?.[0];
   if (!capture || capture.status !== 'COMPLETED' || !capture.id) {
     throw new Error('PayPal capture record is missing or incomplete.');
+  }
+
+  if (params.expectedReference) {
+    const returnedRef = capture.custom_id || unit?.custom_id || unit?.reference_id || '';
+    if (returnedRef && returnedRef !== params.expectedReference) {
+      throw new Error('PayPal order reference does not match this transaction.');
+    }
   }
 
   const paidAmountUsd = Number(capture.amount?.value ?? 0);
@@ -431,8 +452,25 @@ export async function fulfillPaidTransaction(params: {
         paidAt: now,
         updatedAt: now,
       })
-      .where(eq(paymentTransactions.id, existing.id))
+      .where(
+        and(
+          eq(paymentTransactions.id, existing.id),
+          notInArray(paymentTransactions.status, ['paid', 'refunded'])
+        )
+      )
       .returning();
+
+    if (!updatedTx) {
+      const [latest] = await tx
+        .select()
+        .from(paymentTransactions)
+        .where(eq(paymentTransactions.id, existing.id))
+        .limit(1);
+      if (latest?.status === 'refunded') {
+        throw new Error('Refunded payment cannot be re-activated.');
+      }
+      return { alreadyPaid: true, transaction: latest ?? existing };
+    }
 
     if (existing.featureType === 'dating_package') {
       const [pkg] = await tx
@@ -551,6 +589,23 @@ export async function fulfillPaidTransaction(params: {
         });
       }
     } else if (existing.featureType === 'wallet_topup') {
+      // Guard against race where admin manually approved/rejected the linked wallet top-up simultaneously
+      const [lockedTopup] = await tx
+        .update(walletTopups)
+        .set({
+          status: 'approved',
+          reviewedByAdminId: params.adminId ?? null,
+          adminNote: params.adminNote ?? `Verified via ${existing.gateway.toUpperCase()}`,
+          reviewedAt: now,
+          updatedAt: now,
+        })
+        .where(and(eq(walletTopups.paymentTransactionId, existing.id), eq(walletTopups.status, 'pending')))
+        .returning();
+
+      if (!lockedTopup) {
+        return { alreadyPaid: true, transaction: updatedTx };
+      }
+
       const [creditedUser] = await tx
         .update(users)
         .set({
@@ -564,17 +619,6 @@ export async function fulfillPaidTransaction(params: {
         throw new Error('User account linked to wallet top-up no longer exists.');
       }
 
-      await tx
-        .update(walletTopups)
-        .set({
-          status: 'approved',
-          reviewedByAdminId: params.adminId ?? null,
-          adminNote: params.adminNote ?? `Verified via ${existing.gateway.toUpperCase()}`,
-          reviewedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(walletTopups.paymentTransactionId, existing.id));
-
       await tx.insert(walletTransactions).values({
         userId: existing.userId,
         adminId: params.adminId ?? null,
@@ -585,6 +629,65 @@ export async function fulfillPaidTransaction(params: {
         reference: existing.merchantReference,
         note: `Wallet top-up via ${existing.gateway.toUpperCase()}`,
       });
+    } else if (existing.featureType === 'blue_verification') {
+      const [targetUser] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, existing.userId))
+        .limit(1);
+
+      if (!targetUser) {
+        throw new Error('User account linked to verification payment no longer exists.');
+      }
+
+      const approvalStatus = resolveAccountApprovalStatus(targetUser);
+      // FINAL BUSINESS RULE: Payment NEVER bypasses account approval!
+      if (!isUserAccountApproved(targetUser)) {
+        await tx
+          .update(paymentTransactions)
+          .set({
+            adminNote: `Payment received while account is "${approvalStatus}". Blue badge withheld until account is approved.`,
+            updatedAt: now,
+          })
+          .where(eq(paymentTransactions.id, existing.id));
+        return {
+          alreadyPaid: false,
+          badgeWithheldReason: `Account is currently "${approvalStatus}" — badge withheld until account approval.`,
+          transaction: updatedTx,
+        };
+      }
+
+      if (isUserBlueVerified(targetUser)) {
+        // Prevent duplicate badge grants
+        await tx
+          .update(paymentTransactions)
+          .set({
+            adminNote: params.adminNote ?? 'Account was already blue verified when payment settled.',
+            updatedAt: now,
+          })
+          .where(eq(paymentTransactions.id, existing.id));
+        return { alreadyPaid: false, alreadyVerified: true, transaction: updatedTx };
+      }
+
+      await tx
+        .update(users)
+        .set({
+          verificationBadgeStatus: 'paid',
+          isBlueVerified: true,
+          verificationMethod: 'paid',
+          verifiedAt: now,
+          verifiedByAdminId: params.adminId ?? null,
+          verificationRevokedAt: null,
+          verificationRevokedReason: null,
+          verificationNote: `Verified via ${existing.gateway.toUpperCase()} payment (${existing.merchantReference})`,
+          verificationStatus: deriveLegacyVerificationStatus({
+            accountApprovalStatus: approvalStatus,
+            badgeStatus: 'paid',
+            isBlueVerified: true,
+          }),
+          updatedAt: now,
+        })
+        .where(eq(users.id, existing.userId));
     }
 
     return { alreadyPaid: false, transaction: updatedTx };
@@ -592,27 +695,59 @@ export async function fulfillPaidTransaction(params: {
 
   if (!result.alreadyPaid) {
     const txRow = result.transaction;
-    await notifyUser({
-      userId: txRow.userId,
-      title:
-        txRow.featureType === 'dating_package'
-          ? 'Dating Package Activated'
-          : txRow.featureType === 'wallet_topup'
-            ? 'Wallet Credited'
-            : 'Sponsorship Payment Confirmed',
-      message:
-        txRow.featureType === 'dating_package'
-          ? `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed. You can now choose singles on the Singles tab.`
-          : txRow.featureType === 'wallet_topup'
-            ? `$${txRow.amountUsd.toFixed(2)} USD from your ${txRow.gateway.toUpperCase()} top-up (${txRow.merchantReference}) has been credited to your BLUEYAD Wallet.`
-            : `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed and sponsorship is now active.`,
-      category:
-        txRow.featureType === 'dating_package'
-          ? 'dating'
-          : txRow.featureType === 'wallet_topup'
-            ? 'wallet'
-            : 'payment',
-    });
+    if (txRow.featureType === 'blue_verification') {
+      const withheld = 'badgeWithheldReason' in result ? result.badgeWithheldReason : null;
+      const alreadyVerif = 'alreadyVerified' in result ? result.alreadyVerified : false;
+
+      if (!withheld && !alreadyVerif) {
+        await recordVerificationHistory({
+          userId: txRow.userId,
+          eventType: 'paid_verified',
+          previousAccountStatus: 'approved',
+          newAccountStatus: 'approved',
+          newBadgeStatus: 'paid',
+          method: 'paid',
+          reason: `Confirmed ${txRow.gateway.toUpperCase()} payment $${txRow.amountUsd.toFixed(2)} (${txRow.merchantReference})`,
+          paymentTransactionId: txRow.id,
+          actorType: params.adminId ? 'admin' : 'system',
+          actorId: params.adminId ? String(params.adminId) : null,
+          actorName: params.adminName || `${txRow.gateway.toUpperCase()} Gateway`,
+        });
+      }
+
+      await notifyUser({
+        userId: txRow.userId,
+        title: withheld
+          ? 'Payment Received — Awaiting Account Approval'
+          : 'Blue Verified Badge Activated',
+        message: withheld
+          ? `Your $${txRow.amountUsd.toFixed(2)} payment (${txRow.merchantReference}) was received, but your blue badge will only activate after your account is approved by an administrator.`
+          : 'Your account is verified. Your blue badge is now active.',
+        category: 'verification',
+      });
+    } else {
+      await notifyUser({
+        userId: txRow.userId,
+        title:
+          txRow.featureType === 'dating_package'
+            ? 'Dating Package Activated'
+            : txRow.featureType === 'wallet_topup'
+              ? 'Wallet Credited'
+              : 'Sponsorship Payment Confirmed',
+        message:
+          txRow.featureType === 'dating_package'
+            ? `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed. You can now choose singles on the Singles tab.`
+            : txRow.featureType === 'wallet_topup'
+              ? `$${txRow.amountUsd.toFixed(2)} USD from your ${txRow.gateway.toUpperCase()} top-up (${txRow.merchantReference}) has been credited to your BLUEYAD Wallet.`
+              : `Your $${txRow.amountUsd.toFixed(2)} payment for "${txRow.targetTitle}" is confirmed and sponsorship is now active.`,
+        category:
+          txRow.featureType === 'dating_package'
+            ? 'dating'
+            : txRow.featureType === 'wallet_topup'
+              ? 'wallet'
+              : 'payment',
+      });
+    }
 
     await logAudit({
       actorType: params.adminId ? 'admin' : 'system',
@@ -769,6 +904,27 @@ export async function payWithUserWallet(params: {
         startsAt: now,
         expiresAt,
       });
+    } else if (params.featureType === 'blue_verification') {
+      if (!isUserAccountApproved(updatedUser)) {
+        throw new Error('Your account must be approved by an administrator before purchasing a blue verified badge.');
+      }
+      if (isUserBlueVerified(updatedUser)) {
+        throw new Error('Your account already has an active blue verified badge.');
+      }
+      await tx
+        .update(users)
+        .set({
+          verificationBadgeStatus: 'paid',
+          isBlueVerified: true,
+          verificationMethod: 'paid',
+          verifiedAt: now,
+          verificationRevokedAt: null,
+          verificationRevokedReason: null,
+          verificationNote: `Paid verification via BLUEYAD Wallet (${params.merchantReference})`,
+          verificationStatus: 'verified',
+          updatedAt: now,
+        })
+        .where(eq(users.id, params.userId));
     } else {
       const planId = params.planOrPackageId ?? Number(params.metadata?.planId || 0);
       const [plan] = planId
@@ -828,14 +984,41 @@ export async function payWithUserWallet(params: {
     return { transaction: createdTx, updatedUser };
   });
 
+  if (params.featureType === 'blue_verification') {
+    await recordVerificationHistory({
+      userId: params.userId,
+      eventType: 'paid_verified',
+      previousAccountStatus: 'approved',
+      newAccountStatus: 'approved',
+      previousBadgeStatus: txResult.updatedUser.verificationBadgeStatus,
+      newBadgeStatus: 'paid',
+      method: 'paid',
+      reason: `Paid $${cleanAmount.toFixed(2)} USD via Wallet (${params.merchantReference})`,
+      paymentTransactionId: txResult.transaction.id,
+      actorType: 'user',
+      actorId: String(params.userId),
+      actorName: txResult.updatedUser.fullName,
+    });
+  }
+
   await notifyUser({
     userId: params.userId,
     title:
       params.featureType === 'dating_package'
         ? 'Dating Package Activated (Wallet)'
-        : 'Sponsorship Activated (Wallet)',
-    message: `$${cleanAmount.toFixed(2)} USD was deducted from your wallet for "${params.targetTitle}". New balance: $${txResult.updatedUser.walletBalanceUsd.toFixed(2)} USD.`,
-    category: params.featureType === 'dating_package' ? 'dating' : 'payment',
+        : params.featureType === 'blue_verification'
+          ? 'Blue Verified Badge Activated'
+          : 'Sponsorship Activated (Wallet)',
+    message:
+      params.featureType === 'blue_verification'
+        ? `Your account is verified. Your blue badge is now active. $${cleanAmount.toFixed(2)} USD was deducted from your wallet (${params.merchantReference}).`
+        : `$${cleanAmount.toFixed(2)} USD was deducted from your wallet for "${params.targetTitle}". New balance: $${txResult.updatedUser.walletBalanceUsd.toFixed(2)} USD.`,
+    category:
+      params.featureType === 'dating_package'
+        ? 'dating'
+        : params.featureType === 'blue_verification'
+          ? 'verification'
+          : 'payment',
   });
 
   await logAudit({
@@ -873,32 +1056,61 @@ export async function refundCentralTransaction(params: {
     throw new Error(`Only paid transactions can be refunded (current status: ${txRow.status}).`);
   }
 
-  let gatewayRefundNote = '';
-  if (txRow.gateway === 'paypal' && txRow.gatewayCaptureId) {
-    const refund = await executePayPalRefund({
-      captureId: txRow.gatewayCaptureId,
-      amountUsd: txRow.amountUsd,
-      note: params.reason,
-    });
-    gatewayRefundNote = `PayPal Refund ID: ${refund.refundId}`;
+  const now = new Date();
+  // Atomically claim the transaction as 'refunded' before issuing external PayPal refund to prevent double-refund races
+  const [claimed] = await db
+    .update(paymentTransactions)
+    .set({
+      status: 'refunded',
+      refundedAmountUsd: txRow.amountUsd,
+      refundReason: params.reason,
+      confirmedByAdminId: params.adminId,
+      refundedAt: now,
+      updatedAt: now,
+    })
+    .where(and(eq(paymentTransactions.id, txRow.id), eq(paymentTransactions.status, 'paid')))
+    .returning();
+
+  if (!claimed) {
+    throw new Error('This transaction was already refunded or is no longer eligible for refund.');
   }
 
-  const now = new Date();
+  let gatewayRefundNote = '';
+  if (txRow.gateway === 'paypal' && txRow.gatewayCaptureId) {
+    try {
+      const refund = await executePayPalRefund({
+        captureId: txRow.gatewayCaptureId,
+        amountUsd: txRow.amountUsd,
+        note: params.reason,
+      });
+      gatewayRefundNote = `PayPal Refund ID: ${refund.refundId}`;
+    } catch (refundErr) {
+      // Revert claim so admin can retry if PayPal rejected the refund
+      await db
+        .update(paymentTransactions)
+        .set({
+          status: 'paid',
+          refundedAmountUsd: null,
+          refundReason: null,
+          refundedAt: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(paymentTransactions.id, txRow.id));
+      throw refundErr;
+    }
+  }
+
   const [updated] = await db.transaction(async (tx) => {
-    const resRows = await tx
-      .update(paymentTransactions)
-      .set({
-        status: 'refunded',
-        refundedAmountUsd: txRow.amountUsd,
-        refundReason: gatewayRefundNote
-          ? `${params.reason} (${gatewayRefundNote})`
-          : params.reason,
-        confirmedByAdminId: params.adminId,
-        refundedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(paymentTransactions.id, txRow.id))
-      .returning();
+    const resRows = gatewayRefundNote
+      ? await tx
+          .update(paymentTransactions)
+          .set({
+            refundReason: `${params.reason} (${gatewayRefundNote})`,
+            updatedAt: new Date(),
+          })
+          .where(eq(paymentTransactions.id, txRow.id))
+          .returning()
+      : [claimed];
 
     if (txRow.featureType === 'dating_package') {
       await tx
@@ -925,6 +1137,18 @@ export async function refundCentralTransaction(params: {
         .update(socialPosts)
         .set({ isSponsored: false, sponsoredUntil: null, updatedAt: now })
         .where(eq(socialPosts.id, txRow.targetId));
+    } else if (txRow.featureType === 'blue_verification') {
+      await tx
+        .update(users)
+        .set({
+          verificationBadgeStatus: 'not_verified',
+          isBlueVerified: false,
+          verificationStatus: 'unverified',
+          verificationRevokedAt: now,
+          verificationRevokedReason: `Payment refunded: ${params.reason}`,
+          updatedAt: now,
+        })
+        .where(and(eq(users.id, txRow.userId), eq(users.verificationMethod, 'paid')));
     }
 
     if (txRow.gateway === 'wallet') {
@@ -953,6 +1177,21 @@ export async function refundCentralTransaction(params: {
 
     return resRows;
   });
+
+  if (txRow.featureType === 'blue_verification') {
+    await recordVerificationHistory({
+      userId: txRow.userId,
+      eventType: 'badge_revoked',
+      previousBadgeStatus: 'paid',
+      newBadgeStatus: 'not_verified',
+      method: 'paid' as VerificationMethod,
+      reason: `Payment refunded: ${params.reason}`,
+      paymentTransactionId: txRow.id,
+      actorType: 'admin',
+      actorId: String(params.adminId),
+      actorName: params.adminName,
+    });
+  }
 
   await notifyUser({
     userId: txRow.userId,

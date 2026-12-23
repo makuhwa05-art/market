@@ -18,6 +18,7 @@ import {
   datingProfiles,
   datingSubscriptions,
   houses,
+  idVerificationSubmissions,
   jobs,
   marketItems,
   notificationDeliveryLogs,
@@ -62,6 +63,18 @@ import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
 import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
 import { registerWelcomeRoutes } from './server/welcomeRoutes.ts';
 import { injectOpenGraphHtml, registerSeoRoutes } from './server/seoRoutes.ts';
+import {
+  deriveLegacyAccountStatus,
+  deriveLegacyVerificationStatus,
+  getBlueVerificationPriceUsd,
+  isUserAccountApproved,
+  isUserBlueVerified,
+  isUserBlueVerifiedSql,
+  recordVerificationHistory,
+  registerVerificationRoutes,
+  resolveAccountApprovalStatus,
+  sanitizeUserForClient,
+} from './server/verificationService.ts';
 import { findProvinceByCity } from './src/data/locations.ts';
 import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
@@ -130,14 +143,8 @@ function isEmailDeliveryConfigured(): boolean {
   );
 }
 
-function toPublicUser<T extends { passwordHash?: string | null }>(
-  userRow: T
-): Omit<T, 'passwordHash'> & { hasPassword: boolean } {
-  const { passwordHash, ...safeUser } = userRow;
-  return {
-    ...safeUser,
-    hasPassword: Boolean(passwordHash),
-  };
+function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T) {
+  return sanitizeUserForClient(userRow as unknown as Record<string, unknown>);
 }
 
 async function resolveUserInternal(req: express.Request): Promise<DbUser | null> {
@@ -180,10 +187,45 @@ async function resolveUserInternal(req: express.Request): Promise<DbUser | null>
 async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null> {
   const userRow = await resolveUserInternal(req);
   if (!userRow) return null;
-  if (userRow.accountStatus === 'suspended' || userRow.verificationStatus === 'suspended') {
+  if (!isUserAccountApproved(userRow)) {
     return null;
   }
   return userRow;
+}
+
+/**
+ * Allows signed-in users whose accounts are pending or rejected to view their
+ * status screen and permitted account settings (profile/password/notifications).
+ * Suspended accounts are still blocked.
+ */
+async function requireUserSession(
+  req: AuthedUserRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  try {
+    await ensureSeeded();
+    const userRow = await resolveUserInternal(req);
+    if (!userRow) {
+      res.status(401).json({ error: 'Please sign in to continue.' });
+      return;
+    }
+    const approvalStatus = resolveAccountApprovalStatus(userRow);
+    if (approvalStatus === 'suspended' || userRow.accountStatus === 'suspended') {
+      res.status(403).json({
+        error: userRow.accountStatusReason
+          ? `Your account has been suspended by an administrator. Reason: ${userRow.accountStatusReason}`
+          : 'Your account has been suspended by an administrator.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+      return;
+    }
+    req.currentUser = userRow;
+    next();
+  } catch (err) {
+    console.error('Session auth error:', err);
+    res.status(500).json({ error: 'Authentication check failed.' });
+  }
 }
 
 async function requireUserAuth(
@@ -198,8 +240,30 @@ async function requireUserAuth(
       res.status(401).json({ error: 'Please sign in to continue.' });
       return;
     }
-    if (userRow.accountStatus === 'suspended' || userRow.verificationStatus === 'suspended') {
-      res.status(403).json({ error: 'Your account has been suspended by an administrator.' });
+    const approvalStatus = resolveAccountApprovalStatus(userRow);
+    if (approvalStatus === 'suspended' || userRow.accountStatus === 'suspended') {
+      res.status(403).json({
+        error: userRow.accountStatusReason
+          ? `Your account has been suspended by an administrator. Reason: ${userRow.accountStatusReason}`
+          : 'Your account has been suspended by an administrator.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+      return;
+    }
+    if (approvalStatus === 'rejected' || userRow.accountStatus === 'rejected') {
+      res.status(403).json({
+        error: userRow.accountStatusReason
+          ? `Your account registration was rejected by an administrator. Reason: ${userRow.accountStatusReason}`
+          : 'Your account registration was rejected by an administrator.',
+        code: 'ACCOUNT_REJECTED',
+      });
+      return;
+    }
+    if (!isUserAccountApproved(userRow)) {
+      res.status(403).json({
+        error: 'Your account is awaiting administrator approval. You cannot access platform features until approved.',
+        code: 'ACCOUNT_PENDING_APPROVAL',
+      });
       return;
     }
     req.currentUser = userRow;
@@ -303,6 +367,13 @@ async function startServer() {
     })
   );
   app.use(express.json({ limit: '6mb' }));
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+    next();
+  });
 
   app.use('/api', (req, res, next) => {
     if (req.path === '/realtime/stream') {
@@ -400,6 +471,7 @@ async function startServer() {
         siteLogo,
         siteFavicon,
         platformConfigSummary,
+        blueVerificationPriceUsd,
       ] = await Promise.all([
         db
           .select()
@@ -427,6 +499,7 @@ async function startServer() {
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
         getPublicPlatformConfigSummary(),
+        getBlueVerificationPriceUsd(),
       ]);
 
       const payload = {
@@ -446,6 +519,7 @@ async function startServer() {
         datingAllowHivDisclosure: datingAllowHiv === 'true',
         paymentCapabilities: getGatewayCapabilities(),
         paymentInstructions,
+        blueVerificationPriceUsd,
         platformConfig: platformConfigSummary,
       };
       metaCache = { payload, expiresAtMs: nowMs + 20_000 };
@@ -545,7 +619,12 @@ async function startServer() {
       const reason = cleanText(req.body?.reason, 100);
       const details = cleanText(req.body?.details, 500) || null;
 
-      if (!['job', 'market', 'house', 'dating', 'social'].includes(listingType) || !Number.isInteger(listingId) || !reason) {
+      if (
+        !['job', 'market', 'house', 'dating', 'social'].includes(listingType) ||
+        !Number.isInteger(listingId) ||
+        listingId <= 0 ||
+        !reason
+      ) {
         res.status(400).json({ error: 'Please select a reason for this report.' });
         return;
       }
@@ -690,7 +769,10 @@ async function startServer() {
           avatar: null,
           datingOptIn,
           verificationStatus: 'unverified',
-          accountStatus: 'active',
+          verificationBadgeStatus: 'not_verified',
+          isBlueVerified: false,
+          accountStatus: 'pending',
+          accountApprovalStatus: 'pending',
         })
         .returning();
 
@@ -701,6 +783,16 @@ async function startServer() {
         tokenVersion: created.tokenVersion,
       });
 
+      await recordVerificationHistory({
+        userId: created.id,
+        eventType: 'account_pending',
+        actorType: 'system',
+        actorName: 'BLUEYAD Registration',
+        previousAccountStatus: null,
+        newAccountStatus: 'pending',
+        reason: 'New account registered and placed in pending approval queue.',
+      });
+
       await logAudit({
         actorType: 'user',
         actorId: String(created.id),
@@ -708,7 +800,7 @@ async function startServer() {
         action: 'user_registered',
         targetType: 'user',
         targetId: String(created.id),
-        summary: `${created.fullName} created a new account (${city})`,
+        summary: `${created.fullName} registered a new account awaiting admin approval (${city})`,
       });
 
       res.status(201).json({
@@ -716,6 +808,7 @@ async function startServer() {
         user: toPublicUser(created),
         notifications: [],
         unreadCount: 0,
+        message: 'Account created! Your account is awaiting administrator approval before you can access platform features.',
       });
     } catch (err) {
       console.error('Register error:', err);
@@ -770,8 +863,16 @@ async function startServer() {
         return;
       }
 
-      if (userRow.accountStatus === 'suspended' || userRow.verificationStatus === 'suspended') {
-        res.status(403).json({ error: 'Your account has been suspended by an administrator.' });
+      if (
+        resolveAccountApprovalStatus(userRow) === 'suspended' ||
+        userRow.accountStatus === 'suspended'
+      ) {
+        res.status(403).json({
+          error: userRow.accountStatusReason
+            ? `Your account has been suspended by an administrator. Reason: ${userRow.accountStatusReason}`
+            : 'Your account has been suspended by an administrator.',
+          code: 'ACCOUNT_SUSPENDED',
+        });
         return;
       }
 
@@ -1001,7 +1102,7 @@ async function startServer() {
   });
 
   // Change Password for authenticated users (also lets Google-only users set an initial backup password)
-  app.post('/api/auth/change-password', requireUserAuth, recoveryRateLimiter, async (req: AuthedUserRequest, res) => {
+  app.post('/api/auth/change-password', requireUserSession, recoveryRateLimiter, async (req: AuthedUserRequest, res) => {
     try {
       const currentUser = req.currentUser!;
       const currentPassword =
@@ -1081,7 +1182,7 @@ async function startServer() {
   // ============================================================================
   // Authenticated User Profile, Listings & Sponsorship Requests
   // ============================================================================
-  app.get('/api/auth/me', requireUserAuth, async (req: AuthedUserRequest, res) => {
+  app.get('/api/auth/me', requireUserSession, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       const [userNotifs, userWalletTxs] = await Promise.all([
@@ -1110,7 +1211,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/auth/profile', requireUserAuth, async (req: AuthedUserRequest, res) => {
+  app.put('/api/auth/profile', requireUserSession, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       const fullName =
@@ -1238,11 +1339,11 @@ async function startServer() {
   app.post('/api/auth/request-verification', requireUserAuth, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
-      if (user.verificationStatus === 'verified') {
-        res.status(400).json({ error: 'Your account is already verified.' });
+      if (isUserBlueVerified(user)) {
+        res.status(400).json({ error: 'Your account already has an active blue verified badge.' });
         return;
       }
-      if (user.verificationStatus === 'pending') {
+      if (user.verificationBadgeStatus === 'id_submitted' || user.verificationBadgeStatus === 'pending') {
         res.status(400).json({ error: 'Your verification request is already under review.' });
         return;
       }
@@ -1255,7 +1356,11 @@ async function startServer() {
 
       const [updated] = await db
         .update(users)
-        .set({ verificationStatus: 'pending', updatedAt: new Date() })
+        .set({
+          verificationBadgeStatus: 'pending',
+          verificationStatus: 'pending',
+          updatedAt: new Date(),
+        })
         .where(eq(users.id, user.id))
         .returning();
 
@@ -1266,16 +1371,19 @@ async function startServer() {
         action: 'verification_requested',
         targetType: 'user',
         targetId: String(user.id),
-        summary: `${user.fullName} requested account verification`,
+        summary: `${user.fullName} requested blue badge verification (prompted to submit ID or pay)`,
       });
 
-      res.json({ user: toPublicUser(updated) });
+      res.json({
+        user: toPublicUser(updated),
+        message: 'To receive a blue verified badge, please submit ID verification documents or complete paid verification.',
+      });
     } catch {
       res.status(500).json({ error: 'Could not submit verification request.' });
     }
   });
 
-  app.post('/api/auth/notifications/read', requireUserAuth, async (req: AuthedUserRequest, res) => {
+  app.post('/api/auth/notifications/read', requireUserSession, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       await db.update(notifications).set({ isRead: true }).where(eq(notifications.userId, user.id));
@@ -1301,9 +1409,9 @@ async function startServer() {
       ]);
 
       res.json({
-        jobs: myJobs.map((j) => ({ ...j, isVerified: user.verificationStatus === 'verified' })),
-        market: myMarket.map((m) => ({ ...m, isVerified: user.verificationStatus === 'verified' })),
-        houses: myHouses.map((h) => ({ ...h, isVerified: user.verificationStatus === 'verified' })),
+        jobs: myJobs.map((j) => ({ ...j, isVerified: isUserBlueVerified(user) })),
+        market: myMarket.map((m) => ({ ...m, isVerified: isUserBlueVerified(user) })),
+        houses: myHouses.map((h) => ({ ...h, isVerified: isUserBlueVerified(user) })),
         sponsorshipPayments: myPayments,
       });
     } catch {
@@ -2194,7 +2302,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/bootstrap', async (req, res) => {
+  app.post('/api/admin/bootstrap', authRateLimiter, async (req, res) => {
     try {
       await ensureSeeded();
       const username = cleanText(req.body?.username, 40).toLowerCase() || 'superadmin';
@@ -2352,7 +2460,7 @@ async function startServer() {
 
   // Allow an authenticated Google/Firebase user whose verified email matches an active admin account
   // to obtain a scoped Admin Bearer token seamlessly when switching between Front Site and Dashboard
-  app.post('/api/admin/firebase-login', async (req, res) => {
+  app.post('/api/admin/firebase-login', authRateLimiter, async (req, res) => {
     try {
       await ensureSeeded();
       const authHeader = req.headers.authorization;
@@ -2697,7 +2805,11 @@ async function startServer() {
         verifiedUsers,
         unverifiedUsers,
         pendingVerificationUsers,
+        pendingAccounts,
+        approvedAccounts,
+        rejectedAccounts,
         suspendedUsers,
+        pendingIdSubmissions,
         totalSocialPosts,
         totalJobs,
         pendingJobs,
@@ -2729,10 +2841,23 @@ async function startServer() {
         recentLogs,
       ] = await Promise.all([
         db.select({ c: count() }).from(users),
-        db.select({ c: count() }).from(users).where(eq(users.verificationStatus, 'verified')),
-        db.select({ c: count() }).from(users).where(ne(users.verificationStatus, 'verified')),
-        db.select({ c: count() }).from(users).where(eq(users.verificationStatus, 'pending')),
-        db.select({ c: count() }).from(users).where(eq(users.accountStatus, 'suspended')),
+        db.select({ c: count() }).from(users).where(isUserBlueVerifiedSql()),
+        db.select({ c: count() }).from(users).where(sql`NOT (${isUserBlueVerifiedSql()})`),
+        db
+          .select({ c: count() })
+          .from(users)
+          .where(sql`${users.verificationBadgeStatus} IN ('pending', 'id_submitted')`),
+        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'pending')),
+        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'approved')),
+        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'rejected')),
+        db
+          .select({ c: count() })
+          .from(users)
+          .where(or(eq(users.accountApprovalStatus, 'suspended'), eq(users.accountStatus, 'suspended'))),
+        db
+          .select({ c: count() })
+          .from(idVerificationSubmissions)
+          .where(eq(idVerificationSubmissions.status, 'id_submitted')),
         db.select({ c: count() }).from(socialPosts),
         db.select({ c: count() }).from(jobs),
         db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'pending')),
@@ -2780,7 +2905,11 @@ async function startServer() {
           verifiedUsers: Number(verifiedUsers[0]?.c ?? 0),
           unverifiedUsers: Number(unverifiedUsers[0]?.c ?? 0),
           pendingVerificationUsers: Number(pendingVerificationUsers[0]?.c ?? 0),
+          pendingAccounts: Number(pendingAccounts[0]?.c ?? 0),
+          approvedAccounts: Number(approvedAccounts[0]?.c ?? 0),
+          rejectedAccounts: Number(rejectedAccounts[0]?.c ?? 0),
           suspendedUsers: Number(suspendedUsers[0]?.c ?? 0),
+          pendingIdSubmissions: Number(pendingIdSubmissions[0]?.c ?? 0),
           totalSocialPosts: Number(totalSocialPosts[0]?.c ?? 0),
           totalJobs: Number(totalJobs[0]?.c ?? 0),
           totalMarket: Number(totalMarket[0]?.c ?? 0),
@@ -2913,7 +3042,12 @@ async function startServer() {
           whatsapp: normalizeZimbabwePhone(rawWhatsapp),
           city,
           verificationStatus: 'unverified',
+          verificationBadgeStatus: 'not_verified',
+          isBlueVerified: false,
           accountStatus: 'active',
+          accountApprovalStatus: 'approved',
+          accountApprovedAt: new Date(),
+          accountApprovedByAdminId: admin.id,
         })
         .returning();
 
@@ -3176,7 +3310,16 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid user ID.' });
         return;
       }
-      const accountStatus = req.body?.accountStatus === 'suspended' ? 'suspended' : 'active';
+      const requestedStatus = cleanText(req.body?.accountStatus, 24).toLowerCase();
+      const nextApprovalStatus =
+        requestedStatus === 'suspended'
+          ? 'suspended'
+          : requestedStatus === 'rejected'
+            ? 'rejected'
+            : requestedStatus === 'pending'
+              ? 'pending'
+              : 'approved';
+      const reason = cleanText(req.body?.reason, 300) || null;
 
       const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
       if (!existing) {
@@ -3184,31 +3327,74 @@ async function startServer() {
         return;
       }
 
-      const nextVerificationStatus =
-        accountStatus === 'suspended'
-          ? 'suspended'
-          : existing.verificationStatus === 'suspended'
-            ? 'unverified'
-            : existing.verificationStatus;
+      const prevApproval = resolveAccountApprovalStatus(existing);
+      const nextAccountStatus = deriveLegacyAccountStatus(nextApprovalStatus);
+      const nextLegacyVerification = deriveLegacyVerificationStatus({
+        accountApprovalStatus: nextApprovalStatus,
+        badgeStatus: (existing.verificationBadgeStatus || 'not_verified') as Parameters<
+          typeof deriveLegacyVerificationStatus
+        >[0]['badgeStatus'],
+        isBlueVerified: Boolean(existing.isBlueVerified),
+      });
 
       const [updated] = await db
         .update(users)
         .set({
-          accountStatus,
-          verificationStatus: nextVerificationStatus,
-          ...(accountStatus === 'suspended' ? { tokenVersion: sql`${users.tokenVersion} + 1` } : {}),
+          accountStatus: nextAccountStatus,
+          accountApprovalStatus: nextApprovalStatus,
+          accountStatusReason: nextApprovalStatus === 'approved' ? null : reason,
+          ...(nextApprovalStatus === 'approved' && !existing.accountApprovedAt
+            ? { accountApprovedAt: new Date(), accountApprovedByAdminId: admin.id }
+            : {}),
+          verificationStatus: nextLegacyVerification,
+          ...(nextApprovalStatus === 'suspended' || nextApprovalStatus === 'rejected'
+            ? { tokenVersion: sql`${users.tokenVersion} + 1` }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(users.id, id))
         .returning();
 
+      const eventType =
+        nextApprovalStatus === 'approved'
+          ? prevApproval === 'pending'
+            ? 'account_approved'
+            : 'account_reinstated'
+          : nextApprovalStatus === 'rejected'
+            ? 'account_rejected'
+            : nextApprovalStatus === 'suspended'
+              ? 'account_suspended'
+              : 'account_pending';
+
+      await recordVerificationHistory({
+        userId: id,
+        eventType,
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        previousAccountStatus: prevApproval,
+        newAccountStatus: nextApprovalStatus,
+        reason,
+      });
+
       await notifyUser({
         userId: id,
-        title: accountStatus === 'suspended' ? 'Account Suspended' : 'Account Reactivated',
+        title:
+          nextApprovalStatus === 'suspended'
+            ? 'Account Suspended'
+            : nextApprovalStatus === 'rejected'
+              ? 'Account Registration Rejected'
+              : 'Account Approved',
         message:
-          accountStatus === 'suspended'
-            ? 'Your account has been suspended by an administrator.'
-            : 'Your account has been reactivated. You can now post and manage listings.',
+          nextApprovalStatus === 'suspended'
+            ? reason
+              ? `Your account has been suspended by an administrator. Reason: ${reason}`
+              : 'Your account has been suspended by an administrator.'
+            : nextApprovalStatus === 'rejected'
+              ? reason
+                ? `Your account registration was rejected. Reason: ${reason}`
+                : 'Your account registration was rejected by an administrator.'
+              : 'Your account has been approved. You can now use Blueyad normally.',
         category: 'account',
       });
 
@@ -3216,10 +3402,10 @@ async function startServer() {
         actorType: 'admin',
         actorId: String(admin.id),
         actorName: admin.fullName,
-        action: accountStatus === 'suspended' ? 'user_suspended' : 'user_reactivated',
+        action: `account_${nextApprovalStatus}`,
         targetType: 'user',
         targetId: String(id),
-        summary: `${admin.fullName} ${accountStatus === 'suspended' ? 'suspended' : 'reactivated'} ${updated.fullName}`,
+        summary: `${admin.fullName} set account status for ${updated.fullName} to "${nextApprovalStatus}"${reason ? ` (${reason})` : ''}`,
       });
 
       res.json({ user: toPublicUser(updated) });
@@ -3244,36 +3430,128 @@ async function startServer() {
         return;
       }
 
+      const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      // Badge grant requires approved account — never bypass account approval
+      if (verificationStatus === 'verified' && !isUserAccountApproved(existing)) {
+        res.status(400).json({
+          error: 'Approve this account first before granting a blue verified badge.',
+        });
+        return;
+      }
+
+      // Legacy 'suspended' value redirects to account suspension (keeps badge separate)
+      if (verificationStatus === 'suspended') {
+        const [updated] = await db
+          .update(users)
+          .set({
+            accountStatus: 'suspended',
+            accountApprovalStatus: 'suspended',
+            accountStatusReason: verificationNote,
+            verificationStatus: 'suspended',
+            verificationNote,
+            tokenVersion: sql`${users.tokenVersion} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, id))
+          .returning();
+
+        await recordVerificationHistory({
+          userId: id,
+          eventType: 'account_suspended',
+          actorType: 'admin',
+          actorId: String(admin.id),
+          actorName: admin.fullName,
+          previousAccountStatus: resolveAccountApprovalStatus(existing),
+          newAccountStatus: 'suspended',
+          reason: verificationNote,
+        });
+
+        await logAudit({
+          actorType: 'admin',
+          actorId: String(admin.id),
+          actorName: admin.fullName,
+          action: 'user_suspended',
+          targetType: 'user',
+          targetId: String(id),
+          summary: `${admin.fullName} suspended ${updated.fullName}`,
+        });
+
+        res.json({ user: toPublicUser(updated) });
+        return;
+      }
+
+      const nextBadgeStatus =
+        verificationStatus === 'verified'
+          ? 'approved'
+          : verificationStatus === 'pending'
+            ? 'pending'
+            : 'not_verified';
+      const nextIsBlueVerified = verificationStatus === 'verified';
+      const now = new Date();
+
       const [updated] = await db
         .update(users)
         .set({
-          verificationStatus,
+          verificationStatus: deriveLegacyVerificationStatus({
+            accountApprovalStatus: resolveAccountApprovalStatus(existing),
+            badgeStatus: nextBadgeStatus,
+            isBlueVerified: nextIsBlueVerified,
+          }),
+          verificationBadgeStatus: nextBadgeStatus,
+          isBlueVerified: nextIsBlueVerified,
+          ...(nextIsBlueVerified
+            ? {
+                verificationMethod: existing.verificationMethod || 'admin',
+                verifiedAt: now,
+                verifiedByAdminId: admin.id,
+                verificationRevokedAt: null,
+                verificationRevokedReason: null,
+              }
+            : verificationStatus === 'unverified' && existing.isBlueVerified
+              ? {
+                  verificationRevokedAt: now,
+                  verificationRevokedReason: verificationNote || 'Revoked by administrator',
+                }
+              : {}),
           verificationNote,
-          accountStatus: verificationStatus === 'suspended' ? 'suspended' : 'active',
-          ...(verificationStatus === 'suspended'
-            ? { tokenVersion: sql`${users.tokenVersion} + 1` }
-            : {}),
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(users.id, id))
         .returning();
 
-      if (!updated) {
-        res.status(404).json({ error: 'User not found.' });
-        return;
+      if (nextIsBlueVerified || (verificationStatus === 'unverified' && existing.isBlueVerified)) {
+        const histMethod = nextIsBlueVerified
+          ? 'admin'
+          : (existing.verificationMethod as 'id' | 'paid' | 'admin' | null | undefined) ?? null;
+        await recordVerificationHistory({
+          userId: id,
+          eventType: nextIsBlueVerified ? 'badge_granted' : 'badge_revoked',
+          actorType: 'admin',
+          actorId: String(admin.id),
+          actorName: admin.fullName,
+          previousBadgeStatus: existing.verificationBadgeStatus,
+          newBadgeStatus: nextBadgeStatus,
+          method: histMethod,
+          reason: verificationNote,
+        });
       }
 
       await notifyUser({
         userId: id,
         title:
           verificationStatus === 'verified'
-            ? 'Account Verified'
+            ? 'Blue Verified Badge Granted'
             : verificationStatus === 'unverified'
-              ? 'Verification Revoked'
+              ? 'Blue Verified Badge Revoked'
               : 'Verification Status Updated',
         message:
           verificationStatus === 'verified'
-            ? 'Your profile has been manually verified. A verified badge now appears on your listings.'
+            ? 'Your account is verified. Your blue badge is now active.'
             : verificationNote || `Your verification status is now: ${verificationStatus}.`,
         category: 'verification',
       });
@@ -3285,7 +3563,7 @@ async function startServer() {
         action: 'user_verification_changed',
         targetType: 'user',
         targetId: String(id),
-        summary: `${admin.fullName} set verification for ${updated.fullName} to "${verificationStatus}"`,
+        summary: `${admin.fullName} set blue badge status for ${updated.fullName} to "${nextBadgeStatus}"`,
       });
 
       res.json({ user: toPublicUser(updated) });
@@ -4729,6 +5007,12 @@ async function startServer() {
   });
 
   registerSeoRoutes(app);
+
+  registerVerificationRoutes(app, {
+    requireUserSession: requireUserSession as express.RequestHandler,
+    requireApprovedUserAuth: requireUserAuth as express.RequestHandler,
+    requireAdminPerm: (perm) => requireAdminPerm(perm) as express.RequestHandler,
+  });
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });

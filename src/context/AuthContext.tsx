@@ -306,6 +306,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setUnreadCount((c) => c + 1);
       }
+      if ((incoming.category === 'account' || incoming.category === 'verification') && token) {
+        void syncWithBackend(token).catch(() => {});
+      }
     },
     Boolean(user)
   );

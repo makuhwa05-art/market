@@ -189,8 +189,17 @@ export const HOUSE_FACILITIES = [
 ] as const;
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'correction_requested';
+export type AccountApprovalStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type VerificationBadgeStatus =
+  | 'not_verified'
+  | 'pending'
+  | 'id_submitted'
+  | 'approved'
+  | 'rejected'
+  | 'paid';
+export type VerificationMethod = 'id' | 'paid' | 'admin';
 export type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'suspended';
-export type AccountStatus = 'active' | 'suspended';
+export type AccountStatus = 'active' | 'pending' | 'rejected' | 'suspended';
 export type LifecycleStatus = 'active' | 'filled' | 'sold' | 'rented' | 'expired';
 
 export interface UserProfile {
@@ -213,11 +222,90 @@ export interface UserProfile {
   registeredGender?: 'male' | 'female' | null;
   verificationStatus: VerificationStatus;
   verificationNote: string | null;
+  verificationBadgeStatus?: VerificationBadgeStatus;
+  isBlueVerified?: boolean;
+  verificationMethod?: VerificationMethod | null;
+  verifiedAt?: string | null;
+  verificationRevokedAt?: string | null;
+  verificationRevokedReason?: string | null;
   accountStatus: AccountStatus;
+  accountApprovalStatus?: AccountApprovalStatus;
+  accountStatusReason?: string | null;
+  accountApprovedAt?: string | null;
   walletBalanceUsd?: number;
   hasPassword?: boolean;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface IdVerificationSubmission {
+  id: number;
+  userId: number;
+  documentType: 'national_id' | 'passport' | 'drivers_license' | string;
+  documentNumberMasked: string;
+  hasFront: boolean;
+  hasBack: boolean;
+  hasSelfie: boolean;
+  notes: string | null;
+  status: 'id_submitted' | 'approved' | 'rejected' | string;
+  rejectionReason: string | null;
+  reviewedByAdminId: number | null;
+  reviewedByAdminName: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  userFullName?: string;
+  userEmail?: string;
+  userPhone?: string;
+  userCity?: string;
+  accountApprovalStatus?: AccountApprovalStatus;
+  verificationBadgeStatus?: VerificationBadgeStatus;
+  isBlueVerified?: boolean;
+}
+
+export interface VerificationHistoryEntry {
+  id: number;
+  userId: number;
+  eventType: string;
+  previousAccountStatus: string | null;
+  newAccountStatus: string | null;
+  previousBadgeStatus: string | null;
+  newBadgeStatus: string | null;
+  method: string | null;
+  reason: string | null;
+  paymentTransactionId?: number | null;
+  idSubmissionId?: number | null;
+  actorType?: string;
+  actorName?: string;
+  userFullName?: string;
+  userEmail?: string;
+  createdAt: string;
+}
+
+export interface UserVerificationStatusPayload {
+  accountApprovalStatus: AccountApprovalStatus;
+  accountStatusReason: string | null;
+  accountApprovedAt: string | null;
+  badgeStatus: VerificationBadgeStatus;
+  isBlueVerified: boolean;
+  verificationMethod: VerificationMethod | null;
+  verifiedAt: string | null;
+  verificationRevokedAt: string | null;
+  verificationRevokedReason: string | null;
+  priceUsd: number;
+  canApplyForBadge: boolean;
+  latestSubmission: IdVerificationSubmission | null;
+  submissions: IdVerificationSubmission[];
+  paidTransactions: Array<{
+    id: number;
+    merchantReference: string;
+    gateway: string;
+    amountUsd: number;
+    status: string;
+    paidAt: string | null;
+    createdAt: string;
+  }>;
+  history: VerificationHistoryEntry[];
 }
 
 export interface WalletTransaction {
@@ -588,7 +676,14 @@ export interface PaymentTransaction {
   userName?: string;
   userEmail?: string;
   userPhone?: string;
-  featureType: 'dating_package' | 'sponsored_job' | 'sponsored_market' | 'sponsored_house' | 'wallet_topup';
+  featureType:
+    | 'dating_package'
+    | 'sponsored_job'
+    | 'sponsored_market'
+    | 'sponsored_house'
+    | 'sponsored_social'
+    | 'wallet_topup'
+    | 'blue_verification';
   targetId: number;
   targetTitle: string;
   planOrPackageId: number | null;
@@ -624,6 +719,7 @@ export interface PlatformMeta {
   datingPackages?: DatingPackage[];
   datingEnabled?: boolean;
   datingAllowHivDisclosure?: boolean;
+  blueVerificationPriceUsd?: number;
   paymentCapabilities?: PaymentCapabilities;
   paymentInstructions: string;
   platformConfig?: PlatformConfigSummary;

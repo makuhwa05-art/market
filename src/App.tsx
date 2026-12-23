@@ -70,6 +70,8 @@ import {
   setCachedData,
 } from './utils/localCache';
 
+import { AccountStatusGate } from './components/AccountStatusGate';
+
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
@@ -1060,6 +1062,55 @@ function MainApp({
             </button>
           </div>
         )}
+      </>
+    );
+  }
+
+  const userApprovalStatus =
+    user.accountApprovalStatus ||
+    (user.accountStatus === 'suspended'
+      ? 'suspended'
+      : user.accountStatus === 'rejected'
+        ? 'rejected'
+        : user.accountStatus === 'active'
+          ? 'approved'
+          : 'pending');
+
+  if (userApprovalStatus !== 'approved') {
+    return (
+      <>
+        <AccountStatusGate
+          onOpenSettings={() => openAccountModal('profile')}
+          onOpenAdmin={isAdminSignedIn ? onOpenAdmin : undefined}
+        />
+        <Suspense fallback={null}>
+          {authModalOpen && (
+            <AuthProfileModal
+              isOpen={authModalOpen}
+              initialTab="profile"
+              initialAuthMode="signin"
+              siteName={siteTitle}
+              siteLogo={meta.siteLogo ?? null}
+              sponsorshipPlans={meta.sponsorshipPlans}
+              paymentCapabilities={meta.paymentCapabilities}
+              paymentInstructions={meta.paymentInstructions}
+              onClose={() => {
+                setAuthModalOpen(false);
+                setAuthPrompt(undefined);
+              }}
+              onAuthSuccess={() => {
+                setAuthModalOpen(false);
+              }}
+              onToast={showActionToast}
+              onEditListing={() => {}}
+              onListingChanged={() => {}}
+              onOpenSavedItem={() => {}}
+              onSavedChanged={() => {}}
+              onOpenSingles={() => {}}
+              onOpenChat={() => {}}
+            />
+          )}
+        </Suspense>
       </>
     );
   }
@@ -2057,6 +2108,8 @@ function MainApp({
               void fetchFeed();
               setSocialRefreshKey((k) => k + 1);
             }}
+            paymentCapabilities={meta.paymentCapabilities}
+            paymentInstructions={meta.paymentInstructions}
           />
         )}
 

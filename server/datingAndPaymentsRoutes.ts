@@ -54,6 +54,12 @@ import {
   type AdminPermission,
 } from './repository.ts';
 import { createRateLimiter, getClientIp } from './security.ts';
+import {
+  getBlueVerificationPriceUsd,
+  isUserAccountApproved,
+  isUserBlueVerified,
+  isUserBlueVerifiedSql,
+} from './verificationService.ts';
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = { id: number; username: string; fullName: string; role: string; permissions: string[] };
@@ -155,6 +161,10 @@ export function registerDatingAndPaymentRoutes(
           res.status(404).send('Transaction not found');
           return;
         }
+        if (txRow.gateway !== 'paynow') {
+          res.status(400).send('Gateway mismatch');
+          return;
+        }
 
         if (status === 'paid' && Number.isFinite(amount) && amount >= txRow.amountUsd - 0.01) {
           await fulfillPaidTransaction({
@@ -218,7 +228,7 @@ export function registerDatingAndPaymentRoutes(
           .limit(1);
 
         const txRow = txRows[0];
-        if (txRow && currency === 'USD' && paidAmount >= txRow.amountUsd - 0.01) {
+        if (txRow && txRow.gateway === 'paypal' && currency === 'USD' && paidAmount >= txRow.amountUsd - 0.01) {
           await fulfillPaidTransaction({
             transactionId: txRow.id,
             gatewayReference: orderId || txRow.gatewayReference,
@@ -284,7 +294,7 @@ export function registerDatingAndPaymentRoutes(
           selection: datingSelections,
           subStatus: datingSubscriptions.status,
           target: datingProfiles,
-          targetVerified: users.verificationStatus,
+          targetBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(datingSelections)
         .innerJoin(datingProfiles, eq(datingSelections.targetProfileId, datingProfiles.id))
@@ -333,7 +343,7 @@ export function registerDatingAndPaymentRoutes(
           photo: r.target.photo,
           intention: r.target.intention,
           whatsapp: r.target.whatsapp,
-          isVerified: r.targetVerified === 'verified',
+          isVerified: Boolean(r.targetBlueVerified),
         })),
       });
     } catch (err) {
@@ -612,6 +622,7 @@ export function registerDatingAndPaymentRoutes(
         eq(datingProfiles.isVisible, true),
         eq(datingProfiles.isSuspended, false),
         eq(users.accountStatus, 'active'),
+        eq(users.accountApprovalStatus, 'approved'),
         sql`${datingProfiles.userId} <> ${user.id}`,
       ];
 
@@ -648,7 +659,7 @@ export function registerDatingAndPaymentRoutes(
       const rows = await db
         .select({
           profile: datingProfiles,
-          authorVerified: users.verificationStatus,
+          authorBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(datingProfiles)
         .innerJoin(users, eq(datingProfiles.userId, users.id))
@@ -710,7 +721,7 @@ export function registerDatingAndPaymentRoutes(
           description: p.description,
           intention: p.intention,
           viewsCount: p.viewsCount ?? 0,
-          isVerified: r.authorVerified === 'verified',
+          isVerified: Boolean(r.authorBlueVerified),
           alreadyChosen: chosenProfileIds.has(p.id),
           hivShared: canViewHiv,
           ...(canViewHiv ? { hivStatus: p.hivStatus } : {}),
@@ -843,17 +854,31 @@ export function registerDatingAndPaymentRoutes(
           })
           .returning();
 
-        const nextUsed = activeSub.selectionsUsed + 1;
-        const exhaustedNow = !activeSub.isUnlimited && activeSub.selectionLimit !== null && nextUsed >= activeSub.selectionLimit;
-
         const [updatedSub] = await tx
           .update(datingSubscriptions)
           .set({
-            selectionsUsed: nextUsed,
-            ...(exhaustedNow ? { status: 'exhausted' } : {}),
+            selectionsUsed: sql`${datingSubscriptions.selectionsUsed} + 1`,
+            ...(activeSub.isUnlimited || activeSub.selectionLimit === null
+              ? {}
+              : {
+                  status: sql`CASE WHEN ${datingSubscriptions.selectionsUsed} + 1 >= ${activeSub.selectionLimit} THEN 'exhausted' ELSE ${datingSubscriptions.status} END`,
+                }),
           })
-          .where(eq(datingSubscriptions.id, activeSub.id))
+          .where(
+            activeSub.isUnlimited || activeSub.selectionLimit === null
+              ? and(eq(datingSubscriptions.id, activeSub.id), eq(datingSubscriptions.status, 'active'))
+              : and(
+                  eq(datingSubscriptions.id, activeSub.id),
+                  eq(datingSubscriptions.status, 'active'),
+                  sql`${datingSubscriptions.selectionsUsed} < ${activeSub.selectionLimit}`
+                )
+          )
           .returning();
+
+        if (!updatedSub) {
+          // Roll back inserted selection if subscription hit its limit concurrently
+          throw new Error('SUBSCRIPTION_LIMIT_REACHED');
+        }
 
         const remaining = updatedSub.isUnlimited
           ? null
@@ -896,6 +921,10 @@ export function registerDatingAndPaymentRoutes(
         whatsappUrl,
       });
     } catch (err) {
+      if (err instanceof Error && err.message === 'SUBSCRIPTION_LIMIT_REACHED') {
+        res.status(403).json({ error: 'You have reached the selection limit of your active Dating Package. Upgrade to choose more singles.' });
+        return;
+      }
       console.error('Dating choose error:', err);
       res.status(500).json({ error: 'Could not select profile.' });
     }
@@ -1002,7 +1031,7 @@ export function registerDatingAndPaymentRoutes(
     }
   });
 
-  app.post('/api/payments/checkout', requireUserAuth, async (req: AuthedUserRequest, res) => {
+  app.post('/api/payments/checkout', requireUserAuth, walletWriteLimiter, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
       const featureType = cleanText(req.body?.featureType, 30) as PaymentFeatureType;
@@ -1012,7 +1041,7 @@ export function registerDatingAndPaymentRoutes(
       const manualMethod = cleanText(req.body?.manualMethod, 40) || 'EcoCash';
       const manualReference = cleanText(req.body?.manualReference, 120);
 
-      if (!['dating_package', 'sponsored_job', 'sponsored_market', 'sponsored_house', 'sponsored_social'].includes(featureType)) {
+      if (!['dating_package', 'sponsored_job', 'sponsored_market', 'sponsored_house', 'sponsored_social', 'blue_verification'].includes(featureType)) {
         res.status(400).json({ error: 'Invalid payment feature type.' });
         return;
       }
@@ -1036,9 +1065,31 @@ export function registerDatingAndPaymentRoutes(
         });
         return;
       }
-      if (gateway === 'manual' && manualReference.length < 3) {
-        res.status(400).json({ error: 'Please enter a valid payment transaction reference.' });
-        return;
+      if (gateway === 'manual') {
+        if (manualReference.length < 3) {
+          res.status(400).json({ error: 'Please enter a valid payment transaction reference.' });
+          return;
+        }
+        const [dupManual] = await db
+          .select({ id: paymentTransactions.id, status: paymentTransactions.status })
+          .from(paymentTransactions)
+          .where(
+            and(
+              eq(paymentTransactions.gateway, 'manual'),
+              sql`LOWER(${paymentTransactions.gatewayReference}) = LOWER(${manualReference})`,
+              inArray(paymentTransactions.status, ['pending', 'paid'])
+            )
+          )
+          .limit(1);
+        if (dupManual) {
+          res.status(409).json({
+            error:
+              dupManual.status === 'paid'
+                ? 'This payment reference has already been redeemed.'
+                : 'A pending payment with this reference is already awaiting verification.',
+          });
+          return;
+        }
       }
 
       let amountUsd = 0;
@@ -1047,7 +1098,25 @@ export function registerDatingAndPaymentRoutes(
       let resolvedPlanId: number | null = null;
       const metadata: Record<string, unknown> = { manualMethod };
 
-      if (featureType === 'dating_package') {
+      if (featureType === 'blue_verification') {
+        if (!isUserAccountApproved(user)) {
+          res.status(403).json({
+            error: 'Your account must be approved by an administrator before purchasing a blue verified badge.',
+          });
+          return;
+        }
+        if (isUserBlueVerified(user)) {
+          res.status(409).json({
+            error: 'Your account already has an active blue verified badge.',
+          });
+          return;
+        }
+        amountUsd = await getBlueVerificationPriceUsd();
+        targetTitle = 'Blue Verified Badge';
+        resolvedTargetId = user.id;
+        resolvedPlanId = null;
+        metadata.verificationMethod = 'paid';
+      } else if (featureType === 'dating_package') {
         const datingAccess = await checkViewerSinglesAccess(user.id);
         if (!datingAccess.ok) {
           res.status(datingAccess.httpStatus === 401 ? 401 : 400).json({
@@ -1189,7 +1258,7 @@ export function registerDatingAndPaymentRoutes(
       }
 
       // Sync manual sponsorships into sponsorshipPayments table too for backwards compatibility
-      if (gateway === 'manual' && featureType !== 'dating_package') {
+      if (gateway === 'manual' && featureType !== 'dating_package' && featureType !== 'blue_verification') {
         const listingType =
           featureType === 'sponsored_job'
             ? 'job'
@@ -1330,14 +1399,20 @@ export function registerDatingAndPaymentRoutes(
       }
 
       if (txRow.gateway === 'paypal') {
-        const orderId = paypalOrderId || txRow.gatewayReference;
+        // Never allow a client-supplied order ID to override the server-created order ID on the transaction
+        const orderId = txRow.gatewayReference || paypalOrderId;
         if (!orderId) {
           res.status(400).json({ paid: false, error: 'Missing PayPal order ID.' });
+          return;
+        }
+        if (txRow.gatewayReference && paypalOrderId && paypalOrderId !== txRow.gatewayReference) {
+          res.status(400).json({ paid: false, error: 'PayPal order ID does not match this transaction.' });
           return;
         }
         const captured = await captureAndVerifyPayPalOrder({
           orderId,
           expectedAmountUsd: txRow.amountUsd,
+          expectedReference: txRow.merchantReference,
         });
         const fulfilled = await fulfillPaidTransaction({
           transactionId: txRow.id,

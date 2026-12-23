@@ -22,6 +22,7 @@ import {
 import { hashPassword } from './auth.ts';
 import { externalizeImagesArray } from './imageOptimizer.ts';
 import { emitRealtimeEvent } from './realtimeBus.ts';
+import { isUserBlueVerifiedSql } from './verificationService.ts';
 
 export const ALL_PERMISSIONS = [
   'manage_users',
@@ -172,6 +173,10 @@ async function runInitialSeed(): Promise<void> {
         key: 'dating_allow_hiv_disclosure',
         value: 'true',
       },
+      {
+        key: 'blue_verification_price_usd',
+        value: '10',
+      },
     ])
     .onConflictDoNothing();
 
@@ -224,7 +229,11 @@ async function runInitialSeed(): Promise<void> {
         whatsapp: '+263772410885',
         city: 'Harare',
         verificationStatus: 'verified',
+        verificationBadgeStatus: 'approved',
+        isBlueVerified: true,
+        verificationMethod: 'admin',
         accountStatus: 'active',
+        accountApprovalStatus: 'approved',
       })
       .onConflictDoUpdate({
         target: users.uid,
@@ -441,7 +450,11 @@ async function runInitialSeed(): Promise<void> {
         city: 'Harare',
         datingOptIn: 'yes',
         verificationStatus: 'verified',
+        verificationBadgeStatus: 'approved',
+        isBlueVerified: true,
+        verificationMethod: 'admin',
         accountStatus: 'active',
+        accountApprovalStatus: 'approved',
       },
       {
         uid: 'seed-single-m1',
@@ -452,7 +465,11 @@ async function runInitialSeed(): Promise<void> {
         city: 'Harare',
         datingOptIn: 'yes',
         verificationStatus: 'verified',
+        verificationBadgeStatus: 'approved',
+        isBlueVerified: true,
+        verificationMethod: 'admin',
         accountStatus: 'active',
+        accountApprovalStatus: 'approved',
       },
       {
         uid: 'seed-single-f2',
@@ -463,7 +480,11 @@ async function runInitialSeed(): Promise<void> {
         city: 'Bulawayo',
         datingOptIn: 'yes',
         verificationStatus: 'verified',
+        verificationBadgeStatus: 'approved',
+        isBlueVerified: true,
+        verificationMethod: 'admin',
         accountStatus: 'active',
+        accountApprovalStatus: 'approved',
       },
       {
         uid: 'seed-single-m2',
@@ -474,7 +495,10 @@ async function runInitialSeed(): Promise<void> {
         city: 'Bulawayo',
         datingOptIn: 'yes',
         verificationStatus: 'unverified',
+        verificationBadgeStatus: 'not_verified',
+        isBlueVerified: false,
         accountStatus: 'active',
+        accountApprovalStatus: 'approved',
       },
     ];
 
@@ -612,7 +636,11 @@ async function runInitialSeed(): Promise<void> {
           whatsapp: '+263772410885',
           city: 'Harare',
           verificationStatus: 'verified',
+          verificationBadgeStatus: 'approved',
+          isBlueVerified: true,
+          verificationMethod: 'admin',
           accountStatus: 'active',
+          accountApprovalStatus: 'approved',
         })
         .onConflictDoNothing()
         .returning();
@@ -976,6 +1004,11 @@ export async function upsertUserFromFirebase(params: {
         email: params.email,
         fullName: fallbackName,
         avatar: params.photoUrl ?? null,
+        accountStatus: 'pending',
+        accountApprovalStatus: 'pending',
+        verificationStatus: 'unverified',
+        verificationBadgeStatus: 'not_verified',
+        isBlueVerified: false,
       })
       .onConflictDoUpdate({
         target: users.uid,
@@ -1011,7 +1044,7 @@ export async function getPublicJobs(params: {
       eq(jobs.approvalStatus, 'approved'),
       or(eq(jobs.lifecycleStatus, 'active'), eq(jobs.lifecycleStatus, 'filled')),
       or(sql`${jobs.expiresAt} IS NULL`, gte(jobs.expiresAt, now)),
-      or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+      or(sql`${users.accountStatus} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
     ];
 
     if (params.country && params.country !== 'All') {
@@ -1044,7 +1077,7 @@ export async function getPublicJobs(params: {
       params.sort === 'popular'
         ? [desc(jobs.isSponsored), desc(jobs.viewsCount), desc(jobs.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(jobs.isSponsored), desc(sql`(${jobs.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(jobs.createdAt)]
+          ? [desc(jobs.isSponsored), desc(sql`(${jobs.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(jobs.createdAt)]
           : [desc(jobs.isSponsored), desc(jobs.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
@@ -1056,7 +1089,7 @@ export async function getPublicJobs(params: {
       db
         .select({
           job: jobs,
-          authorVerified: users.verificationStatus,
+          authorBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(jobs)
         .leftJoin(users, eq(jobs.userId, users.id))
@@ -1070,7 +1103,7 @@ export async function getPublicJobs(params: {
     return {
       items: rows.map((r) => ({
         ...r.job,
-        isVerified: r.authorVerified === 'verified',
+        isVerified: Boolean(r.authorBlueVerified),
       })),
       total,
       page: params.page,
@@ -1101,7 +1134,7 @@ export async function getPublicMarketItems(params: {
       eq(marketItems.approvalStatus, 'approved'),
       or(eq(marketItems.lifecycleStatus, 'active'), eq(marketItems.lifecycleStatus, 'sold')),
       or(sql`${marketItems.expiresAt} IS NULL`, gte(marketItems.expiresAt, now)),
-      or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+      or(sql`${users.accountStatus} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
     ];
 
     if (params.country && params.country !== 'All') {
@@ -1134,7 +1167,7 @@ export async function getPublicMarketItems(params: {
       params.sort === 'popular'
         ? [desc(marketItems.isSponsored), desc(marketItems.viewsCount), desc(marketItems.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(marketItems.isSponsored), desc(sql`(${marketItems.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(marketItems.createdAt)]
+          ? [desc(marketItems.isSponsored), desc(sql`(${marketItems.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(marketItems.createdAt)]
           : [desc(marketItems.isSponsored), desc(marketItems.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
@@ -1146,7 +1179,7 @@ export async function getPublicMarketItems(params: {
       db
         .select({
           item: marketItems,
-          authorVerified: users.verificationStatus,
+          authorBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(marketItems)
         .leftJoin(users, eq(marketItems.userId, users.id))
@@ -1161,7 +1194,7 @@ export async function getPublicMarketItems(params: {
       items: rows.map((r) => ({
         ...r.item,
         photos: externalizeImagesArray(r.item.photos),
-        isVerified: r.authorVerified === 'verified',
+        isVerified: Boolean(r.authorBlueVerified),
       })),
       total,
       page: params.page,
@@ -1192,7 +1225,7 @@ export async function getPublicHouses(params: {
       eq(houses.approvalStatus, 'approved'),
       or(eq(houses.lifecycleStatus, 'active'), eq(houses.lifecycleStatus, 'rented')),
       or(sql`${houses.expiresAt} IS NULL`, gte(houses.expiresAt, now)),
-      or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+      or(sql`${users.accountStatus} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
     ];
 
     if (params.country && params.country !== 'All') {
@@ -1225,7 +1258,7 @@ export async function getPublicHouses(params: {
       params.sort === 'popular'
         ? [desc(houses.isSponsored), desc(houses.viewsCount), desc(houses.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(houses.isSponsored), desc(sql`(${houses.viewsCount} * 0.5) + CASE WHEN ${users.verificationStatus} = 'verified' THEN 2 ELSE 0 END`), desc(houses.createdAt)]
+          ? [desc(houses.isSponsored), desc(sql`(${houses.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(houses.createdAt)]
           : [desc(houses.isSponsored), desc(houses.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
@@ -1237,7 +1270,7 @@ export async function getPublicHouses(params: {
       db
         .select({
           house: houses,
-          authorVerified: users.verificationStatus,
+          authorBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(houses)
         .leftJoin(users, eq(houses.userId, users.id))
@@ -1252,7 +1285,7 @@ export async function getPublicHouses(params: {
       items: rows.map((r) => ({
         ...r.house,
         photos: externalizeImagesArray(r.house.photos),
-        isVerified: r.authorVerified === 'verified',
+        isVerified: Boolean(r.authorBlueVerified),
       })),
       total,
       page: params.page,

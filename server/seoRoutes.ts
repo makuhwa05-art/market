@@ -16,6 +16,7 @@ import {
 import { buildProfilePath, formatDisplayName, parseProfileUserIdFromPath } from '../src/utils/displayName.ts';
 import { externalizeImageUrl, externalizeImagesArray } from './imageOptimizer.ts';
 import type { MediaAttachment } from '../src/types.ts';
+import { isUserAccountApproved, isUserBlueVerifiedSql } from './verificationService.ts';
 
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 const INLINE_CACHE_DIR = path.resolve(DATA_ROOT, 'media-cache');
@@ -414,11 +415,12 @@ async function resolveOpenGraphMeta(req: express.Request): Promise<OpenGraphMeta
           bio: users.bio,
           avatar: users.avatar,
           accountStatus: users.accountStatus,
+          accountApprovalStatus: users.accountApprovalStatus,
         })
         .from(users)
         .where(eq(users.id, profileUserId))
         .limit(1);
-      if (member && member.accountStatus === 'active') {
+      if (member && isUserAccountApproved(member)) {
         const displayName = formatDisplayName(member.fullName, 'BLUEYAD Member');
         const profilePath = buildProfilePath(member.fullName, member.id);
         const canonicalUrl = `${origin}${profilePath}`;
@@ -637,11 +639,15 @@ export function registerSeoRoutes(app: express.Express): void {
         if (camp) rawImage = camp.imageUrl ?? null;
       } else if (kind === 'profile') {
         const [member] = await db
-          .select({ avatar: users.avatar, accountStatus: users.accountStatus })
+          .select({
+            avatar: users.avatar,
+            accountStatus: users.accountStatus,
+            accountApprovalStatus: users.accountApprovalStatus,
+          })
           .from(users)
           .where(eq(users.id, id))
           .limit(1);
-        if (member && member.accountStatus === 'active') rawImage = member.avatar ?? null;
+        if (member && isUserAccountApproved(member)) rawImage = member.avatar ?? null;
       }
 
       const sourceBuf = await resolveImageBuffer(rawImage);
@@ -689,11 +695,20 @@ export function registerSeoRoutes(app: express.Express): void {
           .select({
             post: socialPosts,
             userAvatar: users.avatar,
-            userVerified: users.verificationStatus,
+            userVerified: isUserBlueVerifiedSql(),
           })
           .from(socialPosts)
           .leftJoin(users, eq(socialPosts.userId, users.id))
-          .where(and(eq(socialPosts.id, parsed.id), eq(socialPosts.isApproved, true)))
+          .where(
+            and(
+              eq(socialPosts.id, parsed.id),
+              eq(socialPosts.isApproved, true),
+              or(
+                sql`${users.id} IS NULL`,
+                and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))
+              )
+            )
+          )
           .limit(1);
         if (!row) {
           res.status(404).json({ error: 'Post not found or awaiting approval.' });
@@ -715,7 +730,7 @@ export function registerSeoRoutes(app: express.Express): void {
             authorId: p.userId,
             authorName: formatDisplayName(p.authorName, 'BLUEYAD Member'),
             authorAvatar: externalizeImageUrl(row.userAvatar ?? p.authorAvatar ?? null),
-            authorVerified: row.userVerified === 'verified',
+            authorVerified: Boolean(row.userVerified),
             country: p.country,
             province: p.province,
             location: p.location || 'Zimbabwe',
@@ -859,7 +874,7 @@ export function registerSeoRoutes(app: express.Express): void {
         db
           .select({ id: users.id, fullName: users.fullName, updatedAt: users.updatedAt })
           .from(users)
-          .where(eq(users.accountStatus, 'active'))
+          .where(and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved')))
           .orderBy(desc(users.createdAt))
           .limit(50),
       ]);

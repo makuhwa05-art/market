@@ -8,6 +8,7 @@ import { notifyUser } from './repository.ts';
 import { createRateLimiter, getClientIp } from './security.ts';
 import { translateTextWithGemini } from './translateService.ts';
 import { emitRealtimeEvent } from './realtimeBus.ts';
+import { isUserAccountApproved, isUserBlueVerifiedSql } from './verificationService.ts';
 
 type DbUser = typeof users.$inferSelect;
 
@@ -91,6 +92,10 @@ export function registerChatRoutes(
     const isTyping = Boolean(req.body?.isTyping);
     if (!recipientId || recipientId === user.id) {
       res.status(400).json({ ok: false });
+      return;
+    }
+    if (await isBlockedBetween(user.id, recipientId)) {
+      res.status(403).json({ ok: false });
       return;
     }
     emitRealtimeEvent({
@@ -185,7 +190,7 @@ export function registerChatRoutes(
             city: users.city,
             country: users.country,
             preferredLanguage: users.preferredLanguage,
-            verificationStatus: users.verificationStatus,
+            isBlueVerified: isUserBlueVerifiedSql(),
           })
           .from(users)
           .where(inArray(users.id, otherIds)),
@@ -216,7 +221,7 @@ export function registerChatRoutes(
               city: other.city,
               country: other.country,
               preferredLanguage: other.preferredLanguage,
-              isVerified: other.verificationStatus === 'verified',
+              isVerified: Boolean(other.isBlueVerified),
             },
             lastMessagePreview: c.lastMessagePreview,
             lastMessageAt: c.lastMessageAt.toISOString(),
@@ -249,14 +254,15 @@ export function registerChatRoutes(
           city: users.city,
           country: users.country,
           preferredLanguage: users.preferredLanguage,
-          verificationStatus: users.verificationStatus,
+          isBlueVerified: isUserBlueVerifiedSql(),
           accountStatus: users.accountStatus,
+          accountApprovalStatus: users.accountApprovalStatus,
         })
         .from(users)
         .where(eq(users.id, otherUserId))
         .limit(1);
 
-      if (!otherUser || otherUser.accountStatus !== 'active') {
+      if (!otherUser || !isUserAccountApproved(otherUser)) {
         res.status(404).json({ error: 'Member account not found or unavailable.' });
         return;
       }
@@ -278,7 +284,7 @@ export function registerChatRoutes(
             city: otherUser.city,
             country: otherUser.country,
             preferredLanguage: otherUser.preferredLanguage,
-            isVerified: otherUser.verificationStatus === 'verified',
+            isVerified: Boolean(otherUser.isBlueVerified),
           },
           messages: [],
         });
@@ -310,12 +316,13 @@ export function registerChatRoutes(
         });
       }
 
-      const rows = await db
+      const latestRows = await db
         .select()
         .from(chatMessages)
         .where(eq(chatMessages.conversationId, conv.id))
-        .orderBy(chatMessages.createdAt)
+        .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
         .limit(150);
+      const rows = latestRows.reverse();
 
       const viewerLang = normalizeLanguageCode(user.preferredLanguage);
       const messages = rows.map((m) => {
@@ -344,7 +351,7 @@ export function registerChatRoutes(
           city: otherUser.city,
           country: otherUser.country,
           preferredLanguage: otherUser.preferredLanguage,
-          isVerified: otherUser.verificationStatus === 'verified',
+          isVerified: Boolean(otherUser.isBlueVerified),
         },
         messages,
       });
@@ -370,7 +377,7 @@ export function registerChatRoutes(
       }
 
       const [recipient] = await db.select().from(users).where(eq(users.id, recipientId)).limit(1);
-      if (!recipient || recipient.accountStatus !== 'active') {
+      if (!recipient || !isUserAccountApproved(recipient)) {
         res.status(404).json({ error: 'Recipient account is unavailable.' });
         return;
       }
@@ -399,7 +406,7 @@ export function registerChatRoutes(
 
       const preview = text.length > 90 ? `${text.slice(0, 90)}...` : text;
       if (!conv) {
-        [conv] = await db
+        const [insertedConv] = await db
           .insert(chatConversations)
           .values({
             userOneId: u1,
@@ -407,7 +414,24 @@ export function registerChatRoutes(
             lastMessagePreview: preview,
             lastMessageAt: now,
           })
+          .onConflictDoNothing()
           .returning();
+        if (insertedConv) {
+          conv = insertedConv;
+        } else {
+          const [refetched] = await db
+            .select()
+            .from(chatConversations)
+            .where(and(eq(chatConversations.userOneId, u1), eq(chatConversations.userTwoId, u2)))
+            .limit(1);
+          conv = refetched;
+          if (conv) {
+            await db
+              .update(chatConversations)
+              .set({ lastMessagePreview: preview, lastMessageAt: now })
+              .where(eq(chatConversations.id, conv.id));
+          }
+        }
       } else {
         await db
           .update(chatConversations)

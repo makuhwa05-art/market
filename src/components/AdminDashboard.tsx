@@ -80,6 +80,7 @@ import { resolveAssetUrl } from '../utils/assetResolver';
 import { applySiteFavicon, validateBrandImageFile } from '../utils/branding';
 import { compressImageFile } from '../utils/imageCompression';
 import { formatShortDate, formatZimbabwePhoneDisplay } from '../utils/whatsapp';
+import { AdminVerificationsTab } from './AdminVerificationsTab';
 
 type AdminSection =
   | 'overview'
@@ -159,6 +160,10 @@ interface OverviewResponse {
     verifiedUsers: number;
     unverifiedUsers?: number;
     pendingVerificationUsers: number;
+    pendingAccounts?: number;
+    approvedAccounts?: number;
+    rejectedAccounts?: number;
+    pendingIdSubmissions?: number;
     suspendedUsers: number;
     totalSocialPosts?: number;
     totalJobs: number;
@@ -2521,9 +2526,9 @@ export function AdminDashboard({
     {
       id: 'verification',
       group: 'users',
-      label: 'Verification Queue',
+      label: 'Account Approvals & Verification',
       icon: <BadgeCheck className="w-4 h-4 shrink-0" />,
-      visible: hasPerm('verify_users'),
+      visible: hasPerm('verify_users') || hasPerm('manage_users'),
     },
     {
       id: 'listings',
@@ -2923,14 +2928,17 @@ export function AdminDashboard({
 
                 <button
                   type="button"
-                  onClick={() => hasPerm('verify_users') && selectAdminSection('verification')}
+                  onClick={() => (hasPerm('verify_users') || hasPerm('manage_users')) && selectAdminSection('verification')}
                   className="bg-white border border-[#E5EAF1] hover:border-[#1877F2]/40 rounded-xl p-4 text-left transition-colors"
                 >
-                  <p className="text-xs font-semibold text-[#64748B]">4. Pending Verifications</p>
+                  <p className="text-xs font-semibold text-[#64748B]">4. Approvals &amp; ID Queue</p>
                   <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
-                    {overview.stats.pendingVerificationUsers}
+                    {(overview.stats.pendingAccounts ?? 0) +
+                      (overview.stats.pendingIdSubmissions ?? overview.stats.pendingVerificationUsers)}
                   </p>
-                  <p className="text-xs text-[#64748B] mt-1">Awaiting badge review</p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    {overview.stats.pendingAccounts ?? 0} accounts · {overview.stats.pendingIdSubmissions ?? 0} IDs
+                  </p>
                 </button>
 
                 <button
@@ -3411,86 +3419,20 @@ export function AdminDashboard({
             </div>
           )}
 
-          {/* VERIFICATION QUEUE */}
-          {section === 'verification' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                {(['all', 'pending', 'verified', 'unverified', 'suspended'] as const).map((status) => (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => setUserVerificationFilter(status)}
-                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold border capitalize ${
-                      userVerificationFilter === status
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {status}
-                  </button>
-                ))}
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
-                {users.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">No accounts match this verification filter.</p>
-                ) : (
-                  users
-                    .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
-                    .map((u) => (
-                    <div key={u.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-[#14213D]">{u.fullName}</span>
-                          <span className="text-xs font-semibold capitalize text-[#1877F2]">
-                            ({u.verificationStatus})
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#64748B] tabular-nums">
-                          {u.email} · {formatZimbabwePhoneDisplay(u.whatsapp || u.phone)} · {u.city || 'No city'}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={verifyNoteByUser[u.id] ?? u.verificationNote ?? ''}
-                          onChange={(e) =>
-                            setVerifyNoteByUser((prev) => ({ ...prev, [u.id]: e.target.value }))
-                          }
-                          placeholder="Verification note..."
-                          className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs w-44"
-                        />
-                        {u.verificationStatus !== 'verified' && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeVerification(u, 'verified')}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <BadgeCheck className="w-3.5 h-3.5" />
-                            Verify
-                          </button>
-                        )}
-                        {u.verificationStatus === 'verified' && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeVerification(u, 'unverified')}
-                            className="min-h-[36px] px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
-                          >
-                            Revoke
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-                <AdminPaginationBar
-                  page={listPage}
-                  totalItems={users.length}
-                  onPageChange={setListPage}
-                />
-              </div>
-            </div>
+          {/* ACCOUNT APPROVALS & VERIFICATION */}
+          {section === 'verification' && adminToken && currentAdmin && (
+            <AdminVerificationsTab
+              adminToken={adminToken}
+              adminPermissions={currentAdmin.permissions}
+              onRefreshOverview={() => {
+                fetch('/api/admin/overview', { headers: adminHeaders() })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((data) => {
+                    if (data) setOverview(data);
+                  })
+                  .catch(() => {});
+              }}
+            />
           )}
 
           {/* CONTENT MANAGEMENT (JOBS / MARKET / HOUSES & SOCIAL POSTS) */}

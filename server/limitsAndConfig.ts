@@ -15,6 +15,7 @@ import {
 } from '../src/db/schema.ts';
 import type { FeedSortMode, PlatformConfig, PlatformConfigSummary, TierUsageLimits, UserQuotaStatus } from '../src/types.ts';
 import { logAudit, type AdminPermission } from './repository.ts';
+import { isUserBlueVerified } from './verificationService.ts';
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = { id: number; username: string; fullName: string; role: string; permissions: string[] };
@@ -238,11 +239,17 @@ export async function getPublicPlatformConfigSummary(): Promise<PlatformConfigSu
   };
 }
 
-export function getLimitsForUser(user: Pick<DbUser, 'verificationStatus'>, config: PlatformConfig): {
+export function getLimitsForUser(
+  user: Pick<
+    DbUser,
+    'accountApprovalStatus' | 'accountStatus' | 'isBlueVerified' | 'verificationBadgeStatus'
+  >,
+  config: PlatformConfig
+): {
   tier: 'verified' | 'non_verified';
   limits: TierUsageLimits;
 } {
-  const isVerified = user.verificationStatus === 'verified';
+  const isVerified = isUserBlueVerified(user);
   return {
     tier: isVerified ? 'verified' : 'non_verified',
     limits: isVerified ? config.limits.verified : config.limits.nonVerified,

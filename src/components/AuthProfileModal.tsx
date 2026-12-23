@@ -71,6 +71,7 @@ import {
 } from '../utils/whatsapp';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
+import { VerificationStatusPanel } from './VerificationStatusPanel';
 import type { EditTarget } from './PostModal';
 
 export type AccountModalTab = 'profile' | 'listings' | 'saved' | 'notifications';
@@ -1099,7 +1100,7 @@ export function AuthProfileModal({
               </span>
             )}
             <h2 className="text-base font-bold text-[#14213D] truncate">{modalTitle}</h2>
-            {user?.verificationStatus === 'verified' && (
+            {Boolean(user?.isBlueVerified) && (
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1455B8] bg-[#EAF3FF] px-2 py-0.5 rounded-md border border-[#C5DCFD] shrink-0">
                 <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Verified
@@ -1986,25 +1987,20 @@ export function AuthProfileModal({
                   </div>
                 </div>
 
-                {user.verificationStatus === 'verified' ? (
+                {Boolean(user.isBlueVerified) ? (
                   <div className="px-3 py-2 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] text-xs font-semibold text-[#1455B8] inline-flex items-center gap-1.5">
                     <BadgeCheck className="w-4 h-4" aria-hidden="true" />
-                    Verified BLUEYAD Member
+                    Your account is verified. Your blue badge is now active.
                   </div>
-                ) : user.verificationStatus === 'pending' ? (
+                ) : user.accountApprovalStatus === 'pending' ? (
                   <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 inline-flex items-center gap-1.5">
                     <Clock className="w-4 h-4" aria-hidden="true" />
-                    Verification Request Submitted (Pending Admin Review)
+                    Your account is awaiting administrator approval.
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={verifyingReq}
-                    onClick={handleRequestVerification}
-                    className="w-full min-h-[42px] rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
-                  >
-                    {verifyingReq ? 'Submitting Request...' : 'Request Verification Now'}
-                  </button>
+                  <div className="px-3 py-2 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-medium text-[#475569]">
+                    Your account is approved, but you do not have a blue verified badge. You can apply with ID verification or paid verification anytime from your profile.
+                  </div>
                 )}
               </div>
 
@@ -2041,20 +2037,20 @@ export function AuthProfileModal({
                 </div>
                 <div
                   className={`px-2.5 py-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
-                    user.verificationStatus === 'verified'
+                    Boolean(user.isBlueVerified)
                       ? 'bg-[#EAF3FF] border-[#C5DCFD] text-[#1455B8]'
-                      : user.verificationStatus === 'pending'
+                      : user.verificationBadgeStatus === 'id_submitted' || user.verificationBadgeStatus === 'pending'
                         ? 'bg-amber-50 border-amber-200 text-amber-900'
                         : 'bg-[#F7F9FC] border-[#E5EAF1] text-[#64748B]'
                   }`}
                 >
-                  {user.verificationStatus === 'verified' ? (
+                  {Boolean(user.isBlueVerified) ? (
                     <BadgeCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   ) : (
                     <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   )}
                   <span className="truncate">
-                    3. {user.verificationStatus === 'verified' ? 'Verified' : user.verificationStatus === 'pending' ? 'Pending' : 'Verify'}
+                    3. {Boolean(user.isBlueVerified) ? 'Verified' : user.verificationBadgeStatus === 'id_submitted' || user.verificationBadgeStatus === 'pending' ? 'Pending' : 'Badge'}
                   </span>
                 </div>
               </div>
@@ -2089,46 +2085,12 @@ export function AuthProfileModal({
                 </div>
               </div>
 
-              {/* Verification Status Box */}
-              <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-[#64748B] uppercase tracking-wider">
-                    Verification Status
-                  </p>
-                  {user.verificationStatus === 'verified' ? (
-                    <p className="text-sm font-semibold text-[#1455B8] inline-flex items-center gap-1.5">
-                      <BadgeCheck className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
-                      Verified BLUEYAD Member
-                    </p>
-                  ) : user.verificationStatus === 'pending' ? (
-                    <p className="text-sm font-semibold text-amber-800 inline-flex items-center gap-1.5">
-                      <Clock className="w-4 h-4" aria-hidden="true" />
-                      Pending Admin Verification
-                    </p>
-                  ) : user.verificationStatus === 'suspended' ? (
-                    <p className="text-sm font-semibold text-red-700 inline-flex items-center gap-1.5">
-                      <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-                      Suspended
-                    </p>
-                  ) : (
-                    <p className="text-sm font-semibold text-[#14213D]">Unverified Account (All tabs active)</p>
-                  )}
-                  {user.verificationNote && (
-                    <p className="text-xs text-slate-600">{user.verificationNote}</p>
-                  )}
-                </div>
-
-                {user.verificationStatus === 'unverified' && (
-                  <button
-                    type="button"
-                    disabled={verifyingReq}
-                    onClick={handleRequestVerification}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {verifyingReq ? 'Submitting...' : 'Request Verification'}
-                  </button>
-                )}
-              </div>
+              {/* Account Approval & Blue Verified Badge Panel */}
+              <VerificationStatusPanel
+                compact
+                paymentCapabilities={paymentCapabilities}
+                paymentInstructions={paymentInstructions}
+              />
 
               {/* Daily Usage Allowances & Verification Tier */}
               {quotaStatus && (

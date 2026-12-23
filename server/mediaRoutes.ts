@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
-import { mediaAssets, users } from '../src/db/schema.ts';
+import { admins, mediaAssets, users } from '../src/db/schema.ts';
 import { sanitizeImageValue } from './phone.ts';
 import { checkActionQuota, getLimitsForUser, getPlatformConfig } from './limitsAndConfig.ts';
 import { verifyAdminToken } from './auth.ts';
@@ -317,10 +317,25 @@ export function registerMediaRoutes(
 
       const authHeader = req.headers.authorization;
       const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const adminAuthResult = token ? verifyAdminToken(token) : null;
+      const rawAdmin = token ? verifyAdminToken(token) : null;
+      let adminAuthorized = false;
+      if (rawAdmin) {
+        const [adminRow] = await db
+          .select({ id: admins.id, isActive: admins.isActive, tokenVersion: admins.tokenVersion })
+          .from(admins)
+          .where(eq(admins.id, rawAdmin.adminId))
+          .limit(1);
+        if (
+          adminRow &&
+          adminRow.isActive &&
+          (rawAdmin.tokenVersion ?? 1) === (adminRow.tokenVersion ?? 1)
+        ) {
+          adminAuthorized = true;
+        }
+      }
 
       let userId: number | null = null;
-      if (!adminAuthResult) {
+      if (!adminAuthorized) {
         // Resolve regular user via middleware chain manually
         await new Promise<void>((resolve) => {
           deps.requireUserAuth(req, res, () => {
@@ -342,7 +357,7 @@ export function registerMediaRoutes(
         return;
       }
 
-      if (!adminAuthResult && asset.userId !== userId) {
+      if (!adminAuthorized && asset.userId !== userId) {
         res.status(403).json({ error: 'You can only delete your own uploaded media.' });
         return;
       }

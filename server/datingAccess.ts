@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import { datingProfiles, users } from '../src/db/schema.ts';
+import { isUserAccountApproved, resolveAccountApprovalStatus } from './verificationService.ts';
 
 export type VerifiedDatingGender = 'male' | 'female';
 
@@ -69,11 +70,17 @@ export async function checkViewerSinglesAccess(
       httpStatus: 401,
     };
   }
-  if (userRow.accountStatus !== 'active') {
+  if (!isUserAccountApproved(userRow)) {
+    const approval = resolveAccountApprovalStatus(userRow);
     return {
       ok: false,
       reason: 'suspended_user',
-      error: 'Your account is currently suspended.',
+      error:
+        approval === 'pending'
+          ? 'Your account is awaiting administrator approval.'
+          : approval === 'rejected'
+            ? 'Your account registration was rejected.'
+            : 'Your account is currently suspended.',
       httpStatus: 403,
     };
   }
@@ -172,7 +179,11 @@ export async function checkTargetSingleVisibleToViewer(
   }
 
   const [row] = await db
-    .select({ profile: datingProfiles, ownerStatus: users.accountStatus })
+    .select({
+      profile: datingProfiles,
+      ownerStatus: users.accountStatus,
+      ownerApprovalStatus: users.accountApprovalStatus,
+    })
     .from(datingProfiles)
     .innerJoin(users, eq(datingProfiles.userId, users.id))
     .where(and(eq(datingProfiles.id, targetProfileId)))
@@ -184,6 +195,7 @@ export async function checkTargetSingleVisibleToViewer(
     !row.profile.isVisible ||
     row.profile.isSuspended ||
     row.ownerStatus !== 'active' ||
+    row.ownerApprovalStatus !== 'approved' ||
     row.profile.age < 18
   ) {
     return { ok: false, httpStatus: 404, error: 'This Singles profile is unavailable.' };

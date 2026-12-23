@@ -39,6 +39,11 @@ import {
   getPlatformConfig,
 } from './limitsAndConfig.ts';
 import {
+  isUserAccountApproved,
+  isUserBlueVerified,
+  isUserBlueVerifiedSql,
+} from './verificationService.ts';
+import {
   ensureSeeded,
   expireStaleSponsorships,
   logAudit,
@@ -349,7 +354,7 @@ export function registerSocialRoutes(
                 .select({
                   post: socialPosts,
                   userAvatar: users.avatar,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                   userStatus: users.accountStatus,
                 })
                 .from(socialPosts)
@@ -358,6 +363,7 @@ export function registerSocialRoutes(
                   and(
                     eq(socialPosts.isApproved, true),
                     eq(users.accountStatus, 'active'),
+                    eq(users.accountApprovalStatus, 'approved'),
                     ...(followingMode ? [inArray(socialPosts.userId, followedIdsArray)] : []),
                     ...(reelsMode
                       ? [sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${socialPosts.mediaJson}) AS m WHERE m->>'type' = 'video')`]
@@ -393,7 +399,7 @@ export function registerSocialRoutes(
                   house: houses,
                   userAvatar: users.avatar,
                   userName: users.fullName,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                 })
                 .from(houses)
                 .leftJoin(users, eq(houses.userId, users.id))
@@ -402,7 +408,7 @@ export function registerSocialRoutes(
                     eq(houses.approvalStatus, 'approved'),
                     or(eq(houses.lifecycleStatus, 'active'), eq(houses.lifecycleStatus, 'rented')),
                     or(sql`${houses.expiresAt} IS NULL`, gte(houses.expiresAt, now)),
-                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    or(sql`${users.id} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
                     ...(followingMode ? [inArray(houses.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(houses.country, countryFilter)]
@@ -434,7 +440,7 @@ export function registerSocialRoutes(
                 .select({
                   job: jobs,
                   userAvatar: users.avatar,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                 })
                 .from(jobs)
                 .leftJoin(users, eq(jobs.userId, users.id))
@@ -443,7 +449,7 @@ export function registerSocialRoutes(
                     eq(jobs.approvalStatus, 'approved'),
                     or(eq(jobs.lifecycleStatus, 'active'), eq(jobs.lifecycleStatus, 'filled')),
                     or(sql`${jobs.expiresAt} IS NULL`, gte(jobs.expiresAt, now)),
-                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    or(sql`${users.id} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
                     ...(followingMode ? [inArray(jobs.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(jobs.country, countryFilter)]
@@ -475,7 +481,7 @@ export function registerSocialRoutes(
                 .select({
                   item: marketItems,
                   userAvatar: users.avatar,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                 })
                 .from(marketItems)
                 .leftJoin(users, eq(marketItems.userId, users.id))
@@ -484,7 +490,7 @@ export function registerSocialRoutes(
                     eq(marketItems.approvalStatus, 'approved'),
                     or(eq(marketItems.lifecycleStatus, 'active'), eq(marketItems.lifecycleStatus, 'sold')),
                     or(sql`${marketItems.expiresAt} IS NULL`, gte(marketItems.expiresAt, now)),
-                    or(sql`${users.accountStatus} IS NULL`, eq(users.accountStatus, 'active')),
+                    or(sql`${users.id} IS NULL`, and(eq(users.accountStatus, 'active'), eq(users.accountApprovalStatus, 'approved'))),
                     ...(followingMode ? [inArray(marketItems.userId, followedIdsArray)] : []),
                     ...(countryFilter && countryFilter !== 'All'
                       ? [ilike(marketItems.country, countryFilter)]
@@ -514,7 +520,7 @@ export function registerSocialRoutes(
             ? db
                 .select({
                   profile: datingProfiles,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                 })
                 .from(datingProfiles)
                 .innerJoin(users, eq(datingProfiles.userId, users.id))
@@ -524,6 +530,7 @@ export function registerSocialRoutes(
                     eq(datingProfiles.isVisible, true),
                     eq(datingProfiles.isSuspended, false),
                     eq(users.accountStatus, 'active'),
+                    eq(users.accountApprovalStatus, 'approved'),
                     gte(datingProfiles.age, 18),
                     ne(datingProfiles.userId, verifiedSinglesAccess.userId),
                     eq(datingProfiles.gender, verifiedSinglesAccess.oppositeGender),
@@ -563,7 +570,7 @@ export function registerSocialRoutes(
                   campaign: sponsoredCampaigns,
                   userAvatar: users.avatar,
                   userName: users.fullName,
-                  userVerified: users.verificationStatus,
+                  userVerified: isUserBlueVerifiedSql(),
                 })
                 .from(sponsoredCampaigns)
                 .leftJoin(users, eq(sponsoredCampaigns.userId, users.id))
@@ -610,7 +617,7 @@ export function registerSocialRoutes(
           authorId: p.userId,
           authorName: p.authorName,
           authorAvatar: externalizeImageUrl(r.userAvatar ?? p.authorAvatar ?? null),
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           country: p.country,
           province: p.province,
           location: p.location || 'Zimbabwe',
@@ -644,7 +651,7 @@ export function registerSocialRoutes(
           authorId: h.userId ?? 0,
           authorName: h.authorName || r.userName || 'Property Owner',
           authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           country: h.country,
           province: h.province,
           location: `${h.suburb}, ${h.city}`,
@@ -671,7 +678,7 @@ export function registerSocialRoutes(
             city: h.city,
             lifecycleStatus: h.lifecycleStatus,
           },
-          rawItem: { ...h, photos, isVerified: r.userVerified === 'verified' },
+          rawItem: { ...h, photos, isVerified: Boolean(r.userVerified) },
         });
       }
 
@@ -684,7 +691,7 @@ export function registerSocialRoutes(
           authorId: j.userId ?? 0,
           authorName: j.employer || j.authorName,
           authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           country: j.country,
           province: j.province,
           location: j.location,
@@ -708,7 +715,7 @@ export function registerSocialRoutes(
             employmentType: j.employmentType,
             lifecycleStatus: j.lifecycleStatus,
           },
-          rawItem: { ...j, isVerified: r.userVerified === 'verified' },
+          rawItem: { ...j, isVerified: Boolean(r.userVerified) },
         });
       }
 
@@ -722,7 +729,7 @@ export function registerSocialRoutes(
           authorId: m.userId ?? 0,
           authorName: m.authorName,
           authorAvatar: externalizeImageUrl(r.userAvatar ?? null),
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           country: m.country,
           province: m.province,
           location: m.location,
@@ -745,7 +752,7 @@ export function registerSocialRoutes(
             currency: m.currency,
             lifecycleStatus: m.lifecycleStatus,
           },
-          rawItem: { ...m, photos, isVerified: r.userVerified === 'verified' },
+          rawItem: { ...m, photos, isVerified: Boolean(r.userVerified) },
         });
       }
 
@@ -770,7 +777,7 @@ export function registerSocialRoutes(
           authorId: p.userId,
           authorName: `${p.displayName}, ${p.age}`,
           authorAvatar: extPhoto,
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           country: p.country,
           province: p.province,
           location: `${p.suburb}, ${p.city}`,
@@ -952,7 +959,7 @@ export function registerSocialRoutes(
             authorId: c.userId ?? 0,
             authorName: row.userName || 'Sponsored Partner',
             authorAvatar: externalizeImageUrl(row.userAvatar ?? null),
-            authorVerified: row.userVerified === 'verified',
+            authorVerified: Boolean(row.userVerified),
             country: c.country,
             location: c.city === 'All' ? c.country : `${c.city}, ${c.country}`,
             categoryLabel: 'Sponsored Promotion',
@@ -1230,7 +1237,7 @@ export function registerSocialRoutes(
         authorId: user.id,
         authorName: user.fullName,
         authorAvatar: externalizeImageUrl(user.avatar ?? null),
-        authorVerified: user.verificationStatus === 'verified',
+        authorVerified: isUserBlueVerified(user),
         country: created.country,
         province: created.province,
         location: created.location,
@@ -1401,7 +1408,7 @@ export function registerSocialRoutes(
         authorId: updated.userId,
         authorName: user.fullName,
         authorAvatar: externalizeImageUrl(user.avatar ?? updated.authorAvatar ?? null),
-        authorVerified: user.verificationStatus === 'verified',
+        authorVerified: isUserBlueVerified(user),
         country: updated.country,
         province: updated.province,
         location: updated.location,
@@ -1759,7 +1766,7 @@ export function registerSocialRoutes(
         .select({
           comment: socialComments,
           userAvatar: users.avatar,
-          userVerified: users.verificationStatus,
+          userVerified: isUserBlueVerifiedSql(),
         })
         .from(socialComments)
         .leftJoin(users, eq(socialComments.userId, users.id))
@@ -1776,7 +1783,7 @@ export function registerSocialRoutes(
           parentCommentId: r.comment.parentCommentId ?? null,
           authorName: r.comment.authorName,
           authorAvatar: externalizeImageUrl(r.userAvatar ?? r.comment.authorAvatar ?? null),
-          authorVerified: r.userVerified === 'verified',
+          authorVerified: Boolean(r.userVerified),
           content: r.comment.content,
           createdAt: r.comment.createdAt,
         })),
@@ -1885,7 +1892,7 @@ export function registerSocialRoutes(
         ...inserted,
         parentCommentId: inserted.parentCommentId ?? null,
         authorAvatar: externalizeImageUrl(inserted.authorAvatar),
-        authorVerified: user.verificationStatus === 'verified',
+        authorVerified: isUserBlueVerified(user),
       };
 
       emitRealtimeEvent({
@@ -1966,12 +1973,17 @@ export function registerSocialRoutes(
       }
 
       const [targetUser] = await db
-        .select({ id: users.id, fullName: users.fullName, accountStatus: users.accountStatus })
+        .select({
+          id: users.id,
+          fullName: users.fullName,
+          accountStatus: users.accountStatus,
+          accountApprovalStatus: users.accountApprovalStatus,
+        })
         .from(users)
         .where(eq(users.id, targetUserId))
         .limit(1);
 
-      if (!targetUser || targetUser.accountStatus !== 'active') {
+      if (!targetUser || !isUserAccountApproved(targetUser)) {
         res.status(404).json({ error: 'Member account not found.' });
         return;
       }
@@ -2040,7 +2052,10 @@ export function registerSocialRoutes(
           bio: users.bio,
           avatar: users.avatar,
           verificationStatus: users.verificationStatus,
+          verificationBadgeStatus: users.verificationBadgeStatus,
+          isBlueVerified: users.isBlueVerified,
           accountStatus: users.accountStatus,
+          accountApprovalStatus: users.accountApprovalStatus,
           profileViewsCount: users.profileViewsCount,
           createdAt: users.createdAt,
         })
@@ -2048,7 +2063,7 @@ export function registerSocialRoutes(
         .where(eq(users.id, id))
         .limit(1);
 
-      if (!member || member.accountStatus !== 'active') {
+      if (!member || !isUserAccountApproved(member)) {
         res.status(404).json({ error: 'Member profile is unavailable.' });
         return;
       }
@@ -2154,7 +2169,7 @@ export function registerSocialRoutes(
       const followersCount = Number(followersAgg[0]?.c ?? 0);
       const followingCount = Number(followingAgg[0]?.c ?? 0);
       const followedByMe = followRow.length > 0;
-      const verified = member.verificationStatus === 'verified';
+      const verified = isUserBlueVerified(member);
       const extMemberAvatar = externalizeImageUrl(member.avatar ?? null);
 
       res.json({
@@ -2166,7 +2181,8 @@ export function registerSocialRoutes(
           bio: member.bio ?? null,
           avatar: extMemberAvatar,
           isVerified: verified,
-          verificationStatus: member.verificationStatus,
+          verificationStatus: verified ? 'verified' : member.verificationBadgeStatus === 'pending' || member.verificationBadgeStatus === 'id_submitted' ? 'pending' : 'unverified',
+          verificationBadgeStatus: member.verificationBadgeStatus,
           profileViewsCount: member.profileViewsCount ?? 0,
           followersCount,
           followingCount,
@@ -2244,37 +2260,37 @@ export function registerSocialRoutes(
       const [jobRows, houseRows, marketRows, socialRows] = await Promise.all([
         jobIds.length
           ? db
-              .select({ row: jobs, userVerified: users.verificationStatus })
+              .select({ row: jobs, userVerified: isUserBlueVerifiedSql() })
               .from(jobs)
               .leftJoin(users, eq(jobs.userId, users.id))
               .where(inArray(jobs.id, jobIds))
           : Promise.resolve([]),
         houseIds.length
           ? db
-              .select({ row: houses, userVerified: users.verificationStatus })
+              .select({ row: houses, userVerified: isUserBlueVerifiedSql() })
               .from(houses)
               .leftJoin(users, eq(houses.userId, users.id))
               .where(inArray(houses.id, houseIds))
           : Promise.resolve([]),
         marketIds.length
           ? db
-              .select({ row: marketItems, userVerified: users.verificationStatus })
+              .select({ row: marketItems, userVerified: isUserBlueVerifiedSql() })
               .from(marketItems)
               .leftJoin(users, eq(marketItems.userId, users.id))
               .where(inArray(marketItems.id, marketIds))
           : Promise.resolve([]),
         socialIds.length
           ? db
-              .select({ row: socialPosts, userAvatar: users.avatar, userVerified: users.verificationStatus })
+              .select({ row: socialPosts, userAvatar: users.avatar, userVerified: isUserBlueVerifiedSql() })
               .from(socialPosts)
               .innerJoin(users, eq(socialPosts.userId, users.id))
               .where(inArray(socialPosts.id, socialIds))
           : Promise.resolve([]),
       ]);
 
-      const jobMap = new Map(jobRows.map((x) => [x.row.id, { ...x.row, isVerified: x.userVerified === 'verified' }]));
-      const houseMap = new Map(houseRows.map((x) => [x.row.id, { ...x.row, isVerified: x.userVerified === 'verified' }]));
-      const marketMap = new Map(marketRows.map((x) => [x.row.id, { ...x.row, isVerified: x.userVerified === 'verified' }]));
+      const jobMap = new Map(jobRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
+      const houseMap = new Map(houseRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
+      const marketMap = new Map(marketRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
       const socialMap = new Map(
         socialRows.map((x) => [
           x.row.id,
@@ -2285,7 +2301,7 @@ export function registerSocialRoutes(
             authorId: x.row.userId,
             authorName: x.row.authorName,
             authorAvatar: x.userAvatar ?? x.row.authorAvatar ?? null,
-            authorVerified: x.userVerified === 'verified',
+            authorVerified: Boolean(x.userVerified),
             location: x.row.location,
             categoryLabel: x.row.category,
             title: '',
@@ -2689,7 +2705,7 @@ export function registerSocialRoutes(
             authorId: p.userId,
             authorName: user.fullName,
             authorAvatar: externalizeImageUrl(user.avatar ?? p.authorAvatar ?? null),
-            authorVerified: user.verificationStatus === 'verified',
+            authorVerified: isUserBlueVerified(user),
             country: p.country,
             province: p.province,
             location: p.location,
@@ -2709,16 +2725,16 @@ export function registerSocialRoutes(
             meta: {},
           };
         }),
-        myJobs: myJobs.map((j) => ({ ...j, isVerified: user.verificationStatus === 'verified' })),
+        myJobs: myJobs.map((j) => ({ ...j, isVerified: isUserBlueVerified(user) })),
         myHouses: myHouses.map((h) => ({
           ...h,
           photos: externalizeImagesArray(h.photos),
-          isVerified: user.verificationStatus === 'verified',
+          isVerified: isUserBlueVerified(user),
         })),
         myMarket: myMarket.map((m) => ({
           ...m,
           photos: externalizeImagesArray(m.photos),
-          isVerified: user.verificationStatus === 'verified',
+          isVerified: isUserBlueVerified(user),
         })),
         mySubscriptions: mySubs.map((s) => ({
           ...s,

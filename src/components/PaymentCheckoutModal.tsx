@@ -5,7 +5,12 @@ import type { PaymentCapabilities } from '../types';
 
 interface PaymentCheckoutModalProps {
   isOpen: boolean;
-  featureType: 'dating_package' | 'sponsored_job' | 'sponsored_market' | 'sponsored_house';
+  featureType:
+    | 'dating_package'
+    | 'sponsored_job'
+    | 'sponsored_market'
+    | 'sponsored_house'
+    | 'blue_verification';
   targetId: number;
   planOrPackageId: number;
   itemTitle: string;

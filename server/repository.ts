@@ -897,7 +897,8 @@ export async function notifyUser(params: {
     | 'payment'
     | 'social'
     | 'wallet'
-    | 'chat';
+    | 'chat'
+    | 'profile_reminder';
   sendExternal?: boolean;
 }): Promise<void> {
   try {
@@ -931,7 +932,7 @@ export async function notifyUser(params: {
 
     const shouldTryExternal =
       params.sendExternal !== false &&
-      ['approval', 'verification', 'payment', 'wallet', 'account', 'sponsorship'].includes(
+      ['approval', 'verification', 'payment', 'wallet', 'account', 'sponsorship', 'profile_reminder'].includes(
         params.category
       );
 
@@ -1072,12 +1073,13 @@ export async function getPublicJobs(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const hasAvatarRank = sql`CASE WHEN COALESCE(NULLIF(TRIM(${users.avatar}), ''), NULL) IS NOT NULL THEN 0 ELSE 1 END`;
     const orderByClauses =
       params.sort === 'popular'
-        ? [desc(jobs.isSponsored), desc(jobs.viewsCount), desc(jobs.createdAt)]
+        ? [desc(jobs.isSponsored), hasAvatarRank, desc(jobs.viewsCount), desc(jobs.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(jobs.isSponsored), desc(sql`(${jobs.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(jobs.createdAt)]
-          : [desc(jobs.isSponsored), desc(jobs.createdAt)];
+          ? [desc(jobs.isSponsored), hasAvatarRank, desc(sql`(${jobs.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(jobs.createdAt)]
+          : [desc(jobs.isSponsored), hasAvatarRank, desc(jobs.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1162,12 +1164,13 @@ export async function getPublicMarketItems(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const hasAvatarRank = sql`CASE WHEN COALESCE(NULLIF(TRIM(${users.avatar}), ''), NULL) IS NOT NULL THEN 0 ELSE 1 END`;
     const orderByClauses =
       params.sort === 'popular'
-        ? [desc(marketItems.isSponsored), desc(marketItems.viewsCount), desc(marketItems.createdAt)]
+        ? [desc(marketItems.isSponsored), hasAvatarRank, desc(marketItems.viewsCount), desc(marketItems.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(marketItems.isSponsored), desc(sql`(${marketItems.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(marketItems.createdAt)]
-          : [desc(marketItems.isSponsored), desc(marketItems.createdAt)];
+          ? [desc(marketItems.isSponsored), hasAvatarRank, desc(sql`(${marketItems.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(marketItems.createdAt)]
+          : [desc(marketItems.isSponsored), hasAvatarRank, desc(marketItems.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1253,12 +1256,13 @@ export async function getPublicHouses(params: {
 
     const whereClause = and(...conditions);
     const offset = (params.page - 1) * params.limit;
+    const hasAvatarRank = sql`CASE WHEN COALESCE(NULLIF(TRIM(${users.avatar}), ''), NULL) IS NOT NULL THEN 0 ELSE 1 END`;
     const orderByClauses =
       params.sort === 'popular'
-        ? [desc(houses.isSponsored), desc(houses.viewsCount), desc(houses.createdAt)]
+        ? [desc(houses.isSponsored), hasAvatarRank, desc(houses.viewsCount), desc(houses.createdAt)]
         : params.sort === 'recommended'
-          ? [desc(houses.isSponsored), desc(sql`(${houses.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(houses.createdAt)]
-          : [desc(houses.isSponsored), desc(houses.createdAt)];
+          ? [desc(houses.isSponsored), hasAvatarRank, desc(sql`(${houses.viewsCount} * 0.5) + CASE WHEN ${isUserBlueVerifiedSql()} THEN 2 ELSE 0 END`), desc(houses.createdAt)]
+          : [desc(houses.isSponsored), hasAvatarRank, desc(houses.createdAt)];
 
     const [totalRow, rows] = await Promise.all([
       db
@@ -1293,5 +1297,99 @@ export async function getPublicHouses(params: {
   } catch (error) {
     console.error('Failed to query houses:', error);
     throw new Error('Could not load houses right now.', { cause: error });
+  }
+}
+
+export const PROFILE_PHOTO_REMINDER_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+export async function maybeSendProfilePhotoReminder(
+  userId: number,
+  options?: { force?: boolean }
+): Promise<{
+  sent: boolean;
+  reason?: 'has_photo' | 'not_found' | 'cooldown' | 'error';
+  emailStatus?: 'delivered' | 'skipped_not_configured' | 'failed' | 'no_email';
+}> {
+  try {
+    const [u] = await db
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        avatar: users.avatar,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!u) return { sent: false, reason: 'not_found' };
+    if (u.avatar && u.avatar.trim().length > 0) return { sent: false, reason: 'has_photo' };
+
+    if (!options?.force) {
+      const cutoff = new Date(Date.now() - PROFILE_PHOTO_REMINDER_COOLDOWN_MS);
+      const [recent] = await db
+        .select({ id: notifications.id })
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.userId, userId),
+            eq(notifications.category, 'profile_reminder'),
+            gte(notifications.createdAt, cutoff)
+          )
+        )
+        .limit(1);
+      if (recent) return { sent: false, reason: 'cooldown' };
+    }
+
+    const firstName = (u.fullName || 'Member').trim().split(/\s+/)[0];
+    const title = 'Upload Your Profile Photo';
+    const message = `Hi ${firstName}, accounts without a profile photo are ranked lower in BLUEYAD feeds. Upload a clear profile photo in your Account Settings to boost your visibility and build trust with other members.`;
+
+    const [inserted] = await db
+      .insert(notifications)
+      .values({
+        userId: u.id,
+        title,
+        message,
+        category: 'profile_reminder',
+      })
+      .returning();
+
+    const logRows: Array<typeof notificationDeliveryLogs.$inferInsert> = [
+      {
+        notificationId: inserted?.id ?? null,
+        userId: u.id,
+        channel: 'in_app',
+        recipient: u.email || `user:${u.id}`,
+        status: 'delivered',
+        provider: 'internal',
+        detail: title,
+      },
+    ];
+
+    let emailStatus: 'delivered' | 'skipped_not_configured' | 'failed' | 'no_email' = 'no_email';
+    if (u.email && !u.email.endsWith('@firebase.user')) {
+      const emailRes = await dispatchExternalEmail({
+        to: u.email,
+        subject: 'BLUEYAD: Upload a profile photo to rank higher in feeds',
+        text: `${title}\n\n${message}\n\nSign in to BLUEYAD and open Profile & Account Settings to upload your photo.\n\n— BLUEYAD (CONNECT. DISCOVER. GROW.)`,
+      });
+      emailStatus = emailRes.status;
+      logRows.push({
+        notificationId: inserted?.id ?? null,
+        userId: u.id,
+        channel: 'email',
+        recipient: u.email,
+        status: emailRes.status,
+        provider: emailRes.provider,
+        detail: emailRes.detail,
+      });
+    }
+
+    await db.insert(notificationDeliveryLogs).values(logRows);
+    return { sent: true, emailStatus };
+  } catch (err) {
+    console.error('Failed to send profile photo reminder:', err);
+    return { sent: false, reason: 'error' };
   }
 }

@@ -453,7 +453,15 @@ export interface NotificationItem {
   userId: number;
   title: string;
   message: string;
-  category: 'approval' | 'verification' | 'sponsorship' | 'account' | 'dating' | 'payment' | string;
+  category:
+    | 'approval'
+    | 'verification'
+    | 'sponsorship'
+    | 'account'
+    | 'dating'
+    | 'payment'
+    | 'profile_reminder'
+    | string;
   isRead: boolean;
   createdAt: string;
 }
@@ -704,6 +712,21 @@ export interface PaymentTransaction {
   createdAt: string;
 }
 
+export type LegalPageSlug = 'terms' | 'privacy' | 'cookies' | 'guidelines';
+
+export interface LegalPageItem {
+  slug: LegalPageSlug;
+  title: string;
+  content: string;
+  updatedAt: string | null;
+}
+
+export interface SupportWhatsappConfig {
+  enabled: boolean;
+  number: string;
+  message: string;
+}
+
 export interface PlatformMeta {
   siteName?: string;
   siteTagline?: string;
@@ -722,6 +745,7 @@ export interface PlatformMeta {
   blueVerificationPriceUsd?: number;
   paymentCapabilities?: PaymentCapabilities;
   paymentInstructions: string;
+  supportWhatsapp?: SupportWhatsappConfig;
   platformConfig?: PlatformConfigSummary;
 }
 

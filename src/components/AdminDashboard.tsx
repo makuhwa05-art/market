@@ -14,6 +14,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Flag,
   FolderTree,
   Globe,
@@ -53,6 +54,8 @@ import { evaluatePasswordStrength } from '../utils/passwordStrength';
 import type {
   AdminAccount,
   AdminSocialPost,
+  LegalPageItem,
+  LegalPageSlug,
   DatingPackage,
   DatingProfilePrivate,
   DatingSubscription,
@@ -465,6 +468,21 @@ export function AdminDashboard({
   const [brandingSaving, setBrandingSaving] = useState(false);
   const [paymentInstructions, setPaymentInstructions] = useState('');
   const [listingExpiryDays, setListingExpiryDays] = useState('30');
+  const [supportWaEnabled, setSupportWaEnabled] = useState(false);
+  const [supportWaNumber, setSupportWaNumber] = useState('');
+  const [supportWaMessage, setSupportWaMessage] = useState(
+    'Hello BLUEYAD Support, I need assistance with my account.'
+  );
+  const [legalPagesDraft, setLegalPagesDraft] = useState<Record<LegalPageSlug, string>>({
+    terms: '',
+    privacy: '',
+    cookies: '',
+    guidelines: '',
+  });
+  const [activeLegalTab, setActiveLegalTab] = useState<LegalPageSlug>('terms');
+  const [legalSaving, setLegalSaving] = useState(false);
+  const [waSaving, setWaSaving] = useState(false);
+  const [remindingPhotos, setRemindingPhotos] = useState(false);
 
   // Dating / Singles Management state
   const [datingSearch, setDatingSearch] = useState('');
@@ -848,6 +866,25 @@ export function AdminDashboard({
           setSiteFavicon(d.siteFavicon || null);
           setPaymentInstructions(d.paymentInstructions ?? '');
           setListingExpiryDays(String(d.listingExpiryDays ?? 30));
+          if (d.supportWhatsapp) {
+            setSupportWaEnabled(Boolean(d.supportWhatsapp.enabled));
+            setSupportWaNumber(d.supportWhatsapp.number || '');
+            setSupportWaMessage(
+              d.supportWhatsapp.message || 'Hello BLUEYAD Support, I need assistance with my account.'
+            );
+          }
+          if (Array.isArray(d.legalPages)) {
+            const nextDraft: Record<LegalPageSlug, string> = {
+              terms: '',
+              privacy: '',
+              cookies: '',
+              guidelines: '',
+            };
+            for (const p of d.legalPages as LegalPageItem[]) {
+              if (p.slug in nextDraft) nextDraft[p.slug] = p.content || '';
+            }
+            setLegalPagesDraft(nextDraft);
+          }
         }
       }
     } catch (err) {
@@ -1754,6 +1791,95 @@ export function AdminDashboard({
       setNotice('Site branding & platform settings saved.');
     } else {
       setError(d.error || 'Failed to save platform settings.');
+    }
+  };
+
+  const handleSaveSupportWhatsapp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setWaSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          supportWhatsappEnabled: supportWaEnabled,
+          supportWhatsappNumber: supportWaNumber.trim(),
+          supportWhatsappMessage: supportWaMessage.trim(),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error || 'Failed to save WhatsApp support settings.');
+        return;
+      }
+      if (d.supportWhatsapp) {
+        setSupportWaEnabled(Boolean(d.supportWhatsapp.enabled));
+        setSupportWaNumber(d.supportWhatsapp.number || '');
+        setSupportWaMessage(d.supportWhatsapp.message || '');
+      }
+      setNotice('WhatsApp Support settings saved and live across BLUEYAD.');
+    } catch {
+      setError('Network error saving WhatsApp support settings.');
+    } finally {
+      setWaSaving(false);
+    }
+  };
+
+  const handleSaveLegalPages = async () => {
+    setError('');
+    setNotice('');
+    setLegalSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({
+          legalPages: legalPagesDraft,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error || 'Failed to save legal pages.');
+        return;
+      }
+      setNotice('Legal pages updated and live in the footer.');
+    } catch {
+      setError('Network error saving legal pages.');
+    } finally {
+      setLegalSaving(false);
+    }
+  };
+
+  const handleRemindMissingPhotos = async () => {
+    setError('');
+    setNotice('');
+    setRemindingPhotos(true);
+    try {
+      const res = await fetch('/api/admin/users/remind-missing-photos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({ force: false }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error || 'Failed to send profile photo reminders.');
+        return;
+      }
+      const emailNote =
+        d.emailsDelivered > 0
+          ? `${d.emailsDelivered} emailed`
+          : d.emailsSkippedNotConfigured > 0
+            ? 'email delivery awaits RESEND_API_KEY / EMAIL_FROM'
+            : '0 emailed';
+      setNotice(
+        `Photo reminders sent: ${d.notified} notified (${d.usersWithoutPhoto} missing photo, ${d.skippedRecent} recently reminded, ${emailNote}).`
+      );
+    } catch {
+      setError('Network error sending photo reminders.');
+    } finally {
+      setRemindingPhotos(false);
     }
   };
 
@@ -3091,14 +3217,27 @@ export function AdminDashboard({
                     className="w-full min-h-[42px] pl-10 pr-3.5 rounded-lg bg-white border border-slate-200 text-sm"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCreateUserOpen((p) => !p)}
-                  className="min-h-[42px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Add User
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasPerm('manage_users') && (
+                    <button
+                      type="button"
+                      disabled={remindingPhotos}
+                      onClick={() => void handleRemindMissingPhotos()}
+                      className="min-h-[42px] px-3.5 rounded-lg border border-[#1877F2] bg-[#EAF3FF] hover:bg-[#dbeafe] text-[#1455B8] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Bell className="w-4 h-4" />
+                      {remindingPhotos ? 'Sending...' : 'Remind Missing Photos'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCreateUserOpen((p) => !p)}
+                    className="min-h-[42px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Add User
+                  </button>
+                </div>
               </div>
 
               {createUserOpen && (
@@ -6120,6 +6259,131 @@ export function AdminDashboard({
                         Save Settings
                       </button>
                     </form>
+                  </div>
+
+                  {/* Support via WhatsApp */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <MessageSquare className="w-4 h-4 text-[#16A34A]" />
+                        <div>
+                          <h2 className="text-sm font-bold text-[#14213D]">Support via WhatsApp</h2>
+                          <p className="text-xs text-[#64748B]">
+                            Configure the WhatsApp support number and default message shown in the footer and floating support button.
+                          </p>
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#14213D] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={supportWaEnabled}
+                          onChange={(e) => setSupportWaEnabled(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-300 text-[#16A34A] focus:ring-[#16A34A]"
+                        />
+                        Enabled
+                      </label>
+                    </div>
+                    <form onSubmit={handleSaveSupportWhatsapp} className="space-y-3 pt-3 border-t border-slate-100">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Support WhatsApp Number (with country code)
+                          </label>
+                          <input
+                            type="tel"
+                            value={supportWaNumber}
+                            onChange={(e) => setSupportWaNumber(e.target.value)}
+                            placeholder="+263771234567"
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Default Prefilled Message
+                          </label>
+                          <input
+                            type="text"
+                            value={supportWaMessage}
+                            onChange={(e) => setSupportWaMessage(e.target.value)}
+                            placeholder="Hello BLUEYAD Support, I need assistance."
+                            maxLength={400}
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[11px] text-[#64748B]">
+                          {supportWaNumber.replace(/[^\d]/g, '').length >= 7
+                            ? `Preview: https://wa.me/${supportWaNumber.replace(/[^\d]/g, '')}`
+                            : 'Enter a number with country code to activate the WhatsApp button.'}
+                        </span>
+                        <button
+                          type="submit"
+                          disabled={waSaving}
+                          className="min-h-[40px] px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold disabled:opacity-60"
+                        >
+                          {waSaving ? 'Saving...' : 'Save WhatsApp Support'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  {/* Legal Pages Editor */}
+                  <div className="bg-white border border-[#E5EAF1] rounded-xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-[#1877F2]" />
+                        <div>
+                          <h2 className="text-sm font-bold text-[#14213D]">Legal Pages</h2>
+                          <p className="text-xs text-[#64748B]">
+                            Edit the Terms of Service, Privacy Policy, Cookie Policy, and Community Guidelines linked in the footer. Use &ldquo;## Heading&rdquo; for section titles.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={legalSaving}
+                        onClick={() => void handleSaveLegalPages()}
+                        className="min-h-[40px] px-4 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-60"
+                      >
+                        {legalSaving ? 'Saving...' : 'Save Legal Pages'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                      {(
+                        [
+                          { slug: 'terms', label: 'Terms of Service' },
+                          { slug: 'privacy', label: 'Privacy Policy' },
+                          { slug: 'cookies', label: 'Cookie Policy' },
+                          { slug: 'guidelines', label: 'Community Guidelines' },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.slug}
+                          type="button"
+                          onClick={() => setActiveLegalTab(t.slug)}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                            activeLegalTab === t.slug
+                              ? 'bg-[#14213D] text-white'
+                              : 'bg-[#F7F9FC] text-[#64748B] hover:text-[#14213D] hover:bg-[#EAF3FF]'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={12}
+                      value={legalPagesDraft[activeLegalTab]}
+                      onChange={(e) =>
+                        setLegalPagesDraft((prev) => ({
+                          ...prev,
+                          [activeLegalTab]: e.target.value,
+                        }))
+                      }
+                      className="w-full p-3 rounded-lg border border-slate-300 text-xs font-mono leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      placeholder="Write policy content here. Use ## for headings and blank lines between paragraphs."
+                    />
                   </div>
                 </div>
               )}

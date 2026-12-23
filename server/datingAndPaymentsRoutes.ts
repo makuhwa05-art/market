@@ -651,14 +651,16 @@ export function registerDatingAndPaymentRoutes(
         );
       }
 
+      const hasProfilePhotoRank = sql`CASE WHEN COALESCE(NULLIF(TRIM(${datingProfiles.photo}), ''), NULLIF(TRIM(${users.avatar}), ''), NULL) IS NOT NULL THEN 0 ELSE 1 END`;
       const orderClause =
         sortRaw === 'popular' || sortRaw === 'recommended'
-          ? [desc(datingProfiles.viewsCount), desc(datingProfiles.createdAt)]
-          : [desc(datingProfiles.createdAt)];
+          ? [hasProfilePhotoRank, desc(datingProfiles.viewsCount), desc(datingProfiles.createdAt)]
+          : [hasProfilePhotoRank, desc(datingProfiles.createdAt)];
 
       const rows = await db
         .select({
           profile: datingProfiles,
+          authorAvatar: users.avatar,
           authorBlueVerified: isUserBlueVerifiedSql(),
         })
         .from(datingProfiles)
@@ -680,6 +682,9 @@ export function registerDatingAndPaymentRoutes(
         const vCity = (viewerProfile.city || '').toLowerCase();
         const vCountry = (viewerProfile.country || '').toLowerCase();
         visibleRows.sort((a, b) => {
+          const aHasPhoto = Boolean((a.profile.photo && a.profile.photo.trim()) || (a.authorAvatar && a.authorAvatar.trim()));
+          const bHasPhoto = Boolean((b.profile.photo && b.profile.photo.trim()) || (b.authorAvatar && b.authorAvatar.trim()));
+          if (aHasPhoto !== bHasPhoto) return aHasPhoto ? -1 : 1;
           const score = (p: typeof datingProfiles.$inferSelect) => {
             let s = (p.viewsCount ?? 0) * 0.4;
             if (vCity && p.city.toLowerCase() === vCity) s += 25;

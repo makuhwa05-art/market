@@ -96,11 +96,21 @@ import {
   getPublicJobs,
   getPublicMarketItems,
   logAudit,
+  maybeSendProfilePhotoReminder,
   notifyUser,
   ROLE_DEFAULT_PERMISSIONS,
   upsertUserFromFirebase,
   type AdminPermission,
 } from './server/repository.ts';
+import {
+  DEFAULT_SUPPORT_WHATSAPP_MESSAGE,
+  getLegalPagesFromDb,
+  getSupportWhatsappFromDb,
+  isValidLegalSlug,
+  LEGAL_PAGE_KEYS,
+  LEGAL_SLUGS,
+  sanitizeWhatsappDigits,
+} from './server/legalPages.ts';
 import {
   checkLoginLockout,
   clearFailedLoginAttempts,
@@ -472,6 +482,7 @@ async function startServer() {
         siteFavicon,
         platformConfigSummary,
         blueVerificationPriceUsd,
+        supportWhatsapp,
       ] = await Promise.all([
         db
           .select()
@@ -500,6 +511,7 @@ async function startServer() {
         getSettingValue('site_favicon', ''),
         getPublicPlatformConfigSummary(),
         getBlueVerificationPriceUsd(),
+        getSupportWhatsappFromDb(),
       ]);
 
       const payload = {
@@ -520,6 +532,7 @@ async function startServer() {
         paymentCapabilities: getGatewayCapabilities(),
         paymentInstructions,
         blueVerificationPriceUsd,
+        supportWhatsapp,
         platformConfig: platformConfigSummary,
       };
       metaCache = { payload, expiresAtMs: nowMs + 20_000 };
@@ -899,6 +912,10 @@ async function startServer() {
         email: userRow.email,
         tokenVersion: userRow.tokenVersion,
       });
+
+      if (isUserAccountApproved(userRow) && (!userRow.avatar || !userRow.avatar.trim())) {
+        void maybeSendProfilePhotoReminder(userRow.id);
+      }
 
       res.json({
         token,
@@ -1390,6 +1407,67 @@ async function startServer() {
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Failed to update notifications.' });
+    }
+  });
+
+  app.post('/api/auth/notifications/:id/read', requireUserSession, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const notifId = Number(req.params.id);
+      if (!Number.isInteger(notifId) || notifId <= 0) {
+        res.status(400).json({ error: 'Invalid notification ID.' });
+        return;
+      }
+      const updated = await db
+        .update(notifications)
+        .set({ isRead: true })
+        .where(and(eq(notifications.id, notifId), eq(notifications.userId, user.id)))
+        .returning({ id: notifications.id });
+      if (updated.length === 0) {
+        res.status(404).json({ error: 'Notification not found.' });
+        return;
+      }
+      res.json({ ok: true, id: notifId });
+    } catch {
+      res.status(500).json({ error: 'Failed to mark notification as read.' });
+    }
+  });
+
+  app.delete('/api/auth/notifications/read', requireUserSession, async (req: AuthedUserRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      const deleted = await db
+        .delete(notifications)
+        .where(and(eq(notifications.userId, user.id), eq(notifications.isRead, true)))
+        .returning({ id: notifications.id });
+      res.json({ ok: true, deletedCount: deleted.length });
+    } catch {
+      res.status(500).json({ error: 'Failed to clear read notifications.' });
+    }
+  });
+
+  // Public Legal Pages
+  app.get('/api/legal', async (_req, res) => {
+    try {
+      const pages = await getLegalPagesFromDb();
+      res.json({ pages });
+    } catch {
+      res.status(500).json({ error: 'Failed to load legal pages.' });
+    }
+  });
+
+  app.get('/api/legal/:slug', async (req, res) => {
+    try {
+      const slug = cleanText(req.params.slug, 30).toLowerCase();
+      if (!isValidLegalSlug(slug)) {
+        res.status(404).json({ error: 'Legal page not found.' });
+        return;
+      }
+      const pages = await getLegalPagesFromDb();
+      const page = pages.find((p) => p.slug === slug);
+      res.json({ page });
+    } catch {
+      res.status(500).json({ error: 'Failed to load legal page.' });
     }
   });
 
@@ -4609,6 +4687,62 @@ async function startServer() {
     }
   });
 
+  // Admin bulk email & in-app reminder for users without a profile photo
+  app.post('/api/admin/users/remind-missing-photos', requireAdminPerm('manage_users'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const force = req.body?.force === true;
+      const missingPhotoUsers = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.accountApprovalStatus, 'approved'),
+            sql`COALESCE(NULLIF(TRIM(${users.avatar}), ''), NULL) IS NULL`
+          )
+        );
+
+      let notified = 0;
+      let skippedRecent = 0;
+      let emailsDelivered = 0;
+      let emailsSkippedNotConfigured = 0;
+      let emailsFailed = 0;
+
+      for (const row of missingPhotoUsers) {
+        const result = await maybeSendProfilePhotoReminder(row.id, { force });
+        if (result.sent) {
+          notified += 1;
+          if (result.emailStatus === 'delivered') emailsDelivered += 1;
+          else if (result.emailStatus === 'skipped_not_configured') emailsSkippedNotConfigured += 1;
+          else if (result.emailStatus === 'failed') emailsFailed += 1;
+        } else if (result.reason === 'cooldown') {
+          skippedRecent += 1;
+        }
+      }
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'profile_photo_reminders_sent',
+        summary: `${admin.fullName} reminded ${notified} user(s) without profile photos (${emailsDelivered} emailed, ${skippedRecent} on cooldown)`,
+      });
+
+      res.json({
+        ok: true,
+        usersWithoutPhoto: missingPhotoUsers.length,
+        notified,
+        skippedRecent,
+        emailsDelivered,
+        emailsSkippedNotConfigured,
+        emailsFailed,
+      });
+    } catch (err) {
+      console.error('Remind missing photos error:', err);
+      res.status(500).json({ error: 'Failed to send profile photo reminders.' });
+    }
+  });
+
   // Settings & Data Export Backup
   app.get('/api/admin/settings', requireAdminPerm('manage_settings'), async (_req, res) => {
     try {
@@ -4620,6 +4754,8 @@ async function startServer() {
         siteLogo,
         siteFavicon,
         adminEmail,
+        legalPages,
+        supportWhatsapp,
       ] = await Promise.all([
         getSettingValue('payment_instructions', ''),
         getSettingValue('listing_expiry_days', '30'),
@@ -4628,6 +4764,8 @@ async function startServer() {
         getSettingValue('site_logo', ''),
         getSettingValue('site_favicon', ''),
         getSettingValue('admin_email', 'makuhwa05@gmail.com'),
+        getLegalPagesFromDb(),
+        getSupportWhatsappFromDb(),
       ]);
       res.json({
         paymentInstructions,
@@ -4637,6 +4775,8 @@ async function startServer() {
         siteLogo: siteLogo || null,
         siteFavicon: siteFavicon || null,
         adminEmail: adminEmail || 'makuhwa05@gmail.com',
+        legalPages,
+        supportWhatsapp,
       });
     } catch {
       res.status(500).json({ error: 'Failed to load settings.' });
@@ -4654,6 +4794,32 @@ async function startServer() {
       if (req.body?.listingExpiryDays !== undefined) {
         const listingExpiryDays = Math.max(1, Math.min(365, Number(req.body.listingExpiryDays) || 30));
         upserts.push(['listing_expiry_days', String(listingExpiryDays)]);
+      }
+
+      if (req.body?.supportWhatsappEnabled !== undefined) {
+        upserts.push(['support_whatsapp_enabled', req.body.supportWhatsappEnabled ? 'true' : 'false']);
+      }
+      if (req.body?.supportWhatsappNumber !== undefined) {
+        const rawNumber = cleanText(req.body.supportWhatsappNumber, 30);
+        const digits = sanitizeWhatsappDigits(rawNumber);
+        if (rawNumber && digits.length < 7) {
+          res.status(400).json({ error: 'Enter a valid WhatsApp support number including country code (e.g. +263771234567).' });
+          return;
+        }
+        upserts.push(['support_whatsapp_number', rawNumber]);
+      }
+      if (req.body?.supportWhatsappMessage !== undefined) {
+        const msg = cleanText(req.body.supportWhatsappMessage, 400) || DEFAULT_SUPPORT_WHATSAPP_MESSAGE;
+        upserts.push(['support_whatsapp_message', msg]);
+      }
+
+      if (req.body?.legalPages && typeof req.body.legalPages === 'object') {
+        const incoming = req.body.legalPages as Record<string, unknown>;
+        for (const slug of LEGAL_SLUGS) {
+          if (typeof incoming[slug] === 'string') {
+            upserts.push([LEGAL_PAGE_KEYS[slug].key, (incoming[slug] as string).trim().slice(0, 25000)]);
+          }
+        }
       }
 
       const siteNameProvided = req.body?.siteName !== undefined;
@@ -4732,19 +4898,22 @@ async function startServer() {
         );
       }
 
-      const [latestSiteName, latestTagline, latestLogo, latestFavicon] = await Promise.all([
-        getSettingValue('site_name', 'BLUEYAD'),
-        getSettingValue('site_tagline', 'CONNECT. DISCOVER. GROW.'),
-        getSettingValue('site_logo', ''),
-        getSettingValue('site_favicon', ''),
-      ]);
+      const [latestSiteName, latestTagline, latestLogo, latestFavicon, latestWhatsapp, latestLegalPages] =
+        await Promise.all([
+          getSettingValue('site_name', 'BLUEYAD'),
+          getSettingValue('site_tagline', 'CONNECT. DISCOVER. GROW.'),
+          getSettingValue('site_logo', ''),
+          getSettingValue('site_favicon', ''),
+          getSupportWhatsappFromDb(),
+          getLegalPagesFromDb(),
+        ]);
 
       await logAudit({
         actorType: 'admin',
         actorId: String(admin.id),
         actorName: admin.fullName,
         action: 'settings_updated',
-        summary: `${admin.fullName} updated platform settings and site branding (${latestSiteName})`,
+        summary: `${admin.fullName} updated platform settings (${latestSiteName})`,
       });
 
       invalidateMetaCache();
@@ -4755,6 +4924,7 @@ async function startServer() {
           siteTagline: latestTagline || 'CONNECT. DISCOVER. GROW.',
           siteLogo: latestLogo || null,
           siteFavicon: latestFavicon || null,
+          supportWhatsapp: latestWhatsapp,
         },
       });
       res.json({
@@ -4763,6 +4933,8 @@ async function startServer() {
         siteTagline: latestTagline || 'CONNECT. DISCOVER. GROW.',
         siteLogo: latestLogo || null,
         siteFavicon: latestFavicon || null,
+        supportWhatsapp: latestWhatsapp,
+        legalPages: latestLegalPages,
       });
     } catch {
       res.status(500).json({ error: 'Failed to save settings.' });

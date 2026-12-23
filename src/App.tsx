@@ -49,15 +49,20 @@ import {
   DEFAULT_MARKET_CATEGORIES,
   HOUSE_TYPES,
 } from './types';
+import { LegalPageModal } from './components/LegalPageModal';
+import { NotificationBell } from './components/NotificationBell';
+import { WhatsAppFooterLink, WhatsAppSupportButton } from './components/WhatsAppSupportButton';
 import type {
   AdminAccount,
   FeedSortMode,
   HouseListing,
   JobListing,
+  LegalPageSlug,
   MarketListing,
   PlatformMeta,
   SavedListingItem,
   SocialFeedItem,
+  SupportWhatsappConfig,
   TabType,
 } from './types';
 import { resolveThumbUrl } from './utils/assetResolver';
@@ -126,14 +131,19 @@ function MainApp({
 }) {
   const {
     user,
+    notifications,
     unreadCount,
     chatUnreadCount,
     language,
     setLanguage,
     t,
     authHeaders,
+    markNotificationRead,
+    markNotificationsRead,
+    clearReadNotifications,
     logout,
   } = useAuth();
+  const [legalSlug, setLegalSlug] = useState<LegalPageSlug | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>('social');
   const [visitedTabs, setVisitedTabs] = useState<Set<TabType>>(() => new Set(['social']));
   const tabScrollRef = useRef<Record<string, number>>({});
@@ -406,6 +416,7 @@ function MainApp({
       siteTagline?: string;
       siteLogo?: string | null;
       siteFavicon?: string | null;
+      supportWhatsapp?: SupportWhatsappConfig;
     };
     setMeta((prev) => {
       const next: PlatformMeta = {
@@ -423,6 +434,8 @@ function MainApp({
               ? p.siteFavicon
               : null
             : prev.siteFavicon,
+        supportWhatsapp:
+          p.supportWhatsapp !== undefined ? p.supportWhatsapp : prev.supportWhatsapp,
       };
       void setCachedData('meta', next, 6 * 60 * 60 * 1000);
       return next;
@@ -928,6 +941,8 @@ function MainApp({
           }
           onOpenAdmin={onOpenAdmin}
           isAdminSignedIn={isAdminSignedIn}
+          supportWhatsapp={meta.supportWhatsapp}
+          onOpenLegal={(slug) => setLegalSlug(slug)}
         />
 
         <Suspense fallback={null}>
@@ -1062,6 +1077,12 @@ function MainApp({
             </button>
           </div>
         )}
+        <LegalPageModal
+          slug={legalSlug}
+          siteName={siteTitle}
+          onSelectSlug={(slug) => setLegalSlug(slug)}
+          onClose={() => setLegalSlug(null)}
+        />
       </>
     );
   }
@@ -1263,6 +1284,18 @@ function MainApp({
             </label>
 
             {user && (
+              <NotificationBell
+                notifications={notifications}
+                unreadCount={unreadCount}
+                onMarkOneRead={markNotificationRead}
+                onMarkAllRead={markNotificationsRead}
+                onClearRead={clearReadNotifications}
+                onOpenAll={() => openAccountModal('notifications')}
+                onUploadPhotoClick={() => openAccountModal('profile')}
+              />
+            )}
+
+            {user && (
               <button
                 type="button"
                 onClick={() => {
@@ -1271,12 +1304,12 @@ function MainApp({
                 }}
                 aria-label={t('action.messages', 'Messages')}
                 title={t('action.messages', 'Messages')}
-                className="relative min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center rounded-lg border border-[#E5EAF1] bg-white hover:bg-[#EAF3FF] text-[#14213D] transition-colors shrink-0"
+                className="relative min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#14213D] transition-colors shrink-0"
               >
-                <MessageSquare className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                <MessageSquare className="w-[18px] h-[18px] text-[#14213D]" aria-hidden="true" />
                 {chatUnreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#1877F2] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {chatUnreadCount}
+                  <span className="absolute -top-1 -right-1 min-w-[19px] h-[19px] px-1 rounded-full bg-[#E41E3F] text-white text-[10px] font-extrabold leading-none flex items-center justify-center tabular-nums ring-2 ring-white">
+                    {chatUnreadCount > 99 ? '99+' : chatUnreadCount}
                   </span>
                 )}
               </button>
@@ -1320,7 +1353,7 @@ function MainApp({
                 {unreadCount > 0 && (
                   <span
                     aria-label={`${unreadCount} unread notifications`}
-                    className="w-2 h-2 rounded-full bg-[#1877F2] shrink-0"
+                    className="w-2 h-2 rounded-full bg-[#E41E3F] shrink-0"
                   />
                 )}
                 <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
@@ -1955,11 +1988,40 @@ function MainApp({
             )}
         </div>
 
-        <footer className="pt-8 pb-4 border-t border-[#E5EAF1] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+        <footer className="pt-8 pb-6 border-t border-[#E5EAF1] flex flex-col sm:flex-row flex-wrap items-center justify-between gap-3 text-xs text-[#64748B]">
           <span>
             <strong className="text-[#14213D]">{siteTitle}</strong> · {siteTagline}
           </span>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            <button
+              type="button"
+              onClick={() => setLegalSlug('terms')}
+              className="hover:text-[#1877F2] transition-colors"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalSlug('privacy')}
+              className="hover:text-[#1877F2] transition-colors"
+            >
+              Privacy
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalSlug('cookies')}
+              className="hover:text-[#1877F2] transition-colors"
+            >
+              Cookies
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalSlug('guidelines')}
+              className="hover:text-[#1877F2] transition-colors"
+            >
+              Guidelines
+            </button>
+            <WhatsAppFooterLink config={meta.supportWhatsapp} />
             <button
               type="button"
               onClick={() => handleSelectTab('market')}
@@ -1977,6 +2039,13 @@ function MainApp({
           </div>
         </footer>
       </main>
+      <WhatsAppSupportButton config={meta.supportWhatsapp} />
+      <LegalPageModal
+        slug={legalSlug}
+        siteName={siteTitle}
+        onSelectSlug={(slug) => setLegalSlug(slug)}
+        onClose={() => setLegalSlug(null)}
+      />
 
       {/* Mobile Fixed Bottom Navigation (EXACT ORDER: 1. Social, 2. Singles, 3. Jobs, 4. Houses) */}
       <nav

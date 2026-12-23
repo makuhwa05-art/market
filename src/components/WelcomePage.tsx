@@ -16,8 +16,9 @@ import {
   X,
 } from 'lucide-react';
 import { useRealtimeEvent } from '../hooks/useRealtimeAndPWA';
-import type { TabType } from '../types';
+import type { LegalPageSlug, SupportWhatsappConfig, TabType } from '../types';
 import { resolveThumbUrl } from '../utils/assetResolver';
+import { WhatsAppFooterLink, WhatsAppSupportButton } from './WhatsAppSupportButton';
 
 export interface WelcomeIntent {
   type: 'tab' | 'singles_profile' | 'house_detail' | 'job_detail' | 'product_detail' | 'post';
@@ -100,6 +101,8 @@ interface WelcomePageProps {
   onRequireAuth: (intent: WelcomeIntent, message: string) => void;
   onOpenAdmin?: () => void;
   isAdminSignedIn?: boolean;
+  supportWhatsapp?: SupportWhatsappConfig;
+  onOpenLegal?: (slug: LegalPageSlug) => void;
 }
 
 function formatMoney(amount: number, currency = 'USD'): string {
@@ -192,6 +195,8 @@ export function WelcomePage({
   onRequireAuth,
   onOpenAdmin,
   isAdminSignedIn,
+  supportWhatsapp,
+  onOpenLegal,
 }: WelcomePageProps) {
   const [previewFor, setPreviewFor] = useState<'male' | 'female'>('male');
   const [singles, setSingles] = useState<WelcomeSingle[]>([]);
@@ -1175,7 +1180,24 @@ export function WelcomePage({
             <span aria-hidden="true">·</span>
             <span>{siteTagline}</span>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            {onOpenLegal && (
+              <>
+                <button type="button" onClick={() => onOpenLegal('terms')} className="hover:text-[#1877F2] transition-colors">
+                  Terms
+                </button>
+                <button type="button" onClick={() => onOpenLegal('privacy')} className="hover:text-[#1877F2] transition-colors">
+                  Privacy
+                </button>
+                <button type="button" onClick={() => onOpenLegal('cookies')} className="hover:text-[#1877F2] transition-colors">
+                  Cookies
+                </button>
+                <button type="button" onClick={() => onOpenLegal('guidelines')} className="hover:text-[#1877F2] transition-colors">
+                  Guidelines
+                </button>
+              </>
+            )}
+            <WhatsAppFooterLink config={supportWhatsapp} />
             {onOpenAdmin && (
               <button
                 type="button"
@@ -1189,6 +1211,7 @@ export function WelcomePage({
           </div>
         </div>
       </footer>
+      <WhatsAppSupportButton config={supportWhatsapp} />
     </div>
   );
 }

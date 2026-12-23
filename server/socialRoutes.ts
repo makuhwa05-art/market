@@ -917,10 +917,13 @@ export function registerSocialRoutes(
           const decayFactor = Math.pow(ageHours / Math.max(1, recencyDecayHours) + 1.15, 1.25);
           const localityBonus = viewerCountry && item.country?.toLowerCase() === viewerCountry ? 1.15 : 1;
 
+          const hasAuthorPhoto = Boolean(item.authorAvatar && item.authorAvatar.trim().length > 0);
+          const photoMultiplier = hasAuthorPhoto ? 1 : 0.25;
+
           item.popularityScore =
             sortMode === 'popular'
-              ? Number(engagement.toFixed(4))
-              : Number((((engagement + (item.authorVerified ? 1.5 : 1)) * localityBonus) / decayFactor).toFixed(4));
+              ? Number((engagement * photoMultiplier).toFixed(4))
+              : Number(((((engagement + (item.authorVerified ? 1.5 : 1)) * localityBonus) / decayFactor) * photoMultiplier).toFixed(4));
         }
       }
 
@@ -983,57 +986,66 @@ export function registerSocialRoutes(
         }
       }
 
-      // Sort organic pool according to selected sort mode
-      let orderedOrganic: UnifiedSocialItem[] = [];
-      if (sortMode === 'latest') {
-        orderedOrganic = [...organicPool].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
-      } else if (sortMode === 'most_viewed') {
-        orderedOrganic = [...organicPool].sort((a, b) => {
-          const viewDiff = (b.viewsCount ?? 0) - (a.viewsCount ?? 0);
-          if (viewDiff !== 0) return viewDiff;
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        });
-      } else if (sortMode === 'popular') {
-        orderedOrganic = [...organicPool].sort((a, b) => {
-          const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
-          if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        });
-      } else {
+      // Sort organic pool according to selected sort mode; authors WITH a profile photo always rank above those WITHOUT one.
+      const orderSubPool = (pool: UnifiedSocialItem[]): UnifiedSocialItem[] => {
+        if (sortMode === 'latest') {
+          return [...pool].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        }
+        if (sortMode === 'most_viewed') {
+          return [...pool].sort((a, b) => {
+            const viewDiff = (b.viewsCount ?? 0) - (a.viewsCount ?? 0);
+            if (viewDiff !== 0) return viewDiff;
+            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          });
+        }
+        if (sortMode === 'popular') {
+          return [...pool].sort((a, b) => {
+            const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
+            if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
+            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          });
+        }
         // Default "Top (Latest & Most Viewed)": interleave freshest posts + highest-viewed posts at the very top
-        const byLatest = [...organicPool].sort(
+        const byLatest = [...pool].sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
-        const byViews = [...organicPool].sort((a, b) => {
+        const byViews = [...pool].sort((a, b) => {
           const viewDiff = (b.viewsCount ?? 0) - (a.viewsCount ?? 0);
           if (viewDiff !== 0) return viewDiff;
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         });
-        const byScore = [...organicPool].sort((a, b) => {
+        const byScore = [...pool].sort((a, b) => {
           const scoreDiff = (b.popularityScore ?? 0) - (a.popularityScore ?? 0);
           if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         });
 
+        const out: UnifiedSocialItem[] = [];
         const seenIds = new Set<string>();
         const pushUnique = (item: UnifiedSocialItem | undefined) => {
           if (!item || seenIds.has(item.id)) return;
           seenIds.add(item.id);
-          orderedOrganic.push(item);
+          out.push(item);
         };
-        // Feature top 4 latest & top 4 most-viewed right at the top (alternating, zero duplicates)
         for (let i = 0; i < 4; i++) {
           pushUnique(byLatest[i]);
           if (byViews[i] && (byViews[i].viewsCount ?? 0) > 0) {
             pushUnique(byViews[i]);
           }
         }
-        // Fill remainder by blended score, then recency
         for (const item of byScore) pushUnique(item);
         for (const item of byLatest) pushUnique(item);
-      }
+        return out;
+      };
+
+      const withPhotoPool = organicPool.filter((i) => Boolean(i.authorAvatar && i.authorAvatar.trim().length > 0));
+      const noPhotoPool = organicPool.filter((i) => !(i.authorAvatar && i.authorAvatar.trim().length > 0));
+      const orderedOrganic: UnifiedSocialItem[] = [
+        ...orderSubPool(withPhotoPool),
+        ...orderSubPool(noPhotoPool),
+      ];
 
       // Cooldown-aware sponsored selection (prefer unseen ads, then most recently boosted)
       const recentlySeenCampaignKeys = new Set(recentSponsoredImpressions.map((r) => r.campaignKey));

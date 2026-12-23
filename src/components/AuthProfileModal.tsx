@@ -192,6 +192,8 @@ export function AuthProfileModal({
     refreshProfile,
     updateUser,
     markNotificationsRead,
+    markNotificationRead,
+    clearReadNotifications,
     logout,
     authHeaders,
   } = useAuth();
@@ -3053,16 +3055,28 @@ export function AuthProfileModal({
                 <p className="text-xs font-semibold text-slate-500">
                   Recent moderation, verification, and sponsorship updates
                 </p>
-                {unreadCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={markNotificationsRead}
-                    className="text-xs font-semibold text-[#1877F2] hover:underline inline-flex items-center gap-1"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    Mark all read
-                  </button>
-                )}
+                <div className="flex items-center gap-3">
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={markNotificationsRead}
+                      className="text-xs font-semibold text-[#1877F2] hover:underline inline-flex items-center gap-1"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      Mark all read
+                    </button>
+                  )}
+                  {notifications.some((n) => n.isRead) && (
+                    <button
+                      type="button"
+                      onClick={() => void clearReadNotifications()}
+                      className="text-xs font-semibold text-red-600 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Clear read
+                    </button>
+                  )}
+                </div>
               </div>
 
               {notifications.length === 0 ? (
@@ -3070,20 +3084,28 @@ export function AuthProfileModal({
               ) : (
                 <div className="space-y-2">
                   {notifications.map((n) => (
-                    <div
+                    <button
                       key={n.id}
-                      className={`p-3.5 rounded-xl border space-y-1 ${
-                        n.isRead ? 'bg-white border-[#E5EAF1]' : 'bg-[#EAF3FF]/60 border-[#C5DCFD]'
+                      type="button"
+                      onClick={() => {
+                        if (!n.isRead) void markNotificationRead(n.id);
+                        if (n.category === 'profile_reminder') setTab('profile');
+                      }}
+                      className={`w-full text-left p-3.5 rounded-xl border space-y-1 transition-colors ${
+                        n.isRead ? 'bg-white border-[#E5EAF1] hover:bg-slate-50' : 'bg-[#EAF3FF]/60 border-[#C5DCFD] hover:bg-[#EAF3FF]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                        <span className="text-[11px] text-slate-400 tabular-nums">
+                        <span className="text-xs font-bold text-slate-900 inline-flex items-center gap-1.5">
+                          {!n.isRead && <span className="w-2 h-2 rounded-full bg-[#E41E3F] shrink-0" />}
+                          {n.title}
+                        </span>
+                        <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
                           {formatTimeAgo(n.createdAt)}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">{n.message}</p>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}

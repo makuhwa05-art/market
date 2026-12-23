@@ -107,6 +107,8 @@ interface AuthContextValue {
   refreshProfile: () => Promise<void>;
   updateUser: (user: UserProfile) => void;
   markNotificationsRead: () => Promise<void>;
+  markNotificationRead: (id: number) => Promise<void>;
+  clearReadNotifications: () => Promise<number>;
   logout: () => Promise<void>;
   authHeaders: () => Record<string, string>;
 }
@@ -542,6 +544,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [token]);
 
+  const markNotificationRead = useCallback(async (id: number) => {
+    const activeToken = token || readStoredUserToken();
+    if (!activeToken) return;
+    const res = await fetch(`/api/auth/notifications/${id}/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (res.ok) {
+      setNotifications((prev) => {
+        const next = prev.map((n) => (n.id === id ? { ...n, isRead: true } : n));
+        setUnreadCount(next.filter((n) => !n.isRead).length);
+        return next;
+      });
+    }
+  }, [token]);
+
+  const clearReadNotifications = useCallback(async (): Promise<number> => {
+    const activeToken = token || readStoredUserToken();
+    if (!activeToken) return 0;
+    const res = await fetch('/api/auth/notifications/read', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setNotifications((prev) => prev.filter((n) => !n.isRead));
+      return Number(data.deletedCount ?? 0);
+    }
+    return 0;
+  }, [token]);
+
   const logout = useCallback(async () => {
     authMethodRef.current = null;
     setAuthMethod(null);
@@ -586,6 +619,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshProfile,
         updateUser,
         markNotificationsRead,
+        markNotificationRead,
+        clearReadNotifications,
         logout,
         authHeaders,
       }}

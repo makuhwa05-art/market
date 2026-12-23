@@ -1038,15 +1038,13 @@ export function registerDatingAndPaymentRoutes(
       const gateway = cleanText(req.body?.gateway, 20) as PaymentGateway;
       const targetId = Number(req.body?.targetId);
       const planOrPackageId = Number(req.body?.planOrPackageId || req.body?.targetId);
-      const manualMethod = cleanText(req.body?.manualMethod, 40) || 'EcoCash';
-      const manualReference = cleanText(req.body?.manualReference, 120);
 
       if (!['dating_package', 'sponsored_job', 'sponsored_market', 'sponsored_house', 'sponsored_social', 'blue_verification'].includes(featureType)) {
         res.status(400).json({ error: 'Invalid payment feature type.' });
         return;
       }
-      if (!['paynow', 'paypal', 'manual', 'wallet'].includes(gateway)) {
-        res.status(400).json({ error: 'Invalid payment gateway.' });
+      if (!['paynow', 'paypal'].includes(gateway)) {
+        res.status(400).json({ error: 'Only Paynow and PayPal payment methods are supported.' });
         return;
       }
 
@@ -1054,49 +1052,23 @@ export function registerDatingAndPaymentRoutes(
       if (gateway === 'paynow' && !caps.paynowConfigured) {
         res.status(503).json({
           error:
-            'Paynow Zimbabwe credentials are not configured on this server yet. Please use EcoCash/InnBucks Manual Reference or contact the site administrator.',
+            'Paynow Zimbabwe credentials are not configured on this server yet. Please try PayPal or contact the site administrator.',
         });
         return;
       }
       if (gateway === 'paypal' && !caps.paypalConfigured) {
         res.status(503).json({
           error:
-            'PayPal credentials are not configured on this server yet. Please use EcoCash/InnBucks Manual Reference or contact the site administrator.',
+            'PayPal credentials are not configured on this server yet. Please try Paynow Zimbabwe or contact the site administrator.',
         });
         return;
-      }
-      if (gateway === 'manual') {
-        if (manualReference.length < 3) {
-          res.status(400).json({ error: 'Please enter a valid payment transaction reference.' });
-          return;
-        }
-        const [dupManual] = await db
-          .select({ id: paymentTransactions.id, status: paymentTransactions.status })
-          .from(paymentTransactions)
-          .where(
-            and(
-              eq(paymentTransactions.gateway, 'manual'),
-              sql`LOWER(${paymentTransactions.gatewayReference}) = LOWER(${manualReference})`,
-              inArray(paymentTransactions.status, ['pending', 'paid'])
-            )
-          )
-          .limit(1);
-        if (dupManual) {
-          res.status(409).json({
-            error:
-              dupManual.status === 'paid'
-                ? 'This payment reference has already been redeemed.'
-                : 'A pending payment with this reference is already awaiting verification.',
-          });
-          return;
-        }
       }
 
       let amountUsd = 0;
       let targetTitle = '';
       let resolvedTargetId = targetId;
       let resolvedPlanId: number | null = null;
-      const metadata: Record<string, unknown> = { manualMethod };
+      const metadata: Record<string, unknown> = {};
 
       if (featureType === 'blue_verification') {
         if (!isUserAccountApproved(user)) {
@@ -1200,31 +1172,6 @@ export function registerDatingAndPaymentRoutes(
 
       const merchantReference = `BNC-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-      if (gateway === 'wallet') {
-        try {
-          const walletRes = await payWithUserWallet({
-            userId: user.id,
-            featureType,
-            targetId: resolvedTargetId,
-            targetTitle,
-            planOrPackageId: resolvedPlanId,
-            amountUsd,
-            metadata,
-            merchantReference,
-          });
-          res.status(201).json({
-            paid: true,
-            transaction: walletRes.transaction,
-            walletBalanceUsd: walletRes.walletBalanceUsd,
-          });
-        } catch (walletErr) {
-          res.status(400).json({
-            error: walletErr instanceof Error ? walletErr.message : 'Wallet payment failed.',
-          });
-        }
-        return;
-      }
-
       const baseUrl = resolveBaseUrlFromRequest(
         req.headers.origin as string | undefined,
         req.headers.host,
@@ -1233,7 +1180,7 @@ export function registerDatingAndPaymentRoutes(
 
       let checkoutUrl: string | null = null;
       let pollUrl: string | null = null;
-      let gatewayReference: string | null = gateway === 'manual' ? manualReference : null;
+      let gatewayReference: string | null = null;
 
       if (gateway === 'paynow') {
         const pn = await initiatePaynowCheckout({
@@ -1255,34 +1202,6 @@ export function registerDatingAndPaymentRoutes(
         });
         checkoutUrl = pp.approveUrl;
         gatewayReference = pp.orderId;
-      }
-
-      // Sync manual sponsorships into sponsorshipPayments table too for backwards compatibility
-      if (gateway === 'manual' && featureType !== 'dating_package' && featureType !== 'blue_verification') {
-        const listingType =
-          featureType === 'sponsored_job'
-            ? 'job'
-            : featureType === 'sponsored_market'
-              ? 'market'
-              : featureType === 'sponsored_social'
-                ? 'social'
-                : 'house';
-        const [sp] = await db
-          .insert(sponsorshipPayments)
-          .values({
-            userId: user.id,
-            listingType,
-            listingId: resolvedTargetId,
-            listingTitle: targetTitle,
-            planId: resolvedPlanId,
-            durationDays: Number(metadata.durationDays || 7),
-            amountUsd,
-            paymentMethod: manualMethod,
-            paymentReference: manualReference,
-            status: 'pending',
-          })
-          .returning();
-        metadata.legacySponsorshipPaymentId = sp.id;
       }
 
       const [created] = await db
@@ -1489,77 +1408,34 @@ export function registerDatingAndPaymentRoutes(
       const rawAmount = Number(req.body?.amountUsd);
       const amountUsd = Math.round(rawAmount * 100) / 100;
       const paymentMethod = cleanText(req.body?.paymentMethod, 30).toLowerCase();
-      const manualRef = cleanText(req.body?.reference, 120);
       const note = cleanText(req.body?.note, 250) || null;
-      const rawProof = req.body?.proofImageUrl;
 
       if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 10000) {
         res.status(400).json({ error: 'Enter a valid USD amount between $1.00 and $10,000.00.' });
         return;
       }
 
-      if (!['paynow', 'paypal', 'ecocash', 'innbucks', 'bank_transfer'].includes(paymentMethod)) {
-        res.status(400).json({ error: 'Select a valid payment method (Paynow, PayPal, EcoCash, InnBucks, or Bank Transfer).' });
+      if (!['paynow', 'paypal'].includes(paymentMethod)) {
+        res.status(400).json({ error: 'Only Paynow and PayPal payment methods are supported.' });
         return;
       }
 
-      let proofImageUrl: string | null = null;
-      if (rawProof !== undefined && rawProof !== null && rawProof !== '') {
-        const sanitized = sanitizeImageValue(rawProof);
-        if (!sanitized) {
-          res.status(400).json({ error: 'Proof of payment must be a valid JPG, PNG, or WebP image (under 650 KB).' });
-          return;
-        }
-        proofImageUrl = sanitized;
-      }
-
-      const gateway: PaymentGateway =
-        paymentMethod === 'paynow' ? 'paynow' : paymentMethod === 'paypal' ? 'paypal' : 'manual';
+      const gateway: PaymentGateway = paymentMethod === 'paynow' ? 'paynow' : 'paypal';
 
       const caps = getGatewayCapabilities();
       if (gateway === 'paynow' && !caps.paynowConfigured) {
         res.status(503).json({
           error:
-            'Paynow Zimbabwe credentials are not configured on this server yet. Choose EcoCash, InnBucks, or Bank Transfer to submit a manual top-up for approval.',
+            'Paynow Zimbabwe credentials are not configured on this server yet. Please try PayPal or contact the site administrator.',
         });
         return;
       }
       if (gateway === 'paypal' && !caps.paypalConfigured) {
         res.status(503).json({
           error:
-            'PayPal credentials are not configured on this server yet. Choose EcoCash, InnBucks, or Bank Transfer to submit a manual top-up for approval.',
+            'PayPal credentials are not configured on this server yet. Please try Paynow Zimbabwe or contact the site administrator.',
         });
         return;
-      }
-
-      if (gateway === 'manual') {
-        if (manualRef.length < 3) {
-          res.status(400).json({ error: 'Enter the transaction reference number for your payment.' });
-          return;
-        }
-
-        // Prevent duplicate or fraudulent reuse of an already pending or approved payment reference
-        const [duplicate] = await db
-          .select({ id: walletTopups.id, status: walletTopups.status })
-          .from(walletTopups)
-          .where(
-            and(
-              eq(walletTopups.paymentMethod, paymentMethod),
-              sql`LOWER(${walletTopups.reference}) = LOWER(${manualRef})`,
-              inArray(walletTopups.status, ['pending', 'approved'])
-            )
-          )
-          .limit(1);
-
-        if (duplicate) {
-          res.status(409).json({
-            error:
-              duplicate.status === 'approved'
-                ? 'This payment reference has already been approved and credited.'
-                : 'A pending top-up with this payment reference already exists.',
-          });
-          return;
-        }
       }
 
       const merchantReference = `TOP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -1571,7 +1447,7 @@ export function registerDatingAndPaymentRoutes(
 
       let checkoutUrl: string | null = null;
       let pollUrl: string | null = null;
-      let gatewayReference: string | null = gateway === 'manual' ? manualRef : null;
+      let gatewayReference: string | null = null;
 
       if (gateway === 'paynow') {
         const pn = await initiatePaynowCheckout({
@@ -1602,7 +1478,7 @@ export function registerDatingAndPaymentRoutes(
             userId: user.id,
             featureType: 'wallet_topup',
             targetId: user.id,
-            targetTitle: `Wallet Top-Up (${paymentMethod.replace('_', ' ').toUpperCase()})`,
+            targetTitle: `Wallet Top-Up (${paymentMethod.toUpperCase()})`,
             planOrPackageId: null,
             gateway,
             amountUsd,
@@ -1614,8 +1490,6 @@ export function registerDatingAndPaymentRoutes(
             checkoutUrl,
             metadataJson: {
               paymentMethod,
-              manualReference: gateway === 'manual' ? manualRef : undefined,
-              hasProof: Boolean(proofImageUrl),
             },
           })
           .returning();
@@ -1626,8 +1500,8 @@ export function registerDatingAndPaymentRoutes(
             userId: user.id,
             amountUsd,
             paymentMethod,
-            reference: gateway === 'manual' ? manualRef : merchantReference,
-            proofImageUrl,
+            reference: merchantReference,
+            proofImageUrl: null,
             note,
             status: 'pending',
             paymentTransactionId: txRecord.id,
@@ -1636,15 +1510,6 @@ export function registerDatingAndPaymentRoutes(
 
         return { createdTx: txRecord, createdTopup: topupRecord };
       });
-
-      if (gateway === 'manual') {
-        await notifyUser({
-          userId: user.id,
-          title: 'Wallet Top-Up Submitted',
-          message: `Your $${amountUsd.toFixed(2)} ${paymentMethod.replace('_', ' ').toUpperCase()} top-up (Ref: ${manualRef}) is pending administrator verification.`,
-          category: 'wallet',
-        });
-      }
 
       await logAudit({
         actorType: 'user',

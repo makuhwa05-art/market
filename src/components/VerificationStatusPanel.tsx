@@ -36,7 +36,7 @@ const DOC_TYPES: Array<{ value: 'national_id' | 'passport' | 'drivers_license'; 
 
 export function VerificationStatusPanel({
   paymentCapabilities,
-  paymentInstructions = 'Pay via Paynow Zimbabwe, PayPal, EcoCash, InnBucks, or Wallet.',
+  paymentInstructions = 'Pay securely via Paynow Zimbabwe or PayPal.',
   compact = false,
 }: VerificationStatusPanelProps) {
   const { user, authHeaders, refreshProfile } = useAuth();
@@ -354,7 +354,7 @@ export function VerificationStatusPanel({
                     </span>
                   </div>
                   <p className="text-xs text-[#475569] leading-relaxed">
-                    Pay once via Wallet, Paynow, PayPal, or EcoCash/InnBucks. Your blue badge
+                    Pay once via Paynow Zimbabwe or PayPal. Your blue badge
                     activates automatically only after server-verified payment confirmation.
                   </p>
                   {latestPayment && latestPayment.status === 'pending' && (

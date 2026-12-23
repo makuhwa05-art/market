@@ -1018,7 +1018,7 @@ export function SinglesSection({
                 Singles Access Packages (USD)
               </h3>
               <p className="text-xs text-[#64748B]">
-                Pay via Paynow Zimbabwe, PayPal, or EcoCash/InnBucks reference to unlock WhatsApp introductions.
+                Pay via Paynow Zimbabwe or PayPal to unlock WhatsApp introductions.
               </p>
             </div>
             {activeSubscription && (

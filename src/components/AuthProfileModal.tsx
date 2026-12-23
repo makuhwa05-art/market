@@ -255,11 +255,8 @@ export function AuthProfileModal({
   // Self-Service Wallet Top-Up state
   const [topupOpen, setTopupOpen] = useState(false);
   const [topupAmount, setTopupAmount] = useState('10');
-  const [topupMethod, setTopupMethod] = useState<WalletTopupMethod>('ecocash');
-  const [topupRef, setTopupRef] = useState('');
+  const [topupMethod, setTopupMethod] = useState<WalletTopupMethod>('paynow');
   const [topupNote, setTopupNote] = useState('');
-  const [topupProof, setTopupProof] = useState<string | null>(null);
-  const [topupProofInfo, setTopupProofInfo] = useState('');
   const [topupSubmitting, setTopupSubmitting] = useState(false);
   const [topupsHistory, setTopupsHistory] = useState<WalletTopupItem[]>([]);
   const [topupGatewayRedirect, setTopupGatewayRedirect] = useState<{
@@ -924,25 +921,6 @@ export function AuthProfileModal({
     }
   };
 
-  const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    try {
-      const { dataUrl, sizeKb } = await compressImageFile(file, {
-        maxDimension: 1200,
-        quality: 0.82,
-        maxBytes: 240 * 1024,
-      });
-      setTopupProof(dataUrl);
-      setTopupProofInfo(`Proof compressed to ${sizeKb} KB`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not process proof image.');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
   const handleWalletTopupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -950,11 +928,6 @@ export function AuthProfileModal({
     const parsedAmt = Math.round(Number(topupAmount) * 100) / 100;
     if (!Number.isFinite(parsedAmt) || parsedAmt < 1 || parsedAmt > 10000) {
       setError('Enter a valid USD amount between $1.00 and $10,000.00.');
-      return;
-    }
-    const isManual = !['paynow', 'paypal'].includes(topupMethod);
-    if (isManual && topupRef.trim().length < 3) {
-      setError('Enter your transaction reference code for manual verification.');
       return;
     }
 
@@ -969,8 +942,6 @@ export function AuthProfileModal({
         body: JSON.stringify({
           amountUsd: parsedAmt,
           paymentMethod: topupMethod,
-          reference: isManual ? topupRef.trim() : undefined,
-          proofImageUrl: isManual ? topupProof : undefined,
           note: topupNote.trim() || undefined,
         }),
       });
@@ -988,15 +959,12 @@ export function AuthProfileModal({
           gateway: topupMethod,
         });
         setSuccessMsg(
-          `Gateway session created (${data.topup?.merchantReference || ''}). Complete payment on ${topupMethod.toUpperCase()} and verify below.`
+          `Gateway session created (${data.topup?.merchantReference || ''}). Complete payment on ${topupMethod === 'paynow' ? 'Paynow' : 'PayPal'} and verify below.`
         );
       } else {
-        setTopupRef('');
         setTopupNote('');
-        setTopupProof(null);
-        setTopupProofInfo('');
         setTopupOpen(false);
-        const submitMsg = `Top-up request for $${parsedAmt.toFixed(2)} USD submitted! Your wallet will be credited once an administrator approves it.`;
+        const submitMsg = `Top-up session for $${parsedAmt.toFixed(2)} USD created. Your wallet will be credited after gateway confirmation.`;
         setSuccessMsg(submitMsg);
         onToast?.(submitMsg);
       }
@@ -2214,21 +2182,18 @@ export function AuthProfileModal({
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Method</label>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-2 gap-2">
                         {(
                           [
-                            { id: 'ecocash', label: 'EcoCash', sub: 'Manual Ref' },
-                            { id: 'innbucks', label: 'InnBucks', sub: 'Manual Ref' },
-                            { id: 'bank_transfer', label: 'Bank Transfer', sub: 'Manual Ref' },
                             {
                               id: 'paynow',
-                              label: 'Paynow',
-                              sub: paymentCapabilities?.paynowConfigured ? 'Instant' : 'Needs Key',
+                              label: 'Paynow Zimbabwe',
+                              sub: paymentCapabilities?.paynowConfigured ? 'Instant' : 'Needs Setup',
                             },
                             {
                               id: 'paypal',
-                              label: 'PayPal',
-                              sub: paymentCapabilities?.paypalConfigured ? 'Instant' : 'Needs Key',
+                              label: 'PayPal (USD)',
+                              sub: paymentCapabilities?.paypalConfigured ? 'Instant' : 'Needs Setup',
                             },
                           ] as const
                         ).map((m) => {
@@ -2238,7 +2203,7 @@ export function AuthProfileModal({
                               key={m.id}
                               type="button"
                               onClick={() => setTopupMethod(m.id)}
-                              className={`p-2 rounded-lg border text-left transition-colors ${
+                              className={`p-2.5 rounded-lg border text-left transition-colors ${
                                 active
                                   ? 'border-[#1877F2] bg-[#EAF3FF] text-[#14213D]'
                                   : 'border-[#E5EAF1] bg-[#F7F9FC] text-slate-700 hover:bg-slate-50'
@@ -2252,63 +2217,9 @@ export function AuthProfileModal({
                       </div>
                     </div>
 
-                    {!['paynow', 'paypal'].includes(topupMethod) ? (
-                      <div className="space-y-2.5 pt-1">
-                        {paymentInstructions && (
-                          <div className="p-2.5 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-[11px] text-slate-700 whitespace-pre-line">
-                            {paymentInstructions}
-                          </div>
-                        )}
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Transaction Reference
-                          </label>
-                          <input
-                            type="text"
-                            value={topupRef}
-                            onChange={(e) => setTopupRef(e.target.value)}
-                            placeholder="e.g. EC261215.9988 or Bank Ref"
-                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Proof of Payment (Optional screenshot)
-                          </label>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
-                              <Upload className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
-                              {topupProof ? 'Replace Proof Image' : 'Upload Receipt / Screenshot'}
-                              <input type="file" accept="image/*" onChange={handleProofUpload} className="sr-only" />
-                            </label>
-                            {topupProof && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTopupProof(null);
-                                  setTopupProofInfo('');
-                                }}
-                                className="text-xs text-red-600 hover:underline"
-                              >
-                                Remove
-                              </button>
-                            )}
-                            {topupProofInfo && <span className="text-[11px] text-[#1455B8]">{topupProofInfo}</span>}
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={topupNote}
-                          onChange={(e) => setTopupNote(e.target.value)}
-                          placeholder="Optional note (e.g. Paid from 077...)"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
-                        />
-                      </div>
-                    ) : (
-                      <p className="text-xs text-[#64748B]">
-                        You will be redirected to {topupMethod.toUpperCase()} to authorize your payment. Your wallet is credited automatically only after verified gateway confirmation.
-                      </p>
-                    )}
+                    <p className="text-xs text-[#64748B]">
+                      You will be redirected to {topupMethod === 'paynow' ? 'Paynow Zimbabwe' : 'PayPal'} to authorize your payment. Your wallet is credited automatically only after verified gateway confirmation.
+                    </p>
 
                     {topupGatewayRedirect && (
                       <div className="p-3 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] space-y-2">
@@ -2345,9 +2256,7 @@ export function AuthProfileModal({
                     >
                       {topupSubmitting
                         ? 'Submitting...'
-                        : ['paynow', 'paypal'].includes(topupMethod)
-                          ? `Continue to ${topupMethod.toUpperCase()}`
-                          : 'Submit Top-Up for Approval'}
+                        : `Continue to ${topupMethod === 'paynow' ? 'Paynow' : 'PayPal'}`}
                     </button>
                   </div>
                 )}
@@ -2856,7 +2765,7 @@ export function AuthProfileModal({
                         Sponsor &ldquo;{sponsorTarget.title}&rdquo;
                       </h3>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Boost this listing above regular posts with a SPONSORED badge. Pay securely via Paynow Zimbabwe, PayPal, or EcoCash/InnBucks.
+                        Boost this listing above regular posts with a SPONSORED badge. Pay securely via Paynow Zimbabwe or PayPal.
                       </p>
                     </div>
                     <button

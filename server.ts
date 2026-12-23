@@ -490,7 +490,7 @@ async function startServer() {
           .orderBy(datingPackages.priceUsd),
         getSettingValue(
           'payment_instructions',
-          'Pay via Paynow Zimbabwe, PayPal, EcoCash, InnBucks, or Bank Transfer.'
+          'Pay securely via Paynow Zimbabwe or PayPal.'
         ),
         getSettingValue('dating_enabled', 'true'),
         getSettingValue('dating_allow_hiv_disclosure', 'true'),
@@ -2086,132 +2086,18 @@ async function startServer() {
     }
   });
 
-  // Sponsorship Request (User submits payment reference; admin must confirm!)
+  // Legacy Sponsorship Request endpoint — restricted to Paynow and PayPal checkout
   app.post('/api/sponsorships/request', requireUserAuth, async (req: AuthedUserRequest, res) => {
-    try {
-      const user = req.currentUser!;
-      const listingType = cleanText(req.body?.listingType, 20);
-      const listingId = Number(req.body?.listingId);
-      const planId = Number(req.body?.planId);
-      const paymentMethod = cleanText(req.body?.paymentMethod, 40);
-      const paymentReference = cleanText(req.body?.paymentReference, 120);
-
-      if (!['job', 'market', 'house', 'social'].includes(listingType) || !Number.isInteger(listingId)) {
-        res.status(400).json({ error: 'Invalid post or listing selection.' });
-        return;
-      }
-      if (!paymentMethod || paymentReference.length < 3) {
-        res.status(400).json({ error: 'Enter your payment method and transaction reference.' });
-        return;
-      }
-
-      const [plan] = await db
-        .select()
-        .from(sponsorshipPlans)
-        .where(and(eq(sponsorshipPlans.id, planId), eq(sponsorshipPlans.isActive, true)))
-        .limit(1);
-
-      if (!plan) {
-        res.status(404).json({ error: 'Selected sponsorship plan is unavailable.' });
-        return;
-      }
-
-      let listingTitle = '';
-      if (listingType === 'job') {
-        const [row] = await db
-          .select()
-          .from(jobs)
-          .where(and(eq(jobs.id, listingId), eq(jobs.userId, user.id)))
-          .limit(1);
-        listingTitle = row?.title ?? '';
-      } else if (listingType === 'market') {
-        const [row] = await db
-          .select()
-          .from(marketItems)
-          .where(and(eq(marketItems.id, listingId), eq(marketItems.userId, user.id)))
-          .limit(1);
-        listingTitle = row?.title ?? '';
-      } else if (listingType === 'social') {
-        const [row] = await db
-          .select()
-          .from(socialPosts)
-          .where(and(eq(socialPosts.id, listingId), eq(socialPosts.userId, user.id)))
-          .limit(1);
-        if (row) {
-          const snippet = (row.content || '').trim().slice(0, 56);
-          listingTitle = snippet ? `Post: ${snippet}` : `Social Post #${row.id}`;
-        }
-      } else {
-        const [row] = await db
-          .select()
-          .from(houses)
-          .where(and(eq(houses.id, listingId), eq(houses.userId, user.id)))
-          .limit(1);
-        listingTitle = row?.title ?? '';
-      }
-
-      if (!listingTitle) {
-        res.status(404).json({ error: 'Listing not found in your account.' });
-        return;
-      }
-
-      const [created] = await db
-        .insert(sponsorshipPayments)
-        .values({
-          userId: user.id,
-          listingType,
-          listingId,
-          listingTitle,
-          planId: plan.id,
-          durationDays: plan.durationDays,
-          amountUsd: plan.priceUsd,
-          paymentMethod,
-          paymentReference,
-          status: 'pending',
-        })
-        .returning();
-
-      await db.insert(paymentTransactions).values({
-        userId: user.id,
-        featureType:
-          listingType === 'job'
-            ? 'sponsored_job'
-            : listingType === 'market'
-              ? 'sponsored_market'
-              : listingType === 'social'
-                ? 'sponsored_social'
-                : 'sponsored_house',
-        targetId: listingId,
-        targetTitle: listingTitle,
-        planOrPackageId: plan.id,
-        gateway: 'manual',
-        amountUsd: plan.priceUsd,
-        currency: 'USD',
-        status: 'pending',
-        merchantReference: `MJ-SP-${created.id}-${Date.now()}`,
-        gatewayReference: paymentReference,
-        metadataJson: {
-          manualMethod: paymentMethod,
-          planId: plan.id,
-          durationDays: plan.durationDays,
-          legacySponsorshipPaymentId: created.id,
-        },
+    const paymentMethod = cleanText(req.body?.paymentMethod, 40).toLowerCase();
+    if (!['paynow', 'paypal'].includes(paymentMethod)) {
+      res.status(400).json({
+        error: 'Only Paynow and PayPal payment methods are supported. Please use the Paynow or PayPal checkout.',
       });
-
-      await logAudit({
-        actorType: 'user',
-        actorId: String(user.id),
-        actorName: user.fullName,
-        action: 'sponsorship_requested',
-        targetType: listingType,
-        targetId: String(listingId),
-        summary: `${user.fullName} requested ${plan.name} ($${plan.priceUsd}) for "${listingTitle}" (Ref: ${paymentReference})`,
-      });
-
-      res.status(201).json({ payment: created });
-    } catch {
-      res.status(500).json({ error: 'Could not submit sponsorship payment request.' });
+      return;
     }
+    res.status(400).json({
+      error: 'Please complete sponsorship checkout securely using Paynow or PayPal.',
+    });
   });
 
   // AI-assisted property description generator
@@ -2798,154 +2684,131 @@ async function startServer() {
 
   app.get('/api/admin/overview', requireAdminPerm(), async (_req, res) => {
     try {
-      await expireStaleSponsorships();
-      await expireStaleDatingSubscriptions();
+      await Promise.all([expireStaleSponsorships(), expireStaleDatingSubscriptions()]);
+
+      const blueVerifiedPredicate = isUserBlueVerifiedSql();
+
       const [
-        totalUsers,
-        verifiedUsers,
-        unverifiedUsers,
-        pendingVerificationUsers,
-        pendingAccounts,
-        approvedAccounts,
-        rejectedAccounts,
-        suspendedUsers,
-        pendingIdSubmissions,
-        totalSocialPosts,
-        totalJobs,
-        pendingJobs,
-        approvedJobs,
-        rejectedJobs,
-        totalMarket,
-        pendingMarket,
-        approvedMarket,
-        rejectedMarket,
-        totalHouses,
-        pendingHouses,
-        approvedHouses,
-        rejectedHouses,
-        sponsoredJobs,
-        sponsoredMarket,
-        sponsoredHouses,
-        pendingPayments,
-        pendingCentralPayments,
-        pendingTopups,
-        confirmedPayments,
-        expiredSponsorships,
-        openReports,
-        revenueRow,
-        datingMembersRow,
-        pendingDatingRow,
-        activeDatingSubsRow,
-        centralRevenueRow,
-        walletTotalsRow,
+        userAggRows,
+        listingAggRows,
+        opsAggRows,
+        pendingIdSubmissionsCount,
         recentLogs,
       ] = await Promise.all([
-        db.select({ c: count() }).from(users),
-        db.select({ c: count() }).from(users).where(isUserBlueVerifiedSql()),
-        db.select({ c: count() }).from(users).where(sql`NOT (${isUserBlueVerifiedSql()})`),
         db
-          .select({ c: count() })
-          .from(users)
-          .where(sql`${users.verificationBadgeStatus} IN ('pending', 'id_submitted')`),
-        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'pending')),
-        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'approved')),
-        db.select({ c: count() }).from(users).where(eq(users.accountApprovalStatus, 'rejected')),
-        db
-          .select({ c: count() })
-          .from(users)
-          .where(or(eq(users.accountApprovalStatus, 'suspended'), eq(users.accountStatus, 'suspended'))),
+          .select({
+            totalUsers: sql<number>`COUNT(*)::int`,
+            verifiedUsers: sql<number>`COUNT(*) FILTER (WHERE ${blueVerifiedPredicate})::int`,
+            unverifiedUsers: sql<number>`COUNT(*) FILTER (WHERE NOT (${blueVerifiedPredicate}))::int`,
+            pendingVerificationUsers: sql<number>`COUNT(*) FILTER (WHERE ${users.verificationBadgeStatus} IN ('pending', 'id_submitted'))::int`,
+            pendingAccounts: sql<number>`COUNT(*) FILTER (WHERE COALESCE(${users.accountApprovalStatus}, 'pending') = 'pending')::int`,
+            approvedAccounts: sql<number>`COUNT(*) FILTER (WHERE COALESCE(${users.accountApprovalStatus}, 'pending') = 'approved')::int`,
+            rejectedAccounts: sql<number>`COUNT(*) FILTER (WHERE ${users.accountApprovalStatus} = 'rejected')::int`,
+            suspendedUsers: sql<number>`COUNT(*) FILTER (WHERE ${users.accountApprovalStatus} = 'suspended' OR ${users.accountStatus} = 'suspended')::int`,
+            totalWalletBalanceUsd: sql<number>`COALESCE(SUM(${users.walletBalanceUsd}), 0)::double precision`,
+          })
+          .from(users),
+        db.execute(sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM social_posts) AS total_social_posts,
+            (SELECT COUNT(*)::int FROM jobs) AS total_jobs,
+            (SELECT COUNT(*)::int FROM jobs WHERE approval_status = 'pending') AS pending_jobs,
+            (SELECT COUNT(*)::int FROM jobs WHERE approval_status = 'approved') AS approved_jobs,
+            (SELECT COUNT(*)::int FROM jobs WHERE approval_status = 'rejected') AS rejected_jobs,
+            (SELECT COUNT(*)::int FROM jobs WHERE is_sponsored = true) AS sponsored_jobs,
+            (SELECT COUNT(*)::int FROM market_items) AS total_market,
+            (SELECT COUNT(*)::int FROM market_items WHERE approval_status = 'pending') AS pending_market,
+            (SELECT COUNT(*)::int FROM market_items WHERE approval_status = 'approved') AS approved_market,
+            (SELECT COUNT(*)::int FROM market_items WHERE approval_status = 'rejected') AS rejected_market,
+            (SELECT COUNT(*)::int FROM market_items WHERE is_sponsored = true) AS sponsored_market,
+            (SELECT COUNT(*)::int FROM houses) AS total_houses,
+            (SELECT COUNT(*)::int FROM houses WHERE approval_status = 'pending') AS pending_houses,
+            (SELECT COUNT(*)::int FROM houses WHERE approval_status = 'approved') AS approved_houses,
+            (SELECT COUNT(*)::int FROM houses WHERE approval_status = 'rejected') AS rejected_houses,
+            (SELECT COUNT(*)::int FROM houses WHERE is_sponsored = true) AS sponsored_houses
+        `),
+        db.execute(sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM sponsorship_payments WHERE status = 'pending') AS pending_sponsor_payments,
+            (SELECT COUNT(*)::int FROM sponsorship_payments WHERE status = 'confirmed') AS confirmed_payments,
+            (SELECT COUNT(*)::int FROM sponsorship_payments WHERE status = 'expired') AS expired_sponsorships,
+            (SELECT COALESCE(SUM(amount_usd), 0)::double precision FROM sponsorship_payments WHERE status IN ('confirmed', 'expired')) AS sponsorship_revenue_usd,
+            (SELECT COUNT(*)::int FROM payment_transactions WHERE status = 'pending') AS pending_central_payments,
+            (SELECT COALESCE(SUM(amount_usd), 0)::double precision FROM payment_transactions WHERE status = 'paid') AS central_revenue_usd,
+            (SELECT COUNT(*)::int FROM wallet_topups WHERE status = 'pending') AS pending_topups,
+            (SELECT COUNT(*)::int FROM reports WHERE status = 'open') AS open_reports,
+            (SELECT COUNT(*)::int FROM dating_profiles) AS dating_members,
+            (SELECT COUNT(*)::int FROM dating_profiles WHERE approval_status = 'pending') AS pending_dating_profiles,
+            (SELECT COUNT(*)::int FROM dating_subscriptions WHERE status = 'active') AS active_dating_subscriptions
+        `),
         db
           .select({ c: count() })
           .from(idVerificationSubmissions)
-          .where(eq(idVerificationSubmissions.status, 'id_submitted')),
-        db.select({ c: count() }).from(socialPosts),
-        db.select({ c: count() }).from(jobs),
-        db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'pending')),
-        db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'approved')),
-        db.select({ c: count() }).from(jobs).where(eq(jobs.approvalStatus, 'rejected')),
-        db.select({ c: count() }).from(marketItems),
-        db.select({ c: count() }).from(marketItems).where(eq(marketItems.approvalStatus, 'pending')),
-        db.select({ c: count() }).from(marketItems).where(eq(marketItems.approvalStatus, 'approved')),
-        db.select({ c: count() }).from(marketItems).where(eq(marketItems.approvalStatus, 'rejected')),
-        db.select({ c: count() }).from(houses),
-        db.select({ c: count() }).from(houses).where(eq(houses.approvalStatus, 'pending')),
-        db.select({ c: count() }).from(houses).where(eq(houses.approvalStatus, 'approved')),
-        db.select({ c: count() }).from(houses).where(eq(houses.approvalStatus, 'rejected')),
-        db.select({ c: count() }).from(jobs).where(eq(jobs.isSponsored, true)),
-        db.select({ c: count() }).from(marketItems).where(eq(marketItems.isSponsored, true)),
-        db.select({ c: count() }).from(houses).where(eq(houses.isSponsored, true)),
-        db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'pending')),
-        db.select({ c: count() }).from(paymentTransactions).where(eq(paymentTransactions.status, 'pending')),
-        db.select({ c: count() }).from(walletTopups).where(eq(walletTopups.status, 'pending')),
-        db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'confirmed')),
-        db.select({ c: count() }).from(sponsorshipPayments).where(eq(sponsorshipPayments.status, 'expired')),
-        db.select({ c: count() }).from(reports).where(eq(reports.status, 'open')),
-        db
-          .select({ total: sql<number>`COALESCE(SUM(${sponsorshipPayments.amountUsd}), 0)` })
-          .from(sponsorshipPayments)
-          .where(or(eq(sponsorshipPayments.status, 'confirmed'), eq(sponsorshipPayments.status, 'expired'))),
-        db.select({ c: count() }).from(datingProfiles),
-        db.select({ c: count() }).from(datingProfiles).where(eq(datingProfiles.approvalStatus, 'pending')),
-        db.select({ c: count() }).from(datingSubscriptions).where(eq(datingSubscriptions.status, 'active')),
-        db
-          .select({ total: sql<number>`COALESCE(SUM(${paymentTransactions.amountUsd}), 0)` })
-          .from(paymentTransactions)
-          .where(eq(paymentTransactions.status, 'paid')),
-        db.select({ total: sql<number>`COALESCE(SUM(${users.walletBalanceUsd}), 0)` }).from(users),
+          .where(eq(idVerificationSubmissions.status, 'id_submitted'))
+          .then((rows) => Number(rows[0]?.c ?? 0))
+          .catch((subErr) => {
+            console.warn('Admin overview ID submissions count skipped:', subErr);
+            return 0;
+          }),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(12),
       ]);
 
-      const pendingTopupsCount = Number(pendingTopups[0]?.c ?? 0);
-      const pendingCentralCount = Number(pendingCentralPayments[0]?.c ?? 0);
-      const pendingSponsorCount = Number(pendingPayments[0]?.c ?? 0);
+      const u = userAggRows[0];
+      const l = (listingAggRows.rows[0] ?? {}) as Record<string, unknown>;
+      const o = (opsAggRows.rows[0] ?? {}) as Record<string, unknown>;
+
+      const pendingTopupsCount = Number(o.pending_topups ?? 0);
+      const pendingCentralCount = Number(o.pending_central_payments ?? 0);
+      const pendingSponsorCount = Number(o.pending_sponsor_payments ?? 0);
 
       res.json({
         stats: {
-          totalUsers: Number(totalUsers[0]?.c ?? 0),
-          verifiedUsers: Number(verifiedUsers[0]?.c ?? 0),
-          unverifiedUsers: Number(unverifiedUsers[0]?.c ?? 0),
-          pendingVerificationUsers: Number(pendingVerificationUsers[0]?.c ?? 0),
-          pendingAccounts: Number(pendingAccounts[0]?.c ?? 0),
-          approvedAccounts: Number(approvedAccounts[0]?.c ?? 0),
-          rejectedAccounts: Number(rejectedAccounts[0]?.c ?? 0),
-          suspendedUsers: Number(suspendedUsers[0]?.c ?? 0),
-          pendingIdSubmissions: Number(pendingIdSubmissions[0]?.c ?? 0),
-          totalSocialPosts: Number(totalSocialPosts[0]?.c ?? 0),
-          totalJobs: Number(totalJobs[0]?.c ?? 0),
-          totalMarket: Number(totalMarket[0]?.c ?? 0),
-          totalHouses: Number(totalHouses[0]?.c ?? 0),
+          totalUsers: Number(u?.totalUsers ?? 0),
+          verifiedUsers: Number(u?.verifiedUsers ?? 0),
+          unverifiedUsers: Number(u?.unverifiedUsers ?? 0),
+          pendingVerificationUsers: Number(u?.pendingVerificationUsers ?? 0),
+          pendingAccounts: Number(u?.pendingAccounts ?? 0),
+          approvedAccounts: Number(u?.approvedAccounts ?? 0),
+          rejectedAccounts: Number(u?.rejectedAccounts ?? 0),
+          suspendedUsers: Number(u?.suspendedUsers ?? 0),
+          pendingIdSubmissions: pendingIdSubmissionsCount,
+          totalSocialPosts: Number(l.total_social_posts ?? 0),
+          totalJobs: Number(l.total_jobs ?? 0),
+          totalMarket: Number(l.total_market ?? 0),
+          totalHouses: Number(l.total_houses ?? 0),
           pendingListings:
-            Number(pendingJobs[0]?.c ?? 0) +
-            Number(pendingMarket[0]?.c ?? 0) +
-            Number(pendingHouses[0]?.c ?? 0),
+            Number(l.pending_jobs ?? 0) +
+            Number(l.pending_market ?? 0) +
+            Number(l.pending_houses ?? 0),
           approvedListings:
-            Number(approvedJobs[0]?.c ?? 0) +
-            Number(approvedMarket[0]?.c ?? 0) +
-            Number(approvedHouses[0]?.c ?? 0),
+            Number(l.approved_jobs ?? 0) +
+            Number(l.approved_market ?? 0) +
+            Number(l.approved_houses ?? 0),
           rejectedListings:
-            Number(rejectedJobs[0]?.c ?? 0) +
-            Number(rejectedMarket[0]?.c ?? 0) +
-            Number(rejectedHouses[0]?.c ?? 0),
+            Number(l.rejected_jobs ?? 0) +
+            Number(l.rejected_market ?? 0) +
+            Number(l.rejected_houses ?? 0),
           activeSponsorships:
-            Number(sponsoredJobs[0]?.c ?? 0) +
-            Number(sponsoredMarket[0]?.c ?? 0) +
-            Number(sponsoredHouses[0]?.c ?? 0),
+            Number(l.sponsored_jobs ?? 0) +
+            Number(l.sponsored_market ?? 0) +
+            Number(l.sponsored_houses ?? 0),
           pendingPayments: pendingSponsorCount + pendingTopupsCount + pendingCentralCount,
           pendingSponsorPayments: pendingSponsorCount,
           pendingTopups: pendingTopupsCount,
-          confirmedPayments: Number(confirmedPayments[0]?.c ?? 0),
-          expiredSponsorships: Number(expiredSponsorships[0]?.c ?? 0),
-          sponsorshipRevenueUsd: Number(revenueRow[0]?.total ?? 0),
-          datingMembers: Number(datingMembersRow[0]?.c ?? 0),
-          pendingDatingProfiles: Number(pendingDatingRow[0]?.c ?? 0),
-          activeDatingSubscriptions: Number(activeDatingSubsRow[0]?.c ?? 0),
-          centralRevenueUsd: Number(centralRevenueRow[0]?.total ?? 0),
-          totalWalletBalanceUsd: Number(walletTotalsRow[0]?.total ?? 0),
-          openReports: Number(openReports[0]?.c ?? 0),
+          confirmedPayments: Number(o.confirmed_payments ?? 0),
+          expiredSponsorships: Number(o.expired_sponsorships ?? 0),
+          sponsorshipRevenueUsd: Number(o.sponsorship_revenue_usd ?? 0),
+          datingMembers: Number(o.dating_members ?? 0),
+          pendingDatingProfiles: Number(o.pending_dating_profiles ?? 0),
+          activeDatingSubscriptions: Number(o.active_dating_subscriptions ?? 0),
+          centralRevenueUsd: Number(o.central_revenue_usd ?? 0),
+          totalWalletBalanceUsd: Number(u?.totalWalletBalanceUsd ?? 0),
+          openReports: Number(o.open_reports ?? 0),
         },
         recentLogs,
       });
-    } catch {
+    } catch (err) {
+      console.error('Admin overview error:', err);
       res.status(500).json({ error: 'Failed to load dashboard overview.' });
     }
   });

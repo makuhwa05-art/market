@@ -4471,9 +4471,6 @@ export function AdminDashboard({
                   >
                     PayPal ({txData.capabilities.paypalConfigured ? `Configured · ${txData.capabilities.paypalMode}` : 'Env Required'})
                   </span>
-                  <span className="font-semibold text-[#1455B8]">
-                    Manual Reference &amp; User Wallets (Active)
-                  </span>
                 </div>
               </div>
 
@@ -4507,10 +4504,8 @@ export function AdminDashboard({
                   className="min-h-[40px] px-3 rounded-lg bg-white border border-slate-200 text-sm"
                 >
                   <option value="all">All Gateways</option>
-                  <option value="wallet">Account Wallet</option>
                   <option value="paynow">Paynow Zimbabwe</option>
                   <option value="paypal">PayPal</option>
-                  <option value="manual">Manual / EcoCash</option>
                 </select>
                 <select
                   value={txStatusFilter}
@@ -6707,7 +6702,7 @@ export function AdminDashboard({
                 type="text"
                 value={walletNote}
                 onChange={(e) => setWalletNote(e.target.value)}
-                placeholder="e.g. EcoCash top-up confirmed or Promotional wallet credit"
+                placeholder="e.g. Promotional credit or adjustment note"
                 className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
               />
             </div>

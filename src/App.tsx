@@ -160,7 +160,7 @@ function MainApp({
     datingEnabled: true,
     datingAllowHivDisclosure: true,
     paymentCapabilities: undefined,
-    paymentInstructions: 'Pay via Paynow Zimbabwe, PayPal, EcoCash, InnBucks, or Bank Transfer.',
+    paymentInstructions: 'Pay securely via Paynow Zimbabwe or PayPal.',
   });
   const [singlesKey, setSinglesKey] = useState(0);
 

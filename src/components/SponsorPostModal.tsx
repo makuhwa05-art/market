@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
-  CreditCard,
+  Globe,
   Loader2,
   Megaphone,
-  Plus,
-  Sparkles,
-  Wallet,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -28,17 +26,19 @@ export function SponsorPostModal({
   item,
   plans,
   paymentCapabilities,
-  paymentInstructions,
   onClose,
-  onAddMoney,
   onSuccess,
 }: SponsorPostModalProps) {
-  const { user, authHeaders, updateUser } = useAuth();
+  const { user, authHeaders } = useAuth();
   const activePlans = plans.filter((p) => p.isActive !== false);
   const [selectedPlanId, setSelectedPlanId] = useState<number>(() => activePlans[0]?.id ?? 0);
-  const [gateway, setGateway] = useState<'wallet' | 'paynow' | 'paypal' | 'manual'>('wallet');
-  const [manualMethod, setManualMethod] = useState('EcoCash');
-  const [manualReference, setManualReference] = useState('');
+  const [gateway, setGateway] = useState<'paynow' | 'paypal'>(
+    paymentCapabilities?.paynowConfigured
+      ? 'paynow'
+      : paymentCapabilities?.paypalConfigured
+        ? 'paypal'
+        : 'paynow'
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -46,10 +46,7 @@ export function SponsorPostModal({
 
   const selectedPlan =
     activePlans.find((p) => p.id === selectedPlanId) ?? activePlans[0] ?? null;
-  const walletBalance = Number(user.walletBalanceUsd ?? 0);
   const priceUsd = Number(selectedPlan?.priceUsd ?? 0);
-  const hasEnoughBalance = selectedPlan ? walletBalance + 0.0001 >= priceUsd : false;
-  const shortfallUsd = Math.max(0, Math.round((priceUsd - walletBalance) * 100) / 100);
 
   const featureType =
     item.itemType === 'job'
@@ -69,16 +66,6 @@ export function SponsorPostModal({
     e.preventDefault();
     if (!selectedPlan || submitting) return;
     setError('');
-
-    if (gateway === 'wallet' && !hasEnoughBalance) {
-      setError(`Add $${shortfallUsd.toFixed(2)} USD more to your ad account to boost with your wallet.`);
-      return;
-    }
-    if (gateway === 'manual' && manualReference.trim().length < 3) {
-      setError('Enter your payment transaction reference number.');
-      return;
-    }
-
     setSubmitting(true);
     try {
       const res = await fetch('/api/payments/checkout', {
@@ -92,8 +79,6 @@ export function SponsorPostModal({
           gateway,
           targetId: item.targetId,
           planOrPackageId: selectedPlan.id,
-          manualMethod: gateway === 'manual' ? manualMethod : undefined,
-          manualReference: gateway === 'manual' ? manualReference.trim() : undefined,
         }),
       });
       const data = await res.json();
@@ -107,21 +92,12 @@ export function SponsorPostModal({
         return;
       }
 
-      if (typeof data.walletBalanceUsd === 'number') {
-        updateUser({ ...user, walletBalanceUsd: data.walletBalanceUsd });
-      }
-      if (data.paid) {
-        onSuccess(
-          `Your post is now sponsored for ${selectedPlan.durationDays} days and featured in the feed!`
-        );
-      } else {
-        onSuccess(
-          'Sponsorship payment submitted. Your advert will feature in the feed once confirmed.'
-        );
-      }
+      onSuccess(
+        'Sponsorship payment initiated. Your advert will feature in the feed once confirmed.'
+      );
       onClose();
     } catch {
-      setError('Network error while activating sponsorship. Please try again.');
+      setError('Network error while starting sponsorship checkout. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -180,34 +156,6 @@ export function SponsorPostModal({
             </p>
           </div>
 
-          {/* Connected Ad Account / USD Wallet */}
-          <div className="p-4 rounded-xl bg-[#EAF3FF] border border-[#CFE2FF] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-lg bg-[#1877F2] text-white flex items-center justify-center shrink-0">
-                <Wallet className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#1455B8]">
-                  Ad Account Balance
-                </p>
-                <p className="text-lg font-extrabold text-[#14213D] tabular-nums leading-tight">
-                  ${walletBalance.toFixed(2)} USD
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onAddMoney();
-              }}
-              className="min-h-[38px] px-3.5 rounded-lg bg-white hover:bg-[#1877F2] text-[#1455B8] hover:text-white border border-[#CFE2FF] text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              Add Money
-            </button>
-          </div>
-
           {/* Sponsorship Plans */}
           <div className="space-y-2">
             <label className="block text-xs font-bold text-[#14213D]">
@@ -247,114 +195,53 @@ export function SponsorPostModal({
             )}
           </div>
 
-          {/* Payment Method */}
+          {/* Payment Method: Paynow and PayPal only */}
           <div className="space-y-2">
             <label className="block text-xs font-bold text-[#14213D]">
               Payment Method
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setGateway('wallet')}
-                className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  gateway === 'wallet'
-                    ? 'bg-[#14213D] text-white border-[#14213D]'
-                    : 'bg-white text-[#14213D] border-[#E5EAF1] hover:bg-[#F7F9FC]'
+                onClick={() => setGateway('paynow')}
+                className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                  gateway === 'paynow'
+                    ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                    : 'bg-white border-[#E5EAF1] hover:bg-[#F7F9FC]'
                 }`}
               >
-                <Wallet className="w-4 h-4" aria-hidden="true" />
-                Ad Wallet (Instant)
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Smartphone className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#14213D] truncate">Paynow Zimbabwe</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {paymentCapabilities?.paynowConfigured ? 'Instant' : 'Setup Needed'}
+                    </p>
+                  </div>
+                </div>
               </button>
 
-              {paymentCapabilities?.paynowConfigured && (
-                <button
-                  type="button"
-                  onClick={() => setGateway('paynow')}
-                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                    gateway === 'paynow'
-                      ? 'bg-[#14213D] text-white border-[#14213D]'
-                      : 'bg-white text-[#14213D] border-[#E5EAF1] hover:bg-[#F7F9FC]'
-                  }`}
-                >
-                  <CreditCard className="w-4 h-4" aria-hidden="true" />
-                  Paynow ZW
-                </button>
-              )}
-
-              {paymentCapabilities?.paypalConfigured && (
-                <button
-                  type="button"
-                  onClick={() => setGateway('paypal')}
-                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                    gateway === 'paypal'
-                      ? 'bg-[#14213D] text-white border-[#14213D]'
-                      : 'bg-white text-[#14213D] border-[#E5EAF1] hover:bg-[#F7F9FC]'
-                  }`}
-                >
-                  <CreditCard className="w-4 h-4" aria-hidden="true" />
-                  PayPal
-                </button>
-              )}
-
               <button
                 type="button"
-                onClick={() => setGateway('manual')}
-                className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  gateway === 'manual'
-                    ? 'bg-[#14213D] text-white border-[#14213D]'
-                    : 'bg-white text-[#14213D] border-[#E5EAF1] hover:bg-[#F7F9FC]'
+                onClick={() => setGateway('paypal')}
+                className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                  gateway === 'paypal'
+                    ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                    : 'bg-white border-[#E5EAF1] hover:bg-[#F7F9FC]'
                 }`}
               >
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
-                EcoCash / Ref
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#14213D] truncate">PayPal (USD)</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {paymentCapabilities?.paypalConfigured ? 'Instant' : 'Setup Needed'}
+                    </p>
+                  </div>
+                </div>
               </button>
             </div>
           </div>
-
-          {gateway === 'wallet' && selectedPlan && !hasEnoughBalance && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
-              <p className="text-xs text-amber-900 font-medium">
-                You need <strong>${shortfallUsd.toFixed(2)} USD</strong> more in your ad account.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onAddMoney();
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold whitespace-nowrap"
-              >
-                Top Up Now
-              </button>
-            </div>
-          )}
-
-          {gateway === 'manual' && (
-            <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-2.5">
-              {paymentInstructions && (
-                <p className="text-[11px] text-[#64748B] leading-relaxed">{paymentInstructions}</p>
-              )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <select
-                  value={manualMethod}
-                  onChange={(e) => setManualMethod(e.target.value)}
-                  className="min-h-[40px] px-3 rounded-lg bg-white border border-[#E5EAF1] text-xs font-medium text-[#14213D]"
-                >
-                  <option value="EcoCash">EcoCash</option>
-                  <option value="InnBucks">InnBucks</option>
-                  <option value="OneMoney">OneMoney</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                </select>
-                <input
-                  type="text"
-                  value={manualReference}
-                  onChange={(e) => setManualReference(e.target.value)}
-                  placeholder="Transaction reference"
-                  className="min-h-[40px] px-3 rounded-lg bg-white border border-[#E5EAF1] text-xs text-[#14213D]"
-                />
-              </div>
-            </div>
-          )}
 
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
@@ -364,11 +251,7 @@ export function SponsorPostModal({
 
           <button
             type="submit"
-            disabled={
-              submitting ||
-              !selectedPlan ||
-              (gateway === 'wallet' && !hasEnoughBalance)
-            }
+            disabled={submitting || !selectedPlan}
             className="w-full min-h-[46px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
           >
             {submitting ? (
@@ -376,15 +259,14 @@ export function SponsorPostModal({
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                 Processing...
               </>
-            ) : gateway === 'wallet' ? (
-              <>
-                <Megaphone className="w-4 h-4" aria-hidden="true" />
-                Sponsor Now · ${priceUsd.toFixed(2)} USD
-              </>
             ) : (
               <>
-                <CreditCard className="w-4 h-4" aria-hidden="true" />
-                Continue to Payment · ${priceUsd.toFixed(2)} USD
+                {gateway === 'paynow' ? (
+                  <Smartphone className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Globe className="w-4 h-4" aria-hidden="true" />
+                )}
+                Pay via {gateway === 'paynow' ? 'Paynow' : 'PayPal'} · ${priceUsd.toFixed(2)} USD
               </>
             )}
           </button>

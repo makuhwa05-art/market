@@ -321,7 +321,7 @@ export interface WalletTransaction {
   createdAt: string;
 }
 
-export type WalletTopupMethod = 'paynow' | 'paypal' | 'ecocash' | 'innbucks' | 'bank_transfer';
+export type WalletTopupMethod = 'paynow' | 'paypal';
 
 export interface WalletTopupItem {
   id: number;

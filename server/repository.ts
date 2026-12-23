@@ -154,8 +154,7 @@ async function runInitialSeed(): Promise<void> {
     .values([
       {
         key: 'payment_instructions',
-        value:
-          'Pay securely with Paynow Zimbabwe or PayPal, or use EcoCash / InnBucks / Bank Transfer reference below.',
+        value: 'Pay securely with Paynow Zimbabwe or PayPal.',
       },
       {
         key: 'listing_expiry_days',

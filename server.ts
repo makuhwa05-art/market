@@ -63,6 +63,7 @@ import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
 import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
 import { registerWelcomeRoutes } from './server/welcomeRoutes.ts';
 import { injectOpenGraphHtml, registerSeoRoutes } from './server/seoRoutes.ts';
+import { registerLinkPreviewRoutes } from './server/linkPreview.ts';
 import {
   deriveLegacyAccountStatus,
   deriveLegacyVerificationStatus,
@@ -92,6 +93,7 @@ import {
   ensureSeeded,
   expireStaleDatingSubscriptions,
   expireStaleSponsorships,
+  getEmailProviderInfo,
   getPublicHouses,
   getPublicJobs,
   getPublicMarketItems,
@@ -102,6 +104,12 @@ import {
   upsertUserFromFirebase,
   type AdminPermission,
 } from './server/repository.ts';
+import {
+  buildAccountApprovedEmail,
+  buildAccountRegisteredEmail,
+  buildPasswordResetEmail,
+  buildTestEmail,
+} from './server/emailTemplates.ts';
 import {
   DEFAULT_SUPPORT_WHATSAPP_MESSAGE,
   getLegalPagesFromDb,
@@ -148,9 +156,7 @@ function isValidAdminEmail(val: string): boolean {
 }
 
 function isEmailDeliveryConfigured(): boolean {
-  return Boolean(
-    (process.env.RESEND_API_KEY ?? '').trim() && (process.env.EMAIL_FROM ?? '').trim()
-  );
+  return getEmailProviderInfo().configured;
 }
 
 function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T) {
@@ -816,11 +822,44 @@ async function startServer() {
         summary: `${created.fullName} registered a new account awaiting admin approval (${city})`,
       });
 
+      const baseUrl = resolveBaseUrlFromRequest(
+        req.headers.origin as string | undefined,
+        req.headers.host,
+        req.protocol
+      );
+      void (async () => {
+        try {
+          const confirmMail = buildAccountRegisteredEmail({
+            name: created.fullName,
+            email: created.email,
+            loginUrl: baseUrl,
+          });
+          const emailRes = await dispatchExternalEmail({
+            to: created.email,
+            subject: confirmMail.subject,
+            text: confirmMail.text,
+            html: confirmMail.html,
+          });
+          await db.insert(notificationDeliveryLogs).values({
+            notificationId: null,
+            userId: created.id,
+            channel: 'email',
+            recipient: created.email,
+            status: emailRes.status,
+            provider: emailRes.provider,
+            detail: `Registration confirmation: ${emailRes.detail}`,
+          });
+        } catch (err) {
+          console.error('Registration confirmation email error:', err);
+        }
+      })();
+
       res.status(201).json({
         token,
         user: toPublicUser(created),
         notifications: [],
         unreadCount: 0,
+        emailConfigured: isEmailDeliveryConfigured(),
         message: 'Account created! Your account is awaiting administrator approval before you can access platform features.',
       });
     } catch (err) {
@@ -982,10 +1021,18 @@ async function startServer() {
         req.protocol
       );
 
+      const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}`;
+      const resetMail = buildPasswordResetEmail({
+        name: userRow.fullName,
+        resetUrl,
+        resetCode: rawToken,
+        isAdmin: false,
+      });
       const emailResult = await dispatchExternalEmail({
         to: userRow.email,
-        subject: 'BLUEYAD Password Recovery',
-        text: `Hi ${userRow.fullName},\n\nUse this one-time password recovery code on BLUEYAD (valid for 30 minutes):\n\n${rawToken}\n\nOr open: ${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}\n\nIf you did not request this, you can safely ignore this message.`,
+        subject: resetMail.subject,
+        text: resetMail.text,
+        html: resetMail.html,
       });
 
       await db.insert(notificationDeliveryLogs).values({
@@ -2556,10 +2603,18 @@ async function startServer() {
         req.protocol
       );
 
+      const adminResetUrl = `${baseUrl}/?adminResetToken=${encodeURIComponent(rawToken)}`;
+      const adminResetMail = buildPasswordResetEmail({
+        name: adminRow.fullName,
+        resetUrl: adminResetUrl,
+        resetCode: rawToken,
+        isAdmin: true,
+      });
       const emailResult = await dispatchExternalEmail({
         to: adminRow.email,
-        subject: 'BLUEYAD Admin Password Recovery',
-        text: `Hi ${adminRow.fullName},\n\nUse this one-time administrator password recovery code (valid for 30 minutes):\n\n${rawToken}\n\nOr open: ${baseUrl}/?adminResetToken=${encodeURIComponent(rawToken)}\n\nIf you did not request this, you can safely ignore this email.`,
+        subject: adminResetMail.subject,
+        text: adminResetMail.text,
+        html: adminResetMail.html,
       });
 
       await logAudit({
@@ -3337,7 +3392,39 @@ async function startServer() {
                 : 'Your account registration was rejected by an administrator.'
               : 'Your account has been approved. You can now use Blueyad normally.',
         category: 'account',
+        sendExternal: nextApprovalStatus !== 'approved',
       });
+
+      if (nextApprovalStatus === 'approved' && updated.email && !updated.email.endsWith('@firebase.user')) {
+        const loginUrl = resolveBaseUrlFromRequest(
+          req.headers.origin as string | undefined,
+          req.headers.host,
+          req.protocol
+        );
+        const approvedMail = buildAccountApprovedEmail({
+          name: updated.fullName,
+          loginUrl,
+          reinstated: prevApproval !== 'pending',
+        });
+        const emailRes = await dispatchExternalEmail({
+          to: updated.email,
+          subject: approvedMail.subject,
+          text: approvedMail.text,
+          html: approvedMail.html,
+        });
+        await db
+          .insert(notificationDeliveryLogs)
+          .values({
+            notificationId: null,
+            userId: updated.id,
+            channel: 'email',
+            recipient: updated.email,
+            status: emailRes.status,
+            provider: emailRes.provider,
+            detail: `Account ${prevApproval === 'pending' ? 'approved' : 'reinstated'}: ${emailRes.detail}`,
+          })
+          .catch(() => {});
+      }
 
       await logAudit({
         actorType: 'admin',
@@ -4595,9 +4682,9 @@ async function startServer() {
           title: r.notificationTitle ?? null,
         })),
         integrations: {
-          emailConfigured: Boolean(
-            (process.env.RESEND_API_KEY ?? '').trim() && (process.env.EMAIL_FROM ?? '').trim()
-          ),
+          emailConfigured: getEmailProviderInfo().configured,
+          emailProvider: getEmailProviderInfo().provider,
+          emailProviderLabel: getEmailProviderInfo().label,
           whatsappConfigured: Boolean(
             (process.env.WHATSAPP_CLOUD_TOKEN ?? '').trim() &&
               (process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim()
@@ -4606,6 +4693,74 @@ async function startServer() {
       });
     } catch {
       res.status(500).json({ error: 'Failed to load notification delivery logs.' });
+    }
+  });
+
+  app.post('/api/admin/email/test', requireAdminPerm('manage_settings'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const providerInfo = getEmailProviderInfo();
+      if (!providerInfo.configured) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Email delivery is not configured yet. Add RESEND_API_KEY + EMAIL_FROM (or SMTP_HOST + SMTP_USER + SMTP_PASS) in your server environment secrets.',
+          provider: providerInfo.provider,
+        });
+        return;
+      }
+
+      const [adminDb] = await db
+        .select({ email: admins.email, fullName: admins.fullName })
+        .from(admins)
+        .where(eq(admins.id, admin.id))
+        .limit(1);
+
+      const requestedTo = cleanText(req.body?.to, 120).toLowerCase();
+      const recipient = requestedTo && isValidAdminEmail(requestedTo) ? requestedTo : (adminDb?.email ?? '').trim();
+      if (!recipient || !isValidAdminEmail(recipient)) {
+        res.status(400).json({ ok: false, error: 'Please provide a valid recipient email address.' });
+        return;
+      }
+
+      const mail = buildTestEmail({
+        recipientName: adminDb?.fullName || admin.fullName || 'Admin',
+        providerLabel: providerInfo.label,
+      });
+      const result = await dispatchExternalEmail({
+        to: recipient,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'email_test_sent',
+        targetType: 'settings',
+        targetId: 'email',
+        summary: `Test email to ${recipient} via ${result.provider}: ${result.status}`,
+      });
+
+      if (result.status !== 'delivered') {
+        res.status(502).json({
+          ok: false,
+          error: `Test email failed via ${providerInfo.label}: ${result.detail}`,
+          provider: result.provider,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        message: `Test email sent to ${recipient} via ${providerInfo.label}.`,
+        provider: result.provider,
+      });
+    } catch (err) {
+      console.error('Admin test email error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to send test email.' });
     }
   });
 
@@ -5042,6 +5197,8 @@ async function startServer() {
   });
 
   registerSeoRoutes(app);
+
+  registerLinkPreviewRoutes(app);
 
   registerVerificationRoutes(app, {
     requireUserSession: requireUserSession as express.RequestHandler,

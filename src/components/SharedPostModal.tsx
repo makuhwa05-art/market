@@ -16,6 +16,9 @@ import type { MediaAttachment, SocialFeedItem } from '../types';
 import { formatDisplayName } from '../utils/displayName';
 import { formatTimeAgo } from '../utils/whatsapp';
 import { MediaViewerModal } from './MediaViewerModal';
+import { LinkifiedText } from './LinkifiedText';
+import { LinkPreviewCard } from './LinkPreviewCard';
+import { buildInstantWhatsappPreview } from '../utils/linkUtils';
 
 interface SharedPostModalProps {
   item: SocialFeedItem;
@@ -191,10 +194,17 @@ export function SharedPostModal({
           </div>
 
           {item.content && (
-            <p className="text-[15px] text-slate-800 whitespace-pre-line leading-relaxed">
-              {item.content}
+            <p className="text-[15px] text-slate-800 whitespace-pre-line leading-relaxed break-words">
+              <LinkifiedText text={item.content} />
             </p>
           )}
+
+          {(() => {
+            const previewToShow =
+              item.linkPreview ??
+              (item.content ? buildInstantWhatsappPreview(item.content) : null);
+            return previewToShow ? <LinkPreviewCard preview={previewToShow} /> : null;
+          })()}
 
           {mediaList.length > 0 && (
             <div

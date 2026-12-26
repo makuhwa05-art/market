@@ -19,7 +19,9 @@ import {
   sponsorshipPlans,
   users,
 } from '../src/db/schema.ts';
+import nodemailer from 'nodemailer';
 import { hashPassword } from './auth.ts';
+import { buildNotificationEmail } from './emailTemplates.ts';
 import { externalizeImagesArray } from './imageOptimizer.ts';
 import { emitRealtimeEvent } from './realtimeBus.ts';
 import { isUserBlueVerifiedSql } from './verificationService.ts';
@@ -781,50 +783,111 @@ export async function logAudit(params: {
   }
 }
 
+export function getEmailProviderInfo(): {
+  configured: boolean;
+  provider: 'resend' | 'smtp' | 'none';
+  label: string;
+} {
+  const resendKey = (process.env.RESEND_API_KEY ?? '').trim();
+  const emailFrom = (process.env.EMAIL_FROM ?? '').trim();
+  if (resendKey && emailFrom) {
+    return { configured: true, provider: 'resend', label: 'Resend' };
+  }
+  const smtpHost = (process.env.SMTP_HOST ?? '').trim();
+  const smtpUser = (process.env.SMTP_USER ?? '').trim();
+  const smtpPass = (process.env.SMTP_PASS ?? '').trim();
+  if (smtpHost && smtpUser && smtpPass) {
+    return { configured: true, provider: 'smtp', label: 'SMTP' };
+  }
+  return { configured: false, provider: 'none', label: 'Not configured' };
+}
+
 export async function dispatchExternalEmail(params: {
   to: string;
   subject: string;
   text: string;
+  html?: string;
 }): Promise<{ status: 'delivered' | 'skipped_not_configured' | 'failed'; provider: string; detail: string }> {
-  const apiKey = (process.env.RESEND_API_KEY ?? '').trim();
-  const from = (process.env.EMAIL_FROM ?? '').trim();
-  if (!apiKey || !from) {
-    return {
-      status: 'skipped_not_configured',
-      provider: 'resend',
-      detail: 'Email credentials (RESEND_API_KEY / EMAIL_FROM) are not configured.',
-    };
-  }
-  try {
-    const resp = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        subject: params.subject,
-        text: params.text,
-      }),
-    });
-    if (!resp.ok) {
-      const errBody = await resp.text().catch(() => '');
+  const info = getEmailProviderInfo();
+  const emailFrom = (process.env.EMAIL_FROM ?? '').trim();
+
+  if (info.provider === 'resend') {
+    const apiKey = (process.env.RESEND_API_KEY ?? '').trim();
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: emailFrom,
+          to: [params.to],
+          subject: params.subject,
+          text: params.text,
+          ...(params.html ? { html: params.html } : {}),
+        }),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        return {
+          status: 'failed',
+          provider: 'resend',
+          detail: `HTTP ${resp.status}: ${errBody.slice(0, 180)}`,
+        };
+      }
+      return { status: 'delivered', provider: 'resend', detail: 'Email sent via Resend' };
+    } catch (err) {
       return {
         status: 'failed',
         provider: 'resend',
-        detail: `HTTP ${resp.status}: ${errBody.slice(0, 180)}`,
+        detail: err instanceof Error ? err.message : 'Email request failed',
       };
     }
-    return { status: 'delivered', provider: 'resend', detail: 'Email sent via Resend' };
-  } catch (err) {
-    return {
-      status: 'failed',
-      provider: 'resend',
-      detail: err instanceof Error ? err.message : 'Email request failed',
-    };
   }
+
+  if (info.provider === 'smtp') {
+    const host = (process.env.SMTP_HOST ?? '').trim();
+    const portRaw = Number.parseInt((process.env.SMTP_PORT ?? '587').trim(), 10);
+    const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 587;
+    const secureEnv = (process.env.SMTP_SECURE ?? '').trim().toLowerCase();
+    const secure = secureEnv === 'true' || secureEnv === '1' || (secureEnv === '' && port === 465);
+    const user = (process.env.SMTP_USER ?? '').trim();
+    const pass = (process.env.SMTP_PASS ?? '').trim();
+    const from = emailFrom || user;
+
+    try {
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+      });
+      await transporter.sendMail({
+        from,
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        ...(params.html ? { html: params.html } : {}),
+      });
+      return { status: 'delivered', provider: 'smtp', detail: `Email sent via SMTP (${host})` };
+    } catch (err) {
+      return {
+        status: 'failed',
+        provider: 'smtp',
+        detail: err instanceof Error ? err.message : 'SMTP delivery failed',
+      };
+    }
+  }
+
+  return {
+    status: 'skipped_not_configured',
+    provider: 'none',
+    detail: 'Set RESEND_API_KEY + EMAIL_FROM (or SMTP_HOST + SMTP_USER + SMTP_PASS) in server environment secrets.',
+  };
 }
 
 export async function dispatchExternalWhatsApp(params: {
@@ -938,10 +1001,17 @@ export async function notifyUser(params: {
 
     if (shouldTryExternal && targetUser) {
       if (targetUser.email && !targetUser.email.endsWith('@firebase.user')) {
+        const appUrl = (process.env.APP_URL ?? '').trim() || null;
+        const emailContent = buildNotificationEmail({
+          title: params.title,
+          message: params.message,
+          appUrl,
+        });
         const emailRes = await dispatchExternalEmail({
           to: targetUser.email,
-          subject: `BLUEYAD: ${params.title}`,
-          text: `${params.title}\n\n${params.message}\n\n— BLUEYAD (CONNECT. DISCOVER. GROW.)`,
+          subject: emailContent.subject,
+          text: emailContent.text,
+          html: emailContent.html,
         });
         logRows.push({
           notificationId: inserted?.id ?? null,
@@ -1369,10 +1439,17 @@ export async function maybeSendProfilePhotoReminder(
 
     let emailStatus: 'delivered' | 'skipped_not_configured' | 'failed' | 'no_email' = 'no_email';
     if (u.email && !u.email.endsWith('@firebase.user')) {
+      const appUrl = (process.env.APP_URL ?? '').trim() || null;
+      const emailContent = buildNotificationEmail({
+        title: 'Upload a profile photo to rank higher in feeds',
+        message: `${message}\n\nSign in to BLUEYAD and open Profile & Account Settings to upload your photo.`,
+        appUrl,
+      });
       const emailRes = await dispatchExternalEmail({
         to: u.email,
-        subject: 'BLUEYAD: Upload a profile photo to rank higher in feeds',
-        text: `${title}\n\n${message}\n\nSign in to BLUEYAD and open Profile & Account Settings to upload your photo.\n\n— BLUEYAD (CONNECT. DISCOVER. GROW.)`,
+        subject: emailContent.subject,
+        text: emailContent.text,
+        html: emailContent.html,
       });
       emailStatus = emailRes.status;
       logRows.push({

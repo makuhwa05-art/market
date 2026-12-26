@@ -20,6 +20,7 @@ import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { ChatConversationItem, ChatMessageItem } from '../types';
 import { resolveThumbUrl } from '../utils/assetResolver';
 import { formatDisplayName, getDisplayInitials } from '../utils/displayName';
+import { LinkifiedText } from './LinkifiedText';
 
 interface ChatModalProps {
   isOpen: boolean;
@@ -899,7 +900,10 @@ export function ChatModal({ isOpen, initialRecipientId = null, onClose }: ChatMo
                               } ${msg.deliveryState === 'failed' ? 'ring-2 ring-red-400' : ''}`}
                             >
                               <p className="whitespace-pre-wrap break-words">
-                                {showTranslatedText ? translated : msg.originalText}
+                                <LinkifiedText
+                                  text={showTranslatedText ? (translated ?? '') : msg.originalText}
+                                  variant={isMine ? 'onPrimary' : 'default'}
+                                />
                               </p>
 
                               <div

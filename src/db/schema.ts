@@ -407,11 +407,18 @@ export const platformSettings = pgTable('platform_settings', {
 });
 
 export interface PostMediaAttachment {
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'link';
   url: string;
   thumbnailUrl?: string | null;
   mimeType?: string;
   sizeBytes?: number;
+  // Link preview metadata when type === 'link'
+  domain?: string;
+  title?: string;
+  description?: string;
+  image?: string | null;
+  siteName?: string;
+  isWhatsapp?: boolean;
 }
 
 export const socialPosts = pgTable(

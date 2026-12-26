@@ -6,12 +6,15 @@ import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
   idVerificationSubmissions,
+  notificationDeliveryLogs,
   paymentTransactions,
   platformSettings,
   users,
   verificationHistory,
 } from '../src/db/schema.ts';
-import { logAudit, notifyUser, type AdminPermission } from './repository.ts';
+import { dispatchExternalEmail, logAudit, notifyUser, type AdminPermission } from './repository.ts';
+import { buildAccountApprovedEmail } from './emailTemplates.ts';
+import { resolveBaseUrlFromRequest } from './payments.ts';
 import { createRateLimiter, getClientIp } from './security.ts';
 
 type DbUser = typeof users.$inferSelect;
@@ -844,6 +847,7 @@ export function registerVerificationRoutes(
           actorName: admin.fullName,
         });
 
+        const isApprovalOrReinstate = action === 'approve' || action === 'reinstate';
         await notifyUser({
           userId: id,
           title:
@@ -863,7 +867,39 @@ export function registerVerificationRoutes(
                   ? `Your account registration was rejected: ${reason}`
                   : `Your account has been suspended by an administrator: ${reason}`,
           category: 'account',
+          sendExternal: !isApprovalOrReinstate,
         });
+
+        if (isApprovalOrReinstate && updated.email && !updated.email.endsWith('@firebase.user')) {
+          const loginUrl = resolveBaseUrlFromRequest(
+            req.headers.origin as string | undefined,
+            req.headers.host,
+            req.protocol
+          );
+          const approvedMail = buildAccountApprovedEmail({
+            name: updated.fullName,
+            loginUrl,
+            reinstated: action === 'reinstate',
+          });
+          const emailRes = await dispatchExternalEmail({
+            to: updated.email,
+            subject: approvedMail.subject,
+            text: approvedMail.text,
+            html: approvedMail.html,
+          });
+          await db
+            .insert(notificationDeliveryLogs)
+            .values({
+              notificationId: null,
+              userId: updated.id,
+              channel: 'email',
+              recipient: updated.email,
+              status: emailRes.status,
+              provider: emailRes.provider,
+              detail: `Account ${action}: ${emailRes.detail}`,
+            })
+            .catch(() => {});
+        }
 
         await logAudit({
           actorType: 'admin',

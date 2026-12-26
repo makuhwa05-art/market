@@ -53,13 +53,29 @@ import {
 import { createRateLimiter, getClientIp } from './security.ts';
 import { externalizeImageUrl, externalizeImagesArray } from './imageOptimizer.ts';
 import { emitRealtimeEvent } from './realtimeBus.ts';
+import { sanitizeLinkPreviewPayload, type LinkPreviewPayload } from './linkPreview.ts';
 
-function externalizeMediaList(media: PostMediaAttachment[]): PostMediaAttachment[] {
-  return media.map((m) =>
-    m.type === 'video'
-      ? { ...m, thumbnailUrl: externalizeImageUrl(m.thumbnailUrl) }
-      : { ...m, url: externalizeImageUrl(m.url) || m.url }
-  );
+function splitMediaAndLinkPreview(rawMedia: PostMediaAttachment[]): {
+  media: PostMediaAttachment[];
+  linkPreview: LinkPreviewPayload | null;
+} {
+  const media: PostMediaAttachment[] = [];
+  let linkPreview: LinkPreviewPayload | null = null;
+  for (const m of rawMedia) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.type === 'link') {
+      if (!linkPreview) {
+        linkPreview = sanitizeLinkPreviewPayload(m);
+      }
+      continue;
+    }
+    media.push(
+      m.type === 'video'
+        ? { ...m, thumbnailUrl: externalizeImageUrl(m.thumbnailUrl) }
+        : { ...m, url: externalizeImageUrl(m.url) || m.url }
+    );
+  }
+  return { media, linkPreview };
 }
 
 type DbUser = typeof users.$inferSelect;
@@ -134,6 +150,7 @@ export interface UnifiedSocialItem {
   content: string;
   images: string[];
   media: PostMediaAttachment[];
+  linkPreview?: LinkPreviewPayload | null;
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;
@@ -609,7 +626,7 @@ export function registerSocialRoutes(
           : p.imageUrl
             ? [{ type: 'image' as const, url: p.imageUrl }]
             : [];
-        const extMedia = externalizeMediaList(rawMedia);
+        const { media: extMedia, linkPreview } = splitMediaAndLinkPreview(rawMedia);
         combined.push({
           id: `social:${p.id}`,
           itemType: 'social',
@@ -626,6 +643,7 @@ export function registerSocialRoutes(
           content: p.content,
           images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
           media: extMedia,
+          linkPreview,
           createdAt: p.createdAt.toISOString(),
           editedAt: p.editedAt ? p.editedAt.toISOString() : null,
           isSponsored: Boolean(p.isSponsored && (!p.sponsoredUntil || p.sponsoredUntil >= now)),
@@ -1209,6 +1227,20 @@ export function registerSocialRoutes(
         cleanedMedia.push({ type: 'image', url: sanitized });
       }
 
+      const sanitizedLinkPreview = sanitizeLinkPreviewPayload(req.body?.linkPreview);
+      if (sanitizedLinkPreview) {
+        cleanedMedia.push({
+          type: 'link',
+          url: sanitizedLinkPreview.url,
+          domain: sanitizedLinkPreview.domain,
+          title: sanitizedLinkPreview.title,
+          description: sanitizedLinkPreview.description,
+          image: sanitizedLinkPreview.image,
+          siteName: sanitizedLinkPreview.siteName,
+          isWhatsapp: sanitizedLinkPreview.isWhatsapp,
+        });
+      }
+
       if (!content && cleanedMedia.length === 0) {
         res.status(400).json({ error: 'Write a post message or add a photo/video before sharing.' });
         return;
@@ -1241,7 +1273,7 @@ export function registerSocialRoutes(
         summary: `${user.fullName} published a Social post (${location})`,
       });
 
-      const extMedia = externalizeMediaList(cleanedMedia);
+      const { media: extMedia, linkPreview } = splitMediaAndLinkPreview(cleanedMedia);
       const item: UnifiedSocialItem = {
         id: `social:${created.id}`,
         itemType: 'social',
@@ -1258,6 +1290,7 @@ export function registerSocialRoutes(
         content: created.content,
         images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
         media: extMedia,
+        linkPreview,
         createdAt: created.createdAt.toISOString(),
         isSponsored: false,
         likesCount: 0,
@@ -1367,6 +1400,29 @@ export function registerSocialRoutes(
         nextMedia = [{ type: 'image', url: sanitized }, ...nextMedia.filter((m) => m.type === 'video')];
       }
 
+      const existingLinkEntry = Array.isArray(existing.mediaJson)
+        ? existing.mediaJson.find((m) => m && m.type === 'link') ?? null
+        : null;
+
+      if (req.body?.linkPreview !== undefined) {
+        nextMedia = nextMedia.filter((m) => m.type !== 'link');
+        const sanitizedLink = sanitizeLinkPreviewPayload(req.body.linkPreview);
+        if (sanitizedLink) {
+          nextMedia.push({
+            type: 'link',
+            url: sanitizedLink.url,
+            domain: sanitizedLink.domain,
+            title: sanitizedLink.title,
+            description: sanitizedLink.description,
+            image: sanitizedLink.image,
+            siteName: sanitizedLink.siteName,
+            isWhatsapp: sanitizedLink.isWhatsapp,
+          });
+        }
+      } else if (existingLinkEntry && !nextMedia.some((m) => m.type === 'link')) {
+        nextMedia.push(existingLinkEntry);
+      }
+
       const nextPrimaryImage = nextMedia.find((m) => m.type === 'image')?.url ?? null;
 
       if (!content && nextMedia.length === 0) {
@@ -1412,7 +1468,7 @@ export function registerSocialRoutes(
         summary: `${user.fullName} edited social post #${id}`,
       });
 
-      const extMedia = externalizeMediaList(nextMedia);
+      const { media: extMedia, linkPreview } = splitMediaAndLinkPreview(nextMedia);
       const item: UnifiedSocialItem = {
         id: `social:${updated.id}`,
         itemType: 'social',
@@ -1429,6 +1485,7 @@ export function registerSocialRoutes(
         content: updated.content,
         images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
         media: extMedia,
+        linkPreview,
         createdAt: updated.createdAt.toISOString(),
         editedAt: updated.editedAt ? updated.editedAt.toISOString() : now.toISOString(),
         isSponsored: Boolean(updated.isSponsored),
@@ -1530,7 +1587,7 @@ export function registerSocialRoutes(
       res.json({
         posts: rows.map((r) => {
           const p = r.post;
-          const media = externalizeMediaList(
+          const { media, linkPreview } = splitMediaAndLinkPreview(
             Array.isArray(p.mediaJson) && p.mediaJson.length > 0
               ? p.mediaJson
               : p.imageUrl
@@ -1548,6 +1605,7 @@ export function registerSocialRoutes(
             content: p.content,
             images: media.filter((m) => m.type === 'image').map((m) => m.url),
             media,
+            linkPreview,
             likesCount: p.likesCount,
             commentsCount: p.commentsCount,
             sharesCount: p.sharesCount,
@@ -2202,7 +2260,7 @@ export function registerSocialRoutes(
           createdAt: member.createdAt,
         },
         posts: userPosts.map((p) => {
-          const media = externalizeMediaList(
+          const { media, linkPreview } = splitMediaAndLinkPreview(
             Array.isArray(p.mediaJson) && p.mediaJson.length > 0
               ? p.mediaJson
               : p.imageUrl
@@ -2228,6 +2286,7 @@ export function registerSocialRoutes(
             content: p.content,
             images: media.filter((m) => m.type === 'image').map((m) => m.url),
             media,
+            linkPreview,
             createdAt: p.createdAt.toISOString(),
             editedAt: p.editedAt ? p.editedAt.toISOString() : null,
             isSponsored: false,
@@ -2703,7 +2762,7 @@ export function registerSocialRoutes(
           walletBalanceUsd: Number(user.walletBalanceUsd ?? 0),
         },
         myPosts: myPosts.map((p) => {
-          const media = externalizeMediaList(
+          const { media, linkPreview } = splitMediaAndLinkPreview(
             Array.isArray(p.mediaJson) && p.mediaJson.length > 0
               ? p.mediaJson
               : p.imageUrl
@@ -2726,6 +2785,7 @@ export function registerSocialRoutes(
             content: p.content,
             images: media.filter((m) => m.type === 'image').map((m) => m.url),
             media,
+            linkPreview,
             createdAt: p.createdAt.toISOString(),
             editedAt: p.editedAt ? p.editedAt.toISOString() : null,
             isSponsored: Boolean(p.isSponsored),

@@ -17,6 +17,7 @@ import {
 import type { MediaAttachment, ReactionType, SocialFeedItem } from '../types';
 import { resolveAssetUrl } from '../utils/assetResolver';
 import { formatTimeAgo } from '../utils/whatsapp';
+import { LinkifiedText } from './LinkifiedText';
 
 interface ReelsFeedProps {
   items: SocialFeedItem[];
@@ -302,8 +303,8 @@ function ReelCard({
         </div>
 
         {item.content && (
-          <p className="text-xs sm:text-sm text-slate-200 line-clamp-2 leading-relaxed pr-12">
-            {item.content}
+          <p className="text-xs sm:text-sm text-slate-200 line-clamp-2 leading-relaxed pr-12 break-words">
+            <LinkifiedText text={item.content} variant="onDark" />
           </p>
         )}
       </div>

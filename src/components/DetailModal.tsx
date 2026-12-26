@@ -29,6 +29,7 @@ import {
 } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { MediaViewerModal } from './MediaViewerModal';
+import { LinkifiedText } from './LinkifiedText';
 
 export type DetailSelection =
   | { type: 'job'; item: JobListing }
@@ -435,16 +436,16 @@ export function DetailModal({
                   </p>
                 )}
                 {translateError && <p className="text-xs text-red-600">{translateError}</p>}
-                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
+                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed break-words">
+                  <LinkifiedText text={showTranslated && translatedDesc ? translatedDesc : selection.item.description} />
                 </p>
               </div>
               <div className="pt-3 border-t border-slate-100 space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Requirements
                 </h3>
-                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {showTranslated && translatedReq ? translatedReq : selection.item.requirements}
+                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed break-words">
+                  <LinkifiedText text={showTranslated && translatedReq ? translatedReq : selection.item.requirements} />
                 </p>
               </div>
             </div>
@@ -493,8 +494,8 @@ export function DetailModal({
                   </p>
                 )}
                 {translateError && <p className="text-xs text-red-600">{translateError}</p>}
-                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
+                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed break-words">
+                  <LinkifiedText text={showTranslated && translatedDesc ? translatedDesc : selection.item.description} />
                 </p>
               </div>
             </div>
@@ -557,8 +558,8 @@ export function DetailModal({
                   </p>
                 )}
                 {translateError && <p className="text-xs text-red-600">{translateError}</p>}
-                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {showTranslated && translatedDesc ? translatedDesc : selection.item.description}
+                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed break-words">
+                  <LinkifiedText text={showTranslated && translatedDesc ? translatedDesc : selection.item.description} />
                 </p>
               </div>
             </div>

@@ -198,7 +198,6 @@ function MainApp({
   const [metaLoaded, setMetaLoaded] = useState(false);
   const [splashMinElapsed, setSplashMinElapsed] = useState(false);
   const [splashVisible, setSplashVisible] = useState(true);
-  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
 
   // Profile / Account Dropdown Menu
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -1531,78 +1530,6 @@ function MainApp({
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 md:pb-12 space-y-5">
-        {!welcomeDismissed && (
-          <section
-            aria-label="Welcome message"
-            className="bg-white border border-[#E5EAF1] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          >
-            <div className="flex items-start gap-3.5 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-[#1877F2] text-white flex items-center justify-center shrink-0 overflow-hidden">
-                {meta.siteLogo ? (
-                  <img
-                    src={meta.siteLogo}
-                    alt={siteTitle}
-                    className="w-full h-full object-contain p-1"
-                  />
-                ) : (
-                  <Sparkles className="w-5 h-5" aria-hidden="true" />
-                )}
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="font-display text-sm sm:text-base font-bold text-[#14213D]">
-                    {user
-                      ? `Welcome back, ${formatDisplayName(user.fullName)} — ${siteTitle}`
-                      : `Welcome to ${siteTitle}`}
-                  </h2>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
-                    {siteTagline}
-                  </span>
-                </div>
-                <p className="text-xs sm:text-sm text-[#64748B] leading-relaxed">
-                  {user ? (
-                    <>
-                      {siteDescription} Discover Social updates, Singles, Jobs, Houses &amp;
-                      Marketplace from one unified account.
-                    </>
-                  ) : (
-                    `${siteDescription} Connect with people, discover jobs, browse rentals, and meet genuine singles.`
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {!user ? (
-                <button
-                  type="button"
-                  onClick={() => openAccountModal('profile')}
-                  className="min-h-[40px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                >
-                  Sign In / Join
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => openAccountModal('profile', undefined, true)}
-                  className="min-h-[40px] px-3 rounded-lg border border-[#E5EAF1] hover:bg-[#F7F9FC] text-xs font-semibold text-[#14213D] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Wallet className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
-                  Wallet: ${Number(user.walletBalanceUsd ?? 0).toFixed(2)}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setWelcomeDismissed(true)}
-                aria-label="Dismiss welcome message"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#14213D] hover:bg-[#F7F9FC] shrink-0"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
-        )}
-
         {!online && (
           <div
             role="status"

@@ -628,9 +628,13 @@ export function AdminDashboard({
     logs: NotificationDeliveryLogItem[];
     integrations: {
       emailConfigured: boolean;
+      emailProvider?: 'resend' | 'smtp' | 'none';
+      emailProviderLabel?: string;
       whatsappConfigured: boolean;
     };
   } | null>(null);
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [testEmailStatus, setTestEmailStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     fetch('/api/admin/status')
@@ -675,6 +679,35 @@ export function AdminDashboard({
   const adminHeaders = useCallback((): Record<string, string> => {
     return adminToken ? { Authorization: `Bearer ${adminToken}` } : {};
   }, [adminToken]);
+
+  const handleSendTestEmail = useCallback(async () => {
+    if (testEmailBusy) return;
+    setTestEmailBusy(true);
+    setTestEmailStatus(null);
+    try {
+      const res = await fetch('/api/admin/email/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setTestEmailStatus({
+          ok: false,
+          text: data.error || 'Could not send test email.',
+        });
+      } else {
+        setTestEmailStatus({
+          ok: true,
+          text: data.message || 'Test email sent successfully.',
+        });
+      }
+    } catch {
+      setTestEmailStatus({ ok: false, text: 'Network error while sending test email.' });
+    } finally {
+      setTestEmailBusy(false);
+    }
+  }, [testEmailBusy, adminHeaders]);
 
   const loadSectionData = useCallback(async () => {
     if (!adminToken) return;
@@ -6408,7 +6441,12 @@ export function AdminDashboard({
                               : 'text-amber-700'
                           }`}
                         >
-                          Email (Resend):{' '}
+                          Email
+                          {notificationLogsData?.integrations.emailConfigured &&
+                          notificationLogsData?.integrations.emailProviderLabel
+                            ? ` (${notificationLogsData.integrations.emailProviderLabel})`
+                            : ''}
+                          :{' '}
                           {notificationLogsData?.integrations.emailConfigured
                             ? 'Configured'
                             : 'Credentials Needed'}
@@ -6425,6 +6463,16 @@ export function AdminDashboard({
                             ? 'Configured'
                             : 'Credentials Needed'}
                         </span>
+                        {hasPerm('manage_settings') && (
+                          <button
+                            type="button"
+                            onClick={handleSendTestEmail}
+                            disabled={testEmailBusy}
+                            className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#14213D] disabled:opacity-50"
+                          >
+                            {testEmailBusy ? 'Sending…' : 'Send Test Email'}
+                          </button>
+                        )}
                         <select
                           value={notificationChannelFilter}
                           onChange={(e) =>
@@ -6441,6 +6489,24 @@ export function AdminDashboard({
                         </select>
                       </div>
                     </div>
+                    {testEmailStatus && (
+                      <div
+                        className={`px-4 py-2 text-xs border-b border-slate-100 flex items-center justify-between gap-2 ${
+                          testEmailStatus.ok
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        <span>{testEmailStatus.text}</span>
+                        <button
+                          type="button"
+                          onClick={() => setTestEmailStatus(null)}
+                          className="text-current opacity-70 hover:opacity-100 font-semibold"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
                     <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
                       {!notificationLogsData || notificationLogsData.logs.length === 0 ? (
                         <p className="p-6 text-center text-xs text-slate-500">

@@ -30,6 +30,9 @@ import type { DetailSelection } from './DetailModal';
 import { ListingImage } from './ListingImage';
 import { MediaViewerModal } from './MediaViewerModal';
 import { VideoPlayer } from './VideoPlayer';
+import { LinkifiedText } from './LinkifiedText';
+import { LinkPreviewCard } from './LinkPreviewCard';
+import { buildInstantWhatsappPreview } from '../utils/linkUtils';
 
 interface PublicProfileModalProps {
   userId: number | null;
@@ -365,8 +368,8 @@ export function PublicProfileModal({
                     )}
 
                     {data.profile.bio ? (
-                      <p className="text-sm text-[#14213D] leading-relaxed pt-1 whitespace-pre-line">
-                        {data.profile.bio}
+                      <p className="text-sm text-[#14213D] leading-relaxed pt-1 whitespace-pre-line break-words">
+                        <LinkifiedText text={data.profile.bio} />
                       </p>
                     ) : (
                       <p className="text-xs text-[#64748B] pt-1">
@@ -481,10 +484,18 @@ export function PublicProfileModal({
                               </span>
                             </div>
                             {post.content && (
-                              <p className="text-sm text-[#14213D] whitespace-pre-line leading-relaxed">
-                                {post.content}
+                              <p className="text-sm text-[#14213D] whitespace-pre-line leading-relaxed break-words">
+                                <LinkifiedText text={post.content} />
                               </p>
                             )}
+                            {(() => {
+                              const previewToShow =
+                                post.linkPreview ??
+                                (post.content ? buildInstantWhatsappPreview(post.content) : null);
+                              return previewToShow ? (
+                                <LinkPreviewCard preview={previewToShow} compact />
+                              ) : null;
+                            })()}
                             {mediaList.length > 0 && (
                               <div className={`grid gap-2 ${mediaList.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
                                 {mediaList.map((m, idx) =>

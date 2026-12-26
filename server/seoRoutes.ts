@@ -15,8 +15,10 @@ import {
 } from '../src/db/schema.ts';
 import { buildProfilePath, formatDisplayName, parseProfileUserIdFromPath } from '../src/utils/displayName.ts';
 import { externalizeImageUrl, externalizeImagesArray } from './imageOptimizer.ts';
-import type { MediaAttachment } from '../src/types.ts';
+import type { LinkPreviewData, MediaAttachment } from '../src/types.ts';
+import type { PostMediaAttachment } from '../src/db/schema.ts';
 import { isUserAccountApproved, isUserBlueVerifiedSql } from './verificationService.ts';
+import { sanitizeLinkPreviewPayload } from './linkPreview.ts';
 
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 const INLINE_CACHE_DIR = path.resolve(DATA_ROOT, 'media-cache');
@@ -26,12 +28,27 @@ const SAFE_INLINE_FILE_RE = /^[a-f0-9]{24,64}\.(jpg|jpeg|png|webp|gif|avif)$/i;
 const SAFE_UPLOAD_FILE_RE = /^[a-f0-9-]{16,64}\.(jpg|jpeg|png|webp)$/i;
 const SAFE_ASSET_FILE_RE = /^[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i;
 
-function externalizeMediaList(media: MediaAttachment[]): MediaAttachment[] {
-  return media.map((m) =>
-    m.type === 'video'
-      ? { ...m, thumbnailUrl: externalizeImageUrl(m.thumbnailUrl) }
-      : { ...m, url: externalizeImageUrl(m.url) || m.url }
-  );
+function splitExternalizedMedia(raw: PostMediaAttachment[]): {
+  media: MediaAttachment[];
+  linkPreview: LinkPreviewData | null;
+} {
+  const media: MediaAttachment[] = [];
+  let linkPreview: LinkPreviewData | null = null;
+  for (const m of raw) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.type === 'link') {
+      if (!linkPreview) {
+        linkPreview = sanitizeLinkPreviewPayload(m);
+      }
+      continue;
+    }
+    media.push(
+      m.type === 'video'
+        ? { type: 'video', url: m.url, thumbnailUrl: externalizeImageUrl(m.thumbnailUrl), mimeType: m.mimeType, sizeBytes: m.sizeBytes }
+        : { type: 'image', url: externalizeImageUrl(m.url) || m.url, mimeType: m.mimeType, sizeBytes: m.sizeBytes }
+    );
+  }
+  return { media, linkPreview };
 }
 
 interface OpenGraphMeta {
@@ -142,12 +159,18 @@ function extractSocialMediaImage(post: typeof socialPosts.$inferSelect): string 
   const media = Array.isArray(post.mediaJson) ? post.mediaJson : [];
   for (const m of media) {
     if (m && typeof m === 'object') {
-      const rec = m as { type?: string; url?: string; thumbnailUrl?: string | null };
+      const rec = m as { type?: string; url?: string; thumbnailUrl?: string | null; image?: string | null };
       if (rec.type === 'image' && rec.url) return rec.url;
       if (rec.type === 'video' && rec.thumbnailUrl) return rec.thumbnailUrl;
     }
   }
   if (post.imageUrl) return post.imageUrl;
+  for (const m of media) {
+    if (m && typeof m === 'object') {
+      const rec = m as { type?: string; image?: string | null };
+      if (rec.type === 'link' && rec.image) return rec.image;
+    }
+  }
   return null;
 }
 
@@ -721,7 +744,7 @@ export function registerSeoRoutes(app: express.Express): void {
             : p.imageUrl
               ? [{ type: 'image' as const, url: p.imageUrl }]
               : [];
-        const extMedia = externalizeMediaList(rawMedia);
+        const { media: extMedia, linkPreview } = splitExternalizedMedia(rawMedia);
         res.json({
           item: {
             id: `social:${p.id}`,
@@ -739,6 +762,7 @@ export function registerSeoRoutes(app: express.Express): void {
             content: p.content,
             images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
             media: extMedia,
+            linkPreview,
             createdAt: p.createdAt.toISOString(),
             editedAt: p.editedAt ? p.editedAt.toISOString() : null,
             isSponsored: Boolean(p.isSponsored && (!p.sponsoredUntil || p.sponsoredUntil >= new Date())),

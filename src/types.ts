@@ -15,6 +15,16 @@ export type FeedSortMode = 'recommended' | 'latest' | 'most_viewed' | 'popular';
 export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'support';
 export type ReactionSummary = Record<ReactionType, number>;
 
+export interface LinkPreviewData {
+  url: string;
+  domain: string;
+  title: string;
+  description: string;
+  image: string | null;
+  siteName: string;
+  isWhatsapp?: boolean;
+}
+
 export interface MediaAttachment {
   type: 'image' | 'video';
   url: string;
@@ -41,6 +51,7 @@ export interface SocialFeedItem {
   content: string;
   images: string[];
   media?: MediaAttachment[];
+  linkPreview?: LinkPreviewData | null;
   createdAt: string;
   editedAt?: string | null;
   isSponsored: boolean;

@@ -62,6 +62,13 @@ import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
 import { ReelsFeed } from './ReelsFeed';
 import { VideoPlayer } from './VideoPlayer';
+import { LinkifiedText } from './LinkifiedText';
+import {
+  LinkPreviewCard,
+  LinkPreviewSkeleton,
+  useAutoLinkPreview,
+} from './LinkPreviewCard';
+import { buildInstantWhatsappPreview } from '../utils/linkUtils';
 import type { DetailSelection } from './DetailModal';
 
 interface SocialFeedProps {
@@ -371,6 +378,10 @@ export function SocialFeed({
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  // Automatic link previews when typing/pasting links in composer or edit box
+  const composerLinkPreview = useAutoLinkPreview(postContent);
+  const editLinkPreview = useAutoLinkPreview(editingPostId !== null ? editContent : '');
 
   // Fullscreen MediaViewerModal & On-Demand Translation & View Deduplication state
   const [lightbox, setLightbox] = useState<{
@@ -861,6 +872,7 @@ export function SocialFeed({
           category: postCategory,
           media: postMedia,
           imageUrl: postMedia.find((m) => m.type === 'image')?.url ?? null,
+          linkPreview: composerLinkPreview.preview ?? null,
         }),
       });
       const data = await res.json();
@@ -870,6 +882,7 @@ export function SocialFeed({
       }
       setPostContent('');
       setPostMedia([]);
+      composerLinkPreview.resetPreview(null);
       setComposerSuccess('Your post is live on BLUEYAD Social!');
       loadQuotas();
       setTimeout(() => setComposerSuccess(''), 3500);
@@ -917,6 +930,7 @@ export function SocialFeed({
         ? item.media
         : item.images.map((url) => ({ type: 'image' as const, url }));
     setEditMedia(existingMedia);
+    editLinkPreview.resetPreview(item.linkPreview ?? null);
     setEditError('');
     setConfirmDeleteId(null);
   };
@@ -1019,6 +1033,7 @@ export function SocialFeed({
           location: editLoc.city || 'Harare',
           media: editMedia,
           imageUrl: editMedia.find((m) => m.type === 'image')?.url ?? null,
+          linkPreview: editLinkPreview.preview ?? null,
         }),
       });
       const data = await res.json();
@@ -1039,11 +1054,13 @@ export function SocialFeed({
                 location: updated.location,
                 images: updated.images,
                 media: updated.media,
+                linkPreview: updated.linkPreview ?? null,
                 editedAt: updated.editedAt ?? new Date().toISOString(),
               }
             : x
         )
       );
+      editLinkPreview.resetPreview(null);
       setEditingPostId(null);
     } catch {
       setEditError('Network error saving post changes.');
@@ -1675,6 +1692,14 @@ export function SocialFeed({
               </div>
             </div>
 
+            {composerLinkPreview.loading && <LinkPreviewSkeleton />}
+            {!composerLinkPreview.loading && composerLinkPreview.preview && (
+              <LinkPreviewCard
+                preview={composerLinkPreview.preview}
+                onRemove={composerLinkPreview.dismissPreview}
+              />
+            )}
+
             {postMedia.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {postMedia.map((media, idx) => (
@@ -2077,7 +2102,9 @@ export function SocialFeed({
                                 </span>
                                 <span className="text-[11px] text-[#64748B]">{formatTimeAgo(c.createdAt)}</span>
                               </div>
-                              <p className="text-xs text-[#14213D] mt-0.5">{c.content}</p>
+                              <p className="text-xs text-[#14213D] mt-0.5 break-words">
+                                <LinkifiedText text={c.content} />
+                              </p>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2103,7 +2130,9 @@ export function SocialFeed({
                                   </span>
                                   <span className="text-[11px] text-[#64748B]">{formatTimeAgo(reply.createdAt)}</span>
                                 </div>
-                                <p className="text-xs text-[#14213D] mt-0.5">{reply.content}</p>
+                                <p className="text-xs text-[#14213D] mt-0.5 break-words">
+                                  <LinkifiedText text={reply.content} />
+                                </p>
                               </div>
                             </div>
                           ))}
@@ -2375,6 +2404,13 @@ export function SocialFeed({
                         placeholder="Update your post text..."
                         className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5EAF1] text-sm text-[#14213D] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
+                      {editLinkPreview.loading && <LinkPreviewSkeleton />}
+                      {!editLinkPreview.loading && editLinkPreview.preview && (
+                        <LinkPreviewCard
+                          preview={editLinkPreview.preview}
+                          onRemove={editLinkPreview.dismissPreview}
+                        />
+                      )}
                       {editMedia.length > 0 && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {editMedia.map((m, idx) => (
@@ -2554,10 +2590,14 @@ export function SocialFeed({
 
                         {item.content && (
                           <div className="space-y-1.5">
-                            <p className="text-sm text-[#14213D] leading-relaxed whitespace-pre-line">
-                              {trState?.showTranslated && trState.translated
-                                ? trState.translated
-                                : item.content}
+                            <p className="text-sm text-[#14213D] leading-relaxed whitespace-pre-line break-words">
+                              <LinkifiedText
+                                text={
+                                  trState?.showTranslated && trState.translated
+                                    ? trState.translated
+                                    : item.content
+                                }
+                              />
                             </p>
                             <div className="flex flex-wrap items-center gap-2">
                               <button
@@ -2584,6 +2624,17 @@ export function SocialFeed({
                             </div>
                           </div>
                         )}
+
+                        {(() => {
+                          const previewToShow =
+                            item.linkPreview ??
+                            (item.content ? buildInstantWhatsappPreview(item.content) : null);
+                          return previewToShow ? (
+                            <div className="pt-1">
+                              <LinkPreviewCard preview={previewToShow} />
+                            </div>
+                          ) : null;
+                        })()}
                       </div>
 
                       {/* Card Media (Uncropped object-contain photos + Lazy video player + Fullscreen gallery) */}
@@ -2995,8 +3046,8 @@ export function SocialFeed({
                                         {formatTimeAgo(c.createdAt)}
                                       </span>
                                     </div>
-                                    <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed">
-                                      {c.content}
+                                    <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed break-words">
+                                      <LinkifiedText text={c.content} />
                                     </p>
                                     <button
                                       type="button"
@@ -3035,8 +3086,8 @@ export function SocialFeed({
                                           {formatTimeAgo(reply.createdAt)}
                                         </span>
                                       </div>
-                                      <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed">
-                                        {reply.content}
+                                      <p className="text-xs text-[#14213D] mt-0.5 leading-relaxed break-words">
+                                        <LinkifiedText text={reply.content} />
                                       </p>
                                     </div>
                                   </div>

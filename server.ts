@@ -1317,7 +1317,7 @@ async function startServer() {
 
       const { rawToken, tokenHash } = generateResetToken();
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + 1000 * 60 * 30); // 30 minutes
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 120); // 2 hours
 
       await db.transaction(async (tx) => {
         // Invalidate any prior unused reset tokens for this user
@@ -2915,7 +2915,7 @@ async function startServer() {
 
       const { rawToken, tokenHash } = generateResetToken();
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + 1000 * 60 * 30);
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 120); // 2 hours
 
       await db.transaction(async (tx) => {
         await tx
@@ -5147,7 +5147,7 @@ async function startServer() {
 
       const { rawToken, tokenHash } = generateResetToken();
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + 1000 * 60 * 60); // 1 hour
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 120); // 2 hours
 
       await db.transaction(async (tx) => {
         await tx

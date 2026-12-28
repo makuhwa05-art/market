@@ -2471,7 +2471,7 @@ export function AdminDashboard({
               {adminRecoveryStep === 'request' ? (
                 <form onSubmit={handleAdminForgotPassword} className="space-y-3.5">
                   <p className="text-xs text-slate-600">
-                    Enter your administrator email address to issue a single-use recovery link (valid for 30 minutes).
+                    Enter your administrator email address to issue a single-use recovery link (valid for 2 hours).
                   </p>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">

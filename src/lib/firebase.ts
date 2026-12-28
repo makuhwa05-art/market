@@ -61,6 +61,10 @@ export function mapFirebaseAuthError(err: unknown, fallback = 'Authentication fa
       return 'Choose a stronger password (at least 6 characters).';
     case 'auth/missing-email':
       return 'Please enter your email address first.';
+    case 'auth/expired-action-code':
+      return 'This Firebase reset link has expired. Firebase limits reset links to 1 hour—request a new link and open only the newest email right away.';
+    case 'auth/invalid-action-code':
+      return 'This Firebase reset link was already used, replaced by a newer request, or pre-opened by an email scanner. Please request a fresh link and open only the newest one.';
     default:
       return rawMsg || fallback;
   }

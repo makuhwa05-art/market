@@ -835,7 +835,7 @@ export function AuthProfileModal({
         return;
       }
       setSuccessMsg(
-        'If a Firebase Email/Password account exists for that address, a reset link has been sent to your inbox.'
+        'If a Firebase Email/Password account exists for that address, a reset link has been sent. Firebase links expire after 1 hour and only the newest email works—open it right away.'
       );
     } finally {
       setFirebaseResetBusy(false);
@@ -1396,7 +1396,7 @@ export function AuthProfileModal({
                           <h3 className="text-sm font-bold text-[#14213D]">Recover Your Account</h3>
                         </div>
                         <p className="text-xs text-[#64748B]">
-                          Enter your registered email to issue a single-use reset link and code (valid for 30 minutes). For privacy, we never confirm whether an email exists.
+                          Enter your registered email to issue a single-use reset link and code (valid for 2 hours). For privacy, we never confirm whether an email exists.
                         </p>
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">

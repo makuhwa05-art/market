@@ -108,13 +108,13 @@ export function buildPasswordResetEmail(params: {
     '',
     `We received a request to reset your BLUEYAD ${roleLabel}password.`,
     '',
-    `Reset link (valid for 30 minutes):`,
+    `Reset link (valid for 2 hours):`,
     params.resetUrl,
     '',
     `Or paste this one-time recovery code:`,
     params.resetCode,
     '',
-    'If you did not request a password reset, you can safely ignore this email—your account remains secure.',
+    'If you requested more than one reset email, please use only the newest one. If you did not request a password reset, you can safely ignore this email—your account remains secure.',
     '',
     '— BLUEYAD (CONNECT. DISCOVER. GROW.)',
   ].join('\n');
@@ -124,7 +124,7 @@ export function buildPasswordResetEmail(params: {
       Hi <strong>${escapeHtml(safeName)}</strong>,
     </p>
     <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#334155;">
-      We received a request to reset your BLUEYAD ${escapeHtml(roleLabel)}password. Click the button below within the next <strong>30 minutes</strong> to choose a new password.
+      We received a request to reset your BLUEYAD ${escapeHtml(roleLabel)}password. Click the button below within the next <strong>2 hours</strong> to choose a new password. If you requested multiple emails, use only the most recent one.
     </p>
     <p style="margin:18px 0 8px 0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;">
       One-Time Recovery Code
@@ -134,13 +134,13 @@ export function buildPasswordResetEmail(params: {
     </div>`;
 
   const html = wrapEmailLayout({
-    preheader: 'Use this link to reset your BLUEYAD password (expires in 30 minutes).',
+    preheader: 'Use this link to reset your BLUEYAD password (expires in 2 hours).',
     heading: params.isAdmin ? 'Admin Password Reset' : 'Reset Your Password',
     bodyHtml,
     ctaLabel: 'Reset Password',
     ctaUrl: params.resetUrl,
     footerNote:
-      'For your security, this link expires in 30 minutes and can only be used once. If you did not request this reset, you can safely ignore this email.',
+      'For your security, this link expires in 2 hours and can only be used once. If you did not request this reset, you can safely ignore this email.',
   });
 
   return { subject, text, html };

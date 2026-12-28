@@ -1,3 +1,54 @@
+export type WhatsAppPostCategory = 'social' | 'singles' | 'property' | 'job' | 'market';
+
+export const WHATSAPP_MESSAGES: Record<WhatsAppPostCategory, string> = {
+  social: 'Hi I Saw your Number On Blueyad',
+  singles: 'Hi I Saw your Number On Blueyad',
+  property: 'Hi I Saw your Property on Blueyad',
+  job: 'Hi I Saw your Job on Blueyad',
+  market: 'Hi I got Your Number from Blueyad...',
+};
+
+export const STANDARD_WHATSAPP_MESSAGE = WHATSAPP_MESSAGES.social;
+
+export const WHATSAPP_CHAT_BUTTON_LABEL = 'CHAT ON WHATSAPP';
+
+export function detectWhatsAppCategory(
+  typeOrCategory?: string | null,
+  extraLabel?: string | null
+): WhatsAppPostCategory {
+  const primary = String(typeOrCategory || '').trim().toLowerCase();
+  if (primary === 'house' || primary === 'property' || primary === 'properties') return 'property';
+  if (primary === 'job' || primary === 'jobs') return 'job';
+  if (primary === 'single' || primary === 'singles' || primary === 'dating') return 'singles';
+  if (primary === 'market' || primary === 'marketplace') return 'market';
+
+  const combined = `${primary} ${String(extraLabel || '').trim().toLowerCase()}`.trim();
+  if (!combined) return 'social';
+
+  if (/\b(property|properties|house|houses|room|rooms|land|rent|rental|sale|flat|apartment|cottage|commercial|stand|stands)\b|real\s*estate/i.test(combined)) {
+    return 'property';
+  }
+  if (/\b(job|jobs|vacancy|vacancies|recruit|recruitment|career|careers|hiring|employment)\b/i.test(combined)) {
+    return 'job';
+  }
+  if (/\b(single|singles|dating|relationship|match|matches)\b/i.test(combined)) {
+    return 'singles';
+  }
+  if (/\b(market|marketplace|product|products|service|services|advert|adverts|shop|store|buy|sell|vehicle|vehicles|phone|phones|electronic|electronics|fashion|furniture|farm|solar)\b/i.test(combined)) {
+    return 'market';
+  }
+
+  return 'social';
+}
+
+export function getWhatsAppMessageForCategory(
+  typeOrCategory?: string | null,
+  extraLabel?: string | null
+): string {
+  const category = detectWhatsAppCategory(typeOrCategory, extraLabel);
+  return WHATSAPP_MESSAGES[category];
+}
+
 /**
  * Converts Zimbabwean phone numbers into standard international +263 format.
  * Examples:
@@ -37,86 +88,134 @@ export function isValidZimbabwePhone(input: string): boolean {
   return /^\+263\d{8,10}$/.test(normalized);
 }
 
-export function isValidWhatsAppPhone(input: string): boolean {
-  const cleaned = String(input || '').replace(/[^\d+]/g, '');
-  if (!cleaned) return false;
-  if (cleaned.startsWith('+')) {
-    return /^\+\d{8,15}$/.test(cleaned);
+/**
+ * Normalizes Zimbabwe (+263) and international WhatsApp/phone numbers.
+ * Strips spaces, brackets, dashes, dots, and handles leading "00" prefix.
+ */
+export function normalizeInternationalPhone(input: string): string {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  const hasPlus = raw.startsWith('+');
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+
+  if (hasPlus) {
+    if (digits.startsWith('2630') && digits.length >= 12) {
+      digits = '263' + digits.slice(4);
+    }
+    return `+${digits}`;
   }
-  const normalized = normalizeZimbabwePhone(cleaned);
-  return /^\+263\d{8,10}$/.test(normalized);
+
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+    if (digits.startsWith('2630') && digits.length >= 12) {
+      digits = '263' + digits.slice(4);
+    }
+    return digits ? `+${digits}` : '';
+  }
+
+  if (digits.startsWith('263')) {
+    const rest = digits.slice(3);
+    if (rest.startsWith('0')) {
+      digits = '263' + rest.slice(1);
+    }
+    return `+${digits}`;
+  }
+
+  // Local Zimbabwe format (e.g. 0771234567 or 771234567)
+  if ((digits.startsWith('0') && digits.length >= 9 && digits.length <= 10) || /^[78]\d{8}$/.test(digits)) {
+    return normalizeZimbabwePhone(digits);
+  }
+
+  // International number provided without "+" (e.g. 27821234567, 447700900077, 15551234567)
+  if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith('0')) {
+    return `+${digits}`;
+  }
+
+  return normalizeZimbabwePhone(digits);
+}
+
+export function isValidWhatsAppPhone(input: string): boolean {
+  const normalized = normalizeInternationalPhone(input);
+  return /^\+[1-9]\d{7,14}$/.test(normalized);
 }
 
 export function formatZimbabwePhoneDisplay(phone: string): string {
   if (!phone) return 'Not set';
-  const normalized = normalizeZimbabwePhone(phone);
+  const normalized = normalizeInternationalPhone(phone);
   if (normalized.startsWith('+263') && normalized.length === 13) {
     return `+263 ${normalized.slice(4, 6)} ${normalized.slice(6, 9)} ${normalized.slice(9)}`;
   }
   return normalized || phone;
 }
 
-export function buildWhatsAppUrl(phone: string, message: string): string {
-  const cleaned = String(phone || '').replace(/[^\d+]/g, '');
-  const normalized = cleaned.startsWith('+') ? cleaned : normalizeZimbabwePhone(phone);
+export function buildWhatsAppUrl(phone: string, message: string = STANDARD_WHATSAPP_MESSAGE): string {
+  const normalized = normalizeInternationalPhone(phone);
   const digitsOnly = normalized.replace(/^\+/, '');
   return `https://wa.me/${digitsOnly}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildSafeWhatsAppUrl(phone: string | null | undefined, message: string): string | null {
+export function buildSafeWhatsAppUrl(
+  phone: string | null | undefined,
+  message: string = STANDARD_WHATSAPP_MESSAGE
+): string | null {
   if (!phone || !isValidWhatsAppPhone(phone)) return null;
-  const cleaned = String(phone).replace(/[^\d+]/g, '');
-  const normalized = cleaned.startsWith('+') ? cleaned : normalizeZimbabwePhone(cleaned);
+  const normalized = normalizeInternationalPhone(phone);
   const digitsOnly = normalized.replace(/^\+/, '');
-  if (!/^\d{8,15}$/.test(digitsOnly)) return null;
+  if (!/^[1-9]\d{7,14}$/.test(digitsOnly)) return null;
   return `https://wa.me/${digitsOnly}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildDirectWhatsAppUrl(phone: string, message: string): string {
-  const cleaned = String(phone || '').replace(/[^\d+]/g, '');
-  const digitsOnly = cleaned.startsWith('+')
-    ? cleaned.slice(1)
-    : normalizeZimbabwePhone(cleaned).replace(/^\+/, '');
+export function buildCategoryWhatsAppUrl(
+  phone: string | null | undefined,
+  typeOrCategory?: string | null,
+  extraLabel?: string | null
+): string | null {
+  return buildSafeWhatsAppUrl(phone, getWhatsAppMessageForCategory(typeOrCategory, extraLabel));
+}
+
+export function buildDirectWhatsAppUrl(phone: string, message: string = STANDARD_WHATSAPP_MESSAGE): string {
+  const normalized = normalizeInternationalPhone(phone);
+  const digitsOnly = normalized.replace(/^\+/, '');
   return `https://wa.me/${digitsOnly}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildSocialWhatsAppMessage(): string {
+  return WHATSAPP_MESSAGES.social;
 }
 
 export function buildDatingWhatsAppMessage(
-  targetName: string,
-  senderName: string,
-  senderCity: string
+  _targetName?: string,
+  _senderName?: string,
+  _senderCity?: string
 ): string {
-  return `Hi ${targetName}, I saw your profile on BLUEYAD Singles (${senderName} from ${senderCity}) and would love to connect and get to know you.`;
+  return WHATSAPP_MESSAGES.singles;
 }
 
-export function buildJobWhatsAppMessage(title: string, refOrEmployer: number | string, location?: string): string {
-  if (typeof refOrEmployer === 'number') {
-    return `Hi, I'm interested in this job opportunity "${title}" (Ref #${refOrEmployer}). Please share more details.`;
-  }
-  return `Hi, I'm interested in this job opportunity "${title}" at ${refOrEmployer}${location ? ` (${location})` : ''}. Please share more details.`;
+export function buildJobWhatsAppMessage(
+  _title?: string,
+  _refOrEmployer?: number | string,
+  _location?: string
+): string {
+  return WHATSAPP_MESSAGES.job;
 }
 
 export function buildMarketWhatsAppMessage(
-  title: string,
-  refOrPrice: number,
-  currency?: string,
-  location?: string
+  _title?: string,
+  _refOrPrice?: number,
+  _currency?: string,
+  _location?: string
 ): string {
-  if (!currency && !location) {
-    return `Hi, I'm interested in your product "${title}" (Ref #${refOrPrice}). Is it still available?`;
-  }
-  return `Hi, I'm interested in your product "${title}" (${currency ?? 'USD'} ${refOrPrice}${location ? `, ${location}` : ''}). Is it still available?`;
+  return WHATSAPP_MESSAGES.market;
 }
 
 export function buildHouseWhatsAppMessage(
-  title: string,
-  refOrSuburb: number | string,
-  city?: string,
-  price?: number
+  _title?: string,
+  _refOrSuburb?: number | string,
+  _city?: string,
+  _price?: number
 ): string {
-  if (typeof refOrSuburb === 'number') {
-    return `Hi, I'm interested in your property "${title}" (Ref #${refOrSuburb}). Is it still available?`;
-  }
-  return `Hi, I'm interested in your property "${title}" in ${refOrSuburb}${city ? `, ${city}` : ''}${price ? ` ($${price}/mo)` : ''}. Is it still available?`;
+  return WHATSAPP_MESSAGES.property;
 }
 
 export function formatTimeAgo(value: string | number | Date): string {

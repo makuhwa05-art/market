@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Globe, Lock, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, CreditCard, Globe, Lock, Smartphone, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { PaymentCapabilities } from '../types';
+import { PayPalSmartCheckout, type CreatedPayPalOrderResult } from './PayPalSmartCheckout';
 
 interface PaymentCheckoutModalProps {
   isOpen: boolean;
@@ -23,6 +24,8 @@ interface PaymentCheckoutModalProps {
   onSuccess: (message: string) => void;
 }
 
+type CheckoutOption = 'card' | 'paypal' | 'paynow';
+
 export function PaymentCheckoutModal({
   isOpen,
   featureType,
@@ -37,12 +40,12 @@ export function PaymentCheckoutModal({
 }: PaymentCheckoutModalProps) {
   const { authHeaders } = useAuth();
 
-  const [gateway, setGateway] = useState<'paynow' | 'paypal'>(
-    capabilities?.paynowConfigured
-      ? 'paynow'
-      : capabilities?.paypalConfigured
-        ? 'paypal'
-        : 'paynow'
+  const [option, setOption] = useState<CheckoutOption>(
+    capabilities?.paypalConfigured
+      ? 'card'
+      : capabilities?.paynowConfigured
+        ? 'paynow'
+        : 'paypal'
   );
   const [submitting, setSubmitting] = useState(false);
   const [pendingTx, setPendingTx] = useState<{
@@ -57,44 +60,75 @@ export function PaymentCheckoutModal({
 
   const primaryBtn = 'bg-[#1877F2] hover:bg-[#1455B8] text-white';
 
-  const handleInitiate = async (e: React.FormEvent) => {
+  const createServerOrder = async (
+    gateway: 'paynow' | 'paypal',
+    channel: 'sdk' | 'redirect',
+    preferredFunding: 'paypal' | 'card' = 'paypal'
+  ): Promise<CreatedPayPalOrderResult & { transactionId: number; merchantReference: string }> => {
+    const res = await fetch('/api/payments/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
+      body: JSON.stringify({
+        featureType,
+        targetId,
+        planOrPackageId,
+        gateway,
+        channel,
+        preferredFunding,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not initiate payment.');
+    }
+    return {
+      orderId: data.orderId || '',
+      transactionId: data.transaction.id,
+      merchantReference: data.transaction.merchantReference,
+      checkoutUrl: data.checkoutUrl || null,
+    };
+  };
+
+  const handlePaynowSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
     try {
-      const res = await fetch('/api/payments/checkout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders(),
-        },
-        body: JSON.stringify({
-          featureType,
-          targetId,
-          planOrPackageId,
-          gateway,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not initiate payment.');
-        return;
-      }
-
+      const created = await createServerOrder('paynow', 'redirect', 'paypal');
       setPendingTx({
-        id: data.transaction.id,
-        merchantReference: data.transaction.merchantReference,
-        checkoutUrl: data.checkoutUrl || null,
-        gateway,
+        id: created.transactionId,
+        merchantReference: created.merchantReference,
+        checkoutUrl: created.checkoutUrl || null,
+        gateway: 'paynow',
       });
-
-      if (data.checkoutUrl) {
-        window.location.assign(data.checkoutUrl);
+      if (created.checkoutUrl) {
+        window.location.assign(created.checkoutUrl);
       }
-    } catch {
-      setError('Network error initiating checkout.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error initiating checkout.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePayPalRedirectFallback = async (funding: 'paypal' | 'card') => {
+    setError('');
+    try {
+      const created = await createServerOrder('paypal', 'redirect', funding);
+      setPendingTx({
+        id: created.transactionId,
+        merchantReference: created.merchantReference,
+        checkoutUrl: created.checkoutUrl || null,
+        gateway: 'paypal',
+      });
+      if (created.checkoutUrl) {
+        window.location.assign(created.checkoutUrl);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open PayPal checkout page.');
     }
   };
 
@@ -125,6 +159,8 @@ export function PaymentCheckoutModal({
     }
   };
 
+  const isPayPalSelection = option === 'paypal' || option === 'card';
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -133,7 +169,7 @@ export function PaymentCheckoutModal({
       aria-modal="true"
     >
       <div
-        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-200"
+        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
@@ -151,7 +187,7 @@ export function PaymentCheckoutModal({
           </button>
         </div>
 
-        <div className="overflow-y-auto p-5 space-y-4">
+        <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
           <div className="p-3.5 rounded-xl border bg-[#EAF3FF]/60 border-[#CFE2FF] flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-sm font-bold text-[#14213D] truncate">{itemTitle}</p>
@@ -195,7 +231,7 @@ export function PaymentCheckoutModal({
               </button>
             </div>
           ) : (
-            <form onSubmit={handleInitiate} className="space-y-4">
+            <div className="space-y-4">
               <div className="space-y-2">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Choose Payment Method
@@ -203,46 +239,52 @@ export function PaymentCheckoutModal({
 
                 <button
                   type="button"
-                  onClick={() => setGateway('paynow')}
+                  onClick={() => {
+                    setError('');
+                    setOption('card');
+                  }}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
-                    gateway === 'paynow'
+                    option === 'card'
                       ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
                       : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <Smartphone className="w-5 h-5 text-[#14213D] shrink-0" />
-                    <div>
-                      <p className="text-sm font-bold text-[#14213D]">Paynow Zimbabwe</p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <CreditCard className="w-5 h-5 text-[#14213D] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#14213D]">Debit / Credit Card</p>
                       <p className="text-xs text-[#64748B]">
-                        Mobile money &amp; cards via Paynow
+                        Visa, Mastercard &amp; more · Guest checkout via PayPal (no login required where eligible)
                       </p>
                     </div>
                   </div>
                   <span
                     className={`text-[11px] font-semibold shrink-0 ${
-                      capabilities?.paynowConfigured ? 'text-[#1877F2]' : 'text-[#64748B]'
+                      capabilities?.paypalConfigured ? 'text-[#1877F2]' : 'text-[#64748B]'
                     }`}
                   >
-                    {capabilities?.paynowConfigured ? 'Instant' : 'Setup Needed'}
+                    {capabilities?.paypalConfigured ? 'Guest' : 'Setup Needed'}
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setGateway('paypal')}
+                  onClick={() => {
+                    setError('');
+                    setOption('paypal');
+                  }}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
-                    gateway === 'paypal'
+                    option === 'paypal'
                       ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
                       : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <Globe className="w-5 h-5 text-[#14213D] shrink-0" />
-                    <div>
-                      <p className="text-sm font-bold text-[#14213D]">PayPal (USD)</p>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#14213D]">PayPal Account (USD)</p>
                       <p className="text-xs text-[#64748B]">
-                        International PayPal account or debit/credit card
+                        Pay with your PayPal balance, bank, or linked card
                       </p>
                     </div>
                   </div>
@@ -254,23 +296,82 @@ export function PaymentCheckoutModal({
                     {capabilities?.paypalConfigured ? 'Instant' : 'Setup Needed'}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setOption('paynow');
+                  }}
+                  className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                    option === 'paynow'
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                      : 'border-[#E5EAF1] hover:bg-[#F7F9FC]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Smartphone className="w-5 h-5 text-[#14213D] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#14213D]">Paynow Zimbabwe</p>
+                      <p className="text-xs text-[#64748B]">
+                        EcoCash, OneMoney &amp; local cards via Paynow
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold shrink-0 ${
+                      capabilities?.paynowConfigured ? 'text-[#1877F2]' : 'text-[#64748B]'
+                    }`}
+                  >
+                    {capabilities?.paynowConfigured ? 'Instant' : 'Setup Needed'}
+                  </span>
+                </button>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Verified server-side before activating access. No card data is stored here.</span>
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className={`w-full min-h-[46px] rounded-xl text-sm font-semibold transition-colors disabled:opacity-60 ${primaryBtn}`}
-              >
-                {submitting
-                  ? 'Processing...'
-                  : `Pay $${amountUsd} USD via ${gateway === 'paynow' ? 'Paynow' : 'PayPal'}`}
-              </button>
-            </form>
+              {isPayPalSelection ? (
+                <div className="pt-2 border-t border-slate-100">
+                  <PayPalSmartCheckout
+                    capabilities={capabilities}
+                    amountUsd={amountUsd}
+                    preferredView={option === 'card' ? 'card' : 'paypal'}
+                    alternativeLabel="Switch to Paynow Zimbabwe"
+                    onSelectAlternative={() => setOption('paynow')}
+                    onCreateOrder={async (funding) => {
+                      setError('');
+                      const created = await createServerOrder('paypal', 'sdk', funding);
+                      if (!created.orderId) {
+                        throw new Error('PayPal did not return an order ID.');
+                      }
+                      return created;
+                    }}
+                    onFallbackRedirect={handlePayPalRedirectFallback}
+                    onVerified={({ fundingSource, cardBrand }) => {
+                      const via =
+                        fundingSource === 'card'
+                          ? ` via ${cardBrand ? `${cardBrand} ` : ''}card`
+                          : ' via PayPal';
+                      onSuccess(`Payment verified${via}! "${itemTitle}" is now active.`);
+                      onClose();
+                    }}
+                    onError={(msg) => setError(msg)}
+                  />
+                </div>
+              ) : (
+                <form onSubmit={handlePaynowSubmit} className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Verified server-side before activating access. No card data is stored here.</span>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className={`w-full min-h-[46px] rounded-xl text-sm font-semibold transition-colors disabled:opacity-60 ${primaryBtn}`}
+                  >
+                    {submitting ? 'Processing...' : `Pay $${amountUsd} USD via Paynow Zimbabwe`}
+                  </button>
+                </form>
+              )}
+            </div>
           )}
         </div>
       </div>

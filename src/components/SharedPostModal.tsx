@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import type { MediaAttachment, SocialFeedItem } from '../types';
 import { formatDisplayName } from '../utils/displayName';
-import { formatTimeAgo } from '../utils/whatsapp';
+import {
+  buildCategoryWhatsAppUrl,
+  formatTimeAgo,
+  WHATSAPP_CHAT_BUTTON_LABEL,
+} from '../utils/whatsapp';
 import { MediaViewerModal } from './MediaViewerModal';
 import { LinkifiedText } from './LinkifiedText';
 import { LinkPreviewCard } from './LinkPreviewCard';
@@ -206,45 +210,113 @@ export function SharedPostModal({
             return previewToShow ? <LinkPreviewCard preview={previewToShow} /> : null;
           })()}
 
-          {mediaList.length > 0 && (
-            <div
-              className={`grid gap-2 ${
-                mediaList.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-              }`}
-            >
-              {mediaList.map((m, idx) =>
-                m.type === 'video' ? (
-                  <div
-                    key={`${m.url}-${idx}`}
-                    className="rounded-xl overflow-hidden bg-slate-950 border border-slate-200 aspect-video"
+          {(() => {
+            const rawWa =
+              item.itemType !== 'single'
+                ? item.whatsapp ||
+                  (item.rawItem && 'whatsapp' in item.rawItem ? item.rawItem.whatsapp : null)
+                : null;
+            const waHref =
+              item.itemType !== 'single'
+                ? item.whatsappUrl ||
+                  (item.rawItem && 'whatsappUrl' in item.rawItem ? item.rawItem.whatsappUrl : null) ||
+                  buildCategoryWhatsAppUrl(rawWa, item.itemType, item.categoryLabel)
+                : null;
+
+            if (mediaList.length === 0) {
+              if (!waHref) return null;
+              return (
+                <div>
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs sm:text-sm font-semibold tracking-wide transition-colors whitespace-nowrap"
                   >
-                    <video
-                      src={m.url}
-                      poster={m.thumbnailUrl || undefined}
-                      controls
-                      playsInline
-                      className="w-full h-full object-contain"
-                    />
+                    <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    {WHATSAPP_CHAT_BUTTON_LABEL}
+                  </a>
+                </div>
+              );
+            }
+
+            const attachedWaButton = waHref ? (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[42px] px-3.5 bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs sm:text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {WHATSAPP_CHAT_BUTTON_LABEL}
+              </a>
+            ) : null;
+
+            if (mediaList.length === 1 && mediaList[0].type === 'image') {
+              const singleImg = mediaList[0];
+              return (
+                <div className="flex flex-col items-center">
+                  <div className="inline-flex flex-col max-w-full min-w-[200px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setViewerIndex(0)}
+                      className="block hover:opacity-95 transition-opacity bg-slate-100"
+                    >
+                      <img
+                        src={singleImg.url}
+                        alt={`${authorName} post media 1`}
+                        className="block max-w-full w-auto h-auto max-h-[420px] object-contain"
+                      />
+                    </button>
+                    {attachedWaButton}
                   </div>
-                ) : (
-                  <button
-                    key={`${m.url}-${idx}`}
-                    type="button"
-                    onClick={() => setViewerIndex(idx)}
-                    className="block rounded-xl overflow-hidden border border-slate-200 bg-slate-100 hover:opacity-95 transition-opacity"
-                  >
-                    <img
-                      src={m.url}
-                      alt={`${authorName} post media ${idx + 1}`}
-                      className={`w-full object-cover ${
-                        mediaList.length === 1 ? 'max-h-[420px]' : 'h-48'
-                      }`}
-                    />
-                  </button>
-                )
-              )}
-            </div>
-          )}
+                </div>
+              );
+            }
+
+            return (
+              <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <div
+                  className={`grid gap-1 ${
+                    mediaList.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {mediaList.map((m, idx) =>
+                    m.type === 'video' ? (
+                      <div
+                        key={`${m.url}-${idx}`}
+                        className="bg-slate-950 aspect-video"
+                      >
+                        <video
+                          src={m.url}
+                          poster={m.thumbnailUrl || undefined}
+                          controls
+                          playsInline
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        key={`${m.url}-${idx}`}
+                        type="button"
+                        onClick={() => setViewerIndex(idx)}
+                        className="block bg-slate-100 hover:opacity-95 transition-opacity"
+                      >
+                        <img
+                          src={m.url}
+                          alt={`${authorName} post media ${idx + 1}`}
+                          className={`w-full object-cover ${
+                            mediaList.length === 1 ? 'max-h-[420px]' : 'h-48'
+                          }`}
+                        />
+                      </button>
+                    )
+                  )}
+                </div>
+                {attachedWaButton}
+              </div>
+            );
+          })()}
 
           <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <div className="flex items-center gap-4 tabular-nums">

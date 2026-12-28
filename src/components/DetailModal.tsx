@@ -21,11 +21,9 @@ import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { HouseListing, JobListing, MarketListing } from '../types';
 import { formatDisplayName } from '../utils/displayName';
 import {
-  buildHouseWhatsAppMessage,
-  buildJobWhatsAppMessage,
-  buildMarketWhatsAppMessage,
-  buildSafeWhatsAppUrl,
+  buildCategoryWhatsAppUrl,
   formatTimeAgo,
+  WHATSAPP_CHAT_BUTTON_LABEL,
 } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { MediaViewerModal } from './MediaViewerModal';
@@ -151,16 +149,16 @@ export function DetailModal({
     lifecycle === 'expired';
 
   let waHref: string | null = null;
-  const waLabel = 'CHAT ON WHATSAPP';
+  const waLabel = WHATSAPP_CHAT_BUTTON_LABEL;
   if (selection.type === 'job') {
     const j = selection.item;
-    waHref = buildSafeWhatsAppUrl(j.whatsapp, buildJobWhatsAppMessage(j.title, j.id));
+    waHref = j.whatsappUrl || buildCategoryWhatsAppUrl(j.whatsapp, 'job');
   } else if (selection.type === 'market') {
     const m = selection.item;
-    waHref = buildSafeWhatsAppUrl(m.whatsapp, buildMarketWhatsAppMessage(m.title, m.id));
+    waHref = m.whatsappUrl || buildCategoryWhatsAppUrl(m.whatsapp, 'market');
   } else {
     const h = selection.item;
-    waHref = buildSafeWhatsAppUrl(h.whatsapp, buildHouseWhatsAppMessage(h.title, h.id));
+    waHref = h.whatsappUrl || buildCategoryWhatsAppUrl(h.whatsapp, 'house');
   }
 
   const handleSubmitReport = async (e: React.FormEvent) => {
@@ -675,16 +673,12 @@ export function DetailModal({
                   }).catch(() => {});
                 }
               }}
-              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] active:bg-[#10469A] active:scale-[0.99] text-white text-sm font-semibold tracking-wide transition-all duration-150 cursor-pointer"
+              className="w-full min-h-[48px] px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] active:scale-[0.99] text-white text-sm font-semibold tracking-wide transition-all duration-150 cursor-pointer"
             >
               <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
               {waLabel}
             </a>
-          ) : (
-            <span className="w-full min-h-[48px] px-5 inline-flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 text-sm font-semibold">
-              WhatsApp Unavailable
-            </span>
-          )}
+          ) : null}
         </div>
       </div>
 

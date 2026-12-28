@@ -36,7 +36,11 @@ import {
 import { findProvinceByCity } from '../data/locations';
 import { resolveAssetUrl } from '../utils/assetResolver';
 import { compressImageFile } from '../utils/imageCompression';
-import { buildDirectWhatsAppUrl, formatShortDate } from '../utils/whatsapp';
+import {
+  buildCategoryWhatsAppUrl,
+  formatShortDate,
+  WHATSAPP_CHAT_BUTTON_LABEL,
+} from '../utils/whatsapp';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
@@ -664,8 +668,8 @@ export function SinglesSection({
             <h3 className="text-base font-bold text-[#14213D]">
               Say hello to {lastChosenResult.name} on WhatsApp
             </h3>
-            <p className="text-xs text-[#64748B] tabular-nums">
-              WhatsApp unlocked: {lastChosenResult.whatsapp}
+            <p className="text-xs text-[#64748B]">
+              WhatsApp unlocked — tap below to start a private chat.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -673,10 +677,10 @@ export function SinglesSection({
               href={lastChosenResult.whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[44px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
+              className="min-h-[44px] px-5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs sm:text-sm font-semibold tracking-wide inline-flex items-center gap-2 whitespace-nowrap"
             >
-              <MessageCircle className="w-4 h-4" />
-              Open WhatsApp Chat
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              {WHATSAPP_CHAT_BUTTON_LABEL}
             </a>
             <button
               type="button"
@@ -1084,7 +1088,8 @@ export function SinglesSection({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {mySelections.map((sel) => {
-              const msg = `Hi ${sel.displayName}, I saw your profile on BLUEYAD Singles (${myProfile?.displayName || 'Member'}) and would love to connect.`;
+              const waHref =
+                sel.whatsappUrl || buildCategoryWhatsAppUrl(sel.whatsapp, 'singles');
               return (
                 <div
                   key={sel.id}
@@ -1101,19 +1106,21 @@ export function SinglesSection({
                         {sel.displayName}, {sel.age}
                       </p>
                       <p className="text-xs text-[#64748B] truncate">
-                        {sel.city} · {sel.whatsapp}
+                        {sel.city} · Private WhatsApp ready
                       </p>
                     </div>
                   </div>
-                  <a
-                    href={buildDirectWhatsAppUrl(sel.whatsapp, msg)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[38px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    Chat
-                  </a>
+                  {waHref && (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs font-semibold tracking-wide inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      {WHATSAPP_CHAT_BUTTON_LABEL}
+                    </a>
+                  )}
                 </div>
               );
             })}

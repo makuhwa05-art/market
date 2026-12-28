@@ -28,7 +28,7 @@ import {
   walletTransactions,
   type PostMediaAttachment,
 } from '../src/db/schema.ts';
-import { sanitizeImageValue } from './phone.ts';
+import { buildCategoryWhatsAppUrl, sanitizeImageValue } from './phone.ts';
 import {
   checkTargetSingleVisibleToViewer,
   checkViewerSinglesAccess,
@@ -148,6 +148,8 @@ export interface UnifiedSocialItem {
   categoryLabel: string;
   title: string;
   content: string;
+  whatsapp?: string | null;
+  whatsappUrl?: string | null;
   images: string[];
   media: PostMediaAttachment[];
   linkPreview?: LinkPreviewPayload | null;
@@ -641,6 +643,8 @@ export function registerSocialRoutes(
           categoryLabel: p.category || 'Community',
           title: '',
           content: p.content,
+          whatsapp: viewer && p.userId === viewer.id ? p.whatsapp || null : null,
+          whatsappUrl: buildCategoryWhatsAppUrl(p.whatsapp, p.category || 'social'),
           images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
           media: extMedia,
           linkPreview,
@@ -696,7 +700,15 @@ export function registerSocialRoutes(
             city: h.city,
             lifecycleStatus: h.lifecycleStatus,
           },
-          rawItem: { ...h, photos, isVerified: Boolean(r.userVerified) },
+          whatsapp: viewer && h.userId === viewer.id ? h.whatsapp || null : null,
+          whatsappUrl: buildCategoryWhatsAppUrl(h.whatsapp, 'house'),
+          rawItem: {
+            ...h,
+            whatsapp: viewer && h.userId === viewer.id ? h.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(h.whatsapp, 'house'),
+            photos,
+            isVerified: Boolean(r.userVerified),
+          },
         });
       }
 
@@ -733,7 +745,14 @@ export function registerSocialRoutes(
             employmentType: j.employmentType,
             lifecycleStatus: j.lifecycleStatus,
           },
-          rawItem: { ...j, isVerified: Boolean(r.userVerified) },
+          whatsapp: viewer && j.userId === viewer.id ? j.whatsapp || null : null,
+          whatsappUrl: buildCategoryWhatsAppUrl(j.whatsapp, 'job'),
+          rawItem: {
+            ...j,
+            whatsapp: viewer && j.userId === viewer.id ? j.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(j.whatsapp, 'job'),
+            isVerified: Boolean(r.userVerified),
+          },
         });
       }
 
@@ -770,7 +789,15 @@ export function registerSocialRoutes(
             currency: m.currency,
             lifecycleStatus: m.lifecycleStatus,
           },
-          rawItem: { ...m, photos, isVerified: Boolean(r.userVerified) },
+          whatsapp: viewer && m.userId === viewer.id ? m.whatsapp || null : null,
+          whatsappUrl: buildCategoryWhatsAppUrl(m.whatsapp, 'market'),
+          rawItem: {
+            ...m,
+            whatsapp: viewer && m.userId === viewer.id ? m.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(m.whatsapp, 'market'),
+            photos,
+            isVerified: Boolean(r.userVerified),
+          },
         });
       }
 
@@ -1160,6 +1187,23 @@ export function registerSocialRoutes(
       const province = cleanText(req.body?.province, 60) || user.province || '';
       const location = cleanText(req.body?.location, 60) || user.city || 'Harare';
       const category = cleanText(req.body?.category, 40) || 'Community';
+      const rawWhatsapp = cleanText(req.body?.whatsapp, 30);
+      const whatsapp = rawWhatsapp
+        ? (() => {
+            const digits = rawWhatsapp.replace(/\D/g, '');
+            if (digits.length < 7 || digits.length > 15) return '';
+            const norm = rawWhatsapp.startsWith('+')
+              ? `+${digits}`
+              : digits.startsWith('00')
+                ? `+${digits.slice(2)}`
+                : digits.startsWith('0') && digits.length >= 9 && digits.length <= 10
+                  ? `+263${digits.slice(1)}`
+                  : /^[78]\d{8}$/.test(digits)
+                    ? `+263${digits}`
+                    : `+${digits}`;
+            return /^\+[1-9]\d{7,14}$/.test(norm) ? norm : '';
+          })()
+        : '';
       const rawImage = req.body?.imageUrl;
       const rawMedia = Array.isArray(req.body?.media) ? req.body.media : [];
 
@@ -1257,6 +1301,7 @@ export function registerSocialRoutes(
           location,
           category,
           content,
+          whatsapp,
           imageUrl: primaryImageUrl,
           mediaJson: cleanedMedia,
           isApproved: true,
@@ -1288,6 +1333,8 @@ export function registerSocialRoutes(
         categoryLabel: created.category,
         title: '',
         content: created.content,
+        whatsapp: created.whatsapp || null,
+        whatsappUrl: buildCategoryWhatsAppUrl(created.whatsapp, created.category || 'social'),
         images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
         media: extMedia,
         linkPreview,
@@ -1303,7 +1350,7 @@ export function registerSocialRoutes(
 
       emitRealtimeEvent({
         type: 'post:created',
-        payload: { item },
+        payload: { item: { ...item, whatsapp: null } },
       });
 
       res.status(201).json({ item });
@@ -1430,11 +1477,32 @@ export function registerSocialRoutes(
         return;
       }
 
+      const nextWhatsapp =
+        req.body?.whatsapp !== undefined
+          ? (() => {
+              const raw = cleanText(req.body.whatsapp, 30);
+              if (!raw) return '';
+              const digits = raw.replace(/\D/g, '');
+              if (digits.length < 7 || digits.length > 15) return '';
+              const norm = raw.startsWith('+')
+                ? `+${digits}`
+                : digits.startsWith('00')
+                  ? `+${digits.slice(2)}`
+                  : digits.startsWith('0') && digits.length >= 9 && digits.length <= 10
+                    ? `+263${digits.slice(1)}`
+                    : /^[78]\d{8}$/.test(digits)
+                      ? `+263${digits}`
+                      : `+${digits}`;
+              return /^\+[1-9]\d{7,14}$/.test(norm) ? norm : '';
+            })()
+          : existing.whatsapp;
+
       const now = new Date();
       const [updated] = await db
         .update(socialPosts)
         .set({
           content,
+          whatsapp: nextWhatsapp,
           location,
           category,
           imageUrl: nextPrimaryImage,
@@ -1483,6 +1551,8 @@ export function registerSocialRoutes(
         categoryLabel: updated.category,
         title: '',
         content: updated.content,
+        whatsapp: updated.whatsapp || null,
+        whatsappUrl: buildCategoryWhatsAppUrl(updated.whatsapp, updated.category || 'social'),
         images: extMedia.filter((m) => m.type === 'image').map((m) => m.url),
         media: extMedia,
         linkPreview,
@@ -1500,7 +1570,7 @@ export function registerSocialRoutes(
 
       emitRealtimeEvent({
         type: 'post:updated',
-        payload: { item },
+        payload: { item: { ...item, whatsapp: null } },
       });
 
       res.json({ item });
@@ -2284,6 +2354,8 @@ export function registerSocialRoutes(
             categoryLabel: p.category,
             title: '',
             content: p.content,
+            whatsapp: viewer && viewer.id === member.id ? p.whatsapp || null : null,
+            whatsappUrl: buildCategoryWhatsAppUrl(p.whatsapp, p.category || 'social'),
             images: media.filter((m) => m.type === 'image').map((m) => m.url),
             media,
             linkPreview,
@@ -2300,9 +2372,26 @@ export function registerSocialRoutes(
             meta: {},
           };
         }),
-        jobs: userJobs.map((j) => ({ ...j, isVerified: verified })),
-        houses: userHouses.map((h) => ({ ...h, photos: externalizeImagesArray(h.photos), isVerified: verified })),
-        marketItems: userMarket.map((m) => ({ ...m, photos: externalizeImagesArray(m.photos), isVerified: verified })),
+        jobs: userJobs.map((j) => ({
+          ...j,
+          whatsapp: viewer && viewer.id === member.id ? j.whatsapp : '',
+          whatsappUrl: buildCategoryWhatsAppUrl(j.whatsapp, 'job'),
+          isVerified: verified,
+        })),
+        houses: userHouses.map((h) => ({
+          ...h,
+          whatsapp: viewer && viewer.id === member.id ? h.whatsapp : '',
+          whatsappUrl: buildCategoryWhatsAppUrl(h.whatsapp, 'house'),
+          photos: externalizeImagesArray(h.photos),
+          isVerified: verified,
+        })),
+        marketItems: userMarket.map((m) => ({
+          ...m,
+          whatsapp: viewer && viewer.id === member.id ? m.whatsapp : '',
+          whatsappUrl: buildCategoryWhatsAppUrl(m.whatsapp, 'market'),
+          photos: externalizeImagesArray(m.photos),
+          isVerified: verified,
+        })),
       });
     } catch (err) {
       console.error('Public profile error:', err);
@@ -2359,9 +2448,39 @@ export function registerSocialRoutes(
           : Promise.resolve([]),
       ]);
 
-      const jobMap = new Map(jobRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
-      const houseMap = new Map(houseRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
-      const marketMap = new Map(marketRows.map((x) => [x.row.id, { ...x.row, isVerified: Boolean(x.userVerified) }]));
+      const jobMap = new Map(
+        jobRows.map((x) => [
+          x.row.id,
+          {
+            ...x.row,
+            whatsapp: x.row.userId === user.id ? x.row.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(x.row.whatsapp, 'job'),
+            isVerified: Boolean(x.userVerified),
+          },
+        ])
+      );
+      const houseMap = new Map(
+        houseRows.map((x) => [
+          x.row.id,
+          {
+            ...x.row,
+            whatsapp: x.row.userId === user.id ? x.row.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(x.row.whatsapp, 'house'),
+            isVerified: Boolean(x.userVerified),
+          },
+        ])
+      );
+      const marketMap = new Map(
+        marketRows.map((x) => [
+          x.row.id,
+          {
+            ...x.row,
+            whatsapp: x.row.userId === user.id ? x.row.whatsapp : '',
+            whatsappUrl: buildCategoryWhatsAppUrl(x.row.whatsapp, 'market'),
+            isVerified: Boolean(x.userVerified),
+          },
+        ])
+      );
       const socialMap = new Map(
         socialRows.map((x) => [
           x.row.id,
@@ -2377,6 +2496,8 @@ export function registerSocialRoutes(
             categoryLabel: x.row.category,
             title: '',
             content: x.row.content,
+            whatsapp: x.row.userId === user.id ? x.row.whatsapp || null : null,
+            whatsappUrl: buildCategoryWhatsAppUrl(x.row.whatsapp, x.row.category || 'social'),
             images: x.row.imageUrl ? [x.row.imageUrl] : [],
             createdAt: x.row.createdAt.toISOString(),
             editedAt: x.row.editedAt ? x.row.editedAt.toISOString() : null,

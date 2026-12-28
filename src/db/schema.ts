@@ -18,6 +18,10 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   passwordHash: text('password_hash'),
   fullName: text('full_name').notNull(),
+  firstName: text('first_name').notNull().default(''),
+  surname: text('surname').notNull().default(''),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  emailVerifiedAt: timestamp('email_verified_at'),
   phone: text('phone').notNull().default(''),
   whatsapp: text('whatsapp').notNull().default(''),
   city: text('city').notNull().default('Harare'),
@@ -435,6 +439,7 @@ export const socialPosts = pgTable(
     location: text('location').notNull().default('Harare'),
     category: text('category').notNull().default('general'), // 'general' | 'community' | 'update'
     content: text('content').notNull(),
+    whatsapp: text('whatsapp').notNull().default(''),
     imageUrl: text('image_url'),
     mediaJson: jsonb('media_json').$type<PostMediaAttachment[]>().notNull().default([]),
     likesCount: integer('likes_count').notNull().default(0),
@@ -567,6 +572,23 @@ export const adminPasswordResetTokens = pgTable('admin_password_reset_tokens', {
   usedAt: timestamp('used_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const emailVerificationTokens = pgTable(
+  'email_verification_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    email: text('email').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    codeHash: text('code_hash').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('email_verif_tokens_user_idx').on(table.userId, table.expiresAt)]
+);
 
 export const savedListings = pgTable(
   'saved_listings',

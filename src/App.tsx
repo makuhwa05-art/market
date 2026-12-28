@@ -14,6 +14,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Mail,
   MessageSquare,
   Plus,
   Search,
@@ -141,6 +142,8 @@ function MainApp({
     markNotificationRead,
     markNotificationsRead,
     clearReadNotifications,
+    refreshProfile,
+    updateUser,
     logout,
   } = useAuth();
   const [legalSlug, setLegalSlug] = useState<LegalPageSlug | null>(null);
@@ -223,6 +226,11 @@ function MainApp({
   const [sponsorTarget, setSponsorTarget] = useState<SocialFeedItem | null>(null);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
   const [actionToast, setActionToast] = useState<string>('');
+  const [emailVerifyBanner, setEmailVerifyBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [resendingEmailVerif, setResendingEmailVerif] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
   const showActionToast = useCallback((message: string) => {
@@ -321,7 +329,7 @@ function MainApp({
     loadSavedKeys();
   }, [loadSavedKeys]);
 
-  // Auto-open Account modal into Password Recovery when arriving via ?resetToken= link
+  // Auto-open Account modal for ?resetToken= or verify email for ?verifyEmailToken= links
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('resetToken')) {
@@ -329,7 +337,74 @@ function MainApp({
       setAuthInitialOpenTopup(false);
       setAuthModalOpen(true);
     }
-  }, []);
+
+    const verifyToken = params.get('verifyEmailToken')?.trim();
+    if (verifyToken) {
+      params.delete('verifyEmailToken');
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`
+      );
+      void (async () => {
+        try {
+          const res = await fetch('/api/auth/verify-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: verifyToken }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            const msg = data.message || 'Your email address has been verified.';
+            setEmailVerifyBanner({ type: 'success', message: msg });
+            if (data.user) {
+              updateUser(data.user);
+            } else {
+              await refreshProfile();
+            }
+            showActionToast(msg);
+          } else {
+            const msg = data.error || 'This email verification link is invalid or has expired.';
+            setEmailVerifyBanner({ type: 'error', message: msg });
+            showActionToast(msg);
+          }
+        } catch {
+          const msg = 'Could not verify your email right now. Please try again.';
+          setEmailVerifyBanner({ type: 'error', message: msg });
+        }
+      })();
+    }
+  }, [refreshProfile, showActionToast, updateUser]);
+
+  const handleResendVerificationEmail = useCallback(async () => {
+    if (!user || resendingEmailVerif) return;
+    setResendingEmailVerif(true);
+    setEmailVerifyBanner(null);
+    try {
+      const res = await fetch('/api/auth/resend-verification', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const msg = data.message || 'Verification email sent! Please check your inbox and spam folder.';
+        setEmailVerifyBanner({ type: 'success', message: msg });
+        showActionToast(msg);
+      } else {
+        const msg = data.error || 'Could not resend verification email right now.';
+        setEmailVerifyBanner({ type: 'error', message: msg });
+        showActionToast(msg);
+      }
+    } catch {
+      setEmailVerifyBanner({
+        type: 'error',
+        message: 'Network error while sending verification email. Please try again.',
+      });
+    } finally {
+      setResendingEmailVerif(false);
+    }
+  }, [user, resendingEmailVerif, authHeaders, showActionToast]);
 
   const clearSharedItemUrl = useCallback(() => {
     const isPostPath = /^\/post\/[^/]+\/?$/i.test(window.location.pathname);
@@ -925,6 +1000,30 @@ function MainApp({
                 <div className="h-full w-1/2 rounded-full bg-[#60A5FA] blueyad-splash-bar" />
               </div>
             </div>
+          </div>
+        )}
+
+        {emailVerifyBanner && (
+          <div
+            role="status"
+            className={`fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,34rem)] rounded-xl border px-4 py-3 shadow-lg flex items-center justify-between gap-3 text-xs sm:text-sm font-medium ${
+              emailVerifyBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Mail className="w-4 h-4 shrink-0" />
+              <span>{emailVerifyBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmailVerifyBanner(null)}
+              aria-label="Dismiss"
+              className="shrink-0 opacity-75 hover:opacity-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -1547,6 +1646,57 @@ function MainApp({
           </div>
         )}
 
+
+        {emailVerifyBanner && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm font-medium ${
+              emailVerifyBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Mail className="w-4 h-4 shrink-0" />
+              <span>{emailVerifyBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmailVerifyBanner(null)}
+              className="text-xs font-semibold hover:underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {user.emailVerified === false && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-950">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Mail className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>Verify Your Email:</strong> Confirm <strong>{user.email}</strong> to unlock posting, messaging, and marketplace actions.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={resendingEmailVerif}
+                onClick={() => void handleResendVerificationEmail()}
+                className="min-h-[34px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold disabled:opacity-60"
+              >
+                {resendingEmailVerif ? 'Sending...' : 'Resend Verification Email'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardOpen(true)}
+                className="min-h-[34px] px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-xs font-semibold"
+              >
+                Enter Code
+              </button>
+            </div>
+          </div>
+        )}
 
         {bannerMsg && (
           <div className="bg-[#EAF3FF] border border-[#CFE2FF] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#14213D]">

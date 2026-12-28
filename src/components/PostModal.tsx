@@ -11,7 +11,7 @@ import {
 import type { HouseListing, JobListing, MarketListing, TabType, UserQuotaStatus } from '../types';
 import { findProvinceByCity, getSuburbsForCity } from '../data/locations';
 import { compressImageFile } from '../utils/imageCompression';
-import { isValidZimbabwePhone, normalizeZimbabwePhone } from '../utils/whatsapp';
+import { isValidWhatsAppPhone, normalizeInternationalPhone } from '../utils/whatsapp';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 
 export type EditTarget =
@@ -319,8 +319,8 @@ export function PostModal({
   const handleSubmitJob = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!isValidZimbabwePhone(jobWhatsapp)) {
-      setError('Enter a valid Zimbabwe WhatsApp number (e.g. 0771234567).');
+    if (!isValidWhatsAppPhone(jobWhatsapp)) {
+      setError('Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).');
       return;
     }
 
@@ -342,7 +342,7 @@ export function PostModal({
           salary: salary || null,
           requirements,
           description: jobDescription,
-          whatsapp: normalizeZimbabwePhone(jobWhatsapp),
+          whatsapp: normalizeInternationalPhone(jobWhatsapp),
         }),
       });
       const data = await res.json();
@@ -372,8 +372,8 @@ export function PostModal({
       setError('Please enter a valid price.');
       return;
     }
-    if (!isValidZimbabwePhone(itemWhatsapp)) {
-      setError('Enter a valid Zimbabwe WhatsApp number.');
+    if (!isValidWhatsAppPhone(itemWhatsapp)) {
+      setError('Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).');
       return;
     }
 
@@ -394,7 +394,7 @@ export function PostModal({
           location: marketLoc.city,
           description: itemDescription,
           photos: itemPhotos,
-          whatsapp: normalizeZimbabwePhone(itemWhatsapp),
+          whatsapp: normalizeInternationalPhone(itemWhatsapp),
         }),
       });
       const data = await res.json();
@@ -424,8 +424,8 @@ export function PostModal({
       setError('Please enter a valid monthly rental price.');
       return;
     }
-    if (!isValidZimbabwePhone(houseWhatsapp)) {
-      setError('Enter a valid Zimbabwe WhatsApp number.');
+    if (!isValidWhatsAppPhone(houseWhatsapp)) {
+      setError('Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).');
       return;
     }
 
@@ -448,7 +448,7 @@ export function PostModal({
           facilities,
           description: houseDescription,
           photos: housePhotos,
-          whatsapp: normalizeZimbabwePhone(houseWhatsapp),
+          whatsapp: normalizeInternationalPhone(houseWhatsapp),
         }),
       });
       const data = await res.json();

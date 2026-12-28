@@ -66,11 +66,13 @@ import {
   formatShortDate,
   formatTimeAgo,
   formatZimbabwePhoneDisplay,
-  isValidZimbabwePhone,
-  normalizeZimbabwePhone,
+  isValidWhatsAppPhone,
+  normalizeInternationalPhone,
 } from '../utils/whatsapp';
+import { EmailVerificationCard } from './EmailVerificationCard';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
+import { PayPalSmartCheckout } from './PayPalSmartCheckout';
 import { VerificationStatusPanel } from './VerificationStatusPanel';
 import type { EditTarget } from './PostModal';
 
@@ -207,6 +209,7 @@ export function AuthProfileModal({
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
   // Password Recovery fields
   const [recoveryStep, setRecoveryStep] = useState<'request' | 'reset'>('request');
@@ -235,7 +238,9 @@ export function AuthProfileModal({
   const [fullName, setFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [showSignupPw, setShowSignupPw] = useState(false);
+  const [showSignupConfirmPw, setShowSignupConfirmPw] = useState(false);
   const [phone, setPhone] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [country, setCountry] = useState('Zimbabwe');
@@ -512,8 +517,8 @@ export function AuthProfileModal({
 
     setSigningIn(true);
     try {
-      const profile = await signInWithCredentials(loginIdentifier.trim(), loginPassword);
-      if (isValidZimbabwePhone(profile.whatsapp)) {
+      const profile = await signInWithCredentials(loginIdentifier.trim(), loginPassword, rememberMe);
+      if (isValidWhatsAppPhone(profile.whatsapp)) {
         onAuthSuccess?.();
         onClose();
       } else {
@@ -550,9 +555,13 @@ export function AuthProfileModal({
       setError('Password must be at least 6 characters.');
       return;
     }
+    if (signupPassword !== signupConfirmPassword) {
+      setError('Passwords do not match. Please re-enter both passwords.');
+      return;
+    }
     const targetWa = whatsapp.trim() || phone.trim();
-    if (!isValidZimbabwePhone(phone) || !isValidZimbabwePhone(targetWa)) {
-      setError('Enter valid Zimbabwe phone and WhatsApp numbers (e.g. 0771234567).');
+    if (!isValidWhatsAppPhone(phone) || !isValidWhatsAppPhone(targetWa)) {
+      setError('Enter valid phone and WhatsApp numbers (e.g. 0771234567 or +263771234567 / +27821234567).');
       return;
     }
 
@@ -566,8 +575,10 @@ export function AuthProfileModal({
         surname: cleanSurname,
         email: signupEmail.trim(),
         password: signupPassword,
-        phone: phone.trim(),
-        whatsapp: targetWa,
+        confirmPassword: signupConfirmPassword,
+        rememberMe: true,
+        phone: normalizeInternationalPhone(phone.trim()),
+        whatsapp: normalizeInternationalPhone(targetWa),
         country,
         province,
         city,
@@ -575,8 +586,12 @@ export function AuthProfileModal({
         preferredLanguage: language,
         datingOptIn,
       });
+      setSignupPassword('');
+      setSignupConfirmPassword('');
       setOnboardingStep('photo');
-      setSuccessMsg('Account created and signed in! Upload a profile photo or continue to start posting.');
+      setSuccessMsg(
+        'Account created! We sent a verification link and 6-digit code to your email. Please verify your email and watch for administrator approval.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create your account.');
     } finally {
@@ -591,9 +606,9 @@ export function AuthProfileModal({
     try {
       const profile = await signInWithGoogle();
       if (!profile) return;
-      if (!isValidZimbabwePhone(profile.whatsapp)) {
+      if (!isValidWhatsAppPhone(profile.whatsapp)) {
         setOnboardingStep('details');
-        setSuccessMsg('Signed in with Google! Complete your Zimbabwe phone, WhatsApp, and city below.');
+        setSuccessMsg('Signed in with Google! Complete your phone, WhatsApp, and city below.');
       } else if (authMode === 'signup' && !profile.avatar) {
         setOnboardingStep('photo');
         setSuccessMsg('Account connected! Upload a profile photo or continue.');
@@ -639,8 +654,8 @@ export function AuthProfileModal({
       return;
     }
     const targetWa = whatsapp.trim() || phone.trim();
-    if (!isValidZimbabwePhone(phone) || !isValidZimbabwePhone(targetWa)) {
-      setError('Enter valid Zimbabwe phone and WhatsApp numbers (e.g. 0771234567).');
+    if (!isValidWhatsAppPhone(phone) || !isValidWhatsAppPhone(targetWa)) {
+      setError('Enter valid phone and WhatsApp numbers (e.g. +263771234567 or international format).');
       return;
     }
 
@@ -1314,6 +1329,20 @@ export function AuthProfileModal({
                       </button>
                     </div>
                   </div>
+                  <div className="flex items-center justify-between">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-[#1877F2] focus:ring-[#1877F2]"
+                      />
+                      <span>Remember Me</span>
+                    </label>
+                    <span className="text-[11px] text-slate-500">
+                      {rememberMe ? 'Stay signed in (30 days)' : 'This browser session'}
+                    </span>
+                  </div>
                   <button
                     type="submit"
                     disabled={signingIn}
@@ -1575,40 +1604,69 @@ export function AuthProfileModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">Email Address</label>
                       <input
                         type="email"
                         required
+                        autoComplete="email"
                         value={signupEmail}
                         onChange={(e) => setSignupEmail(e.target.value)}
                         placeholder="tatenda@example.co.zw"
                         className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Password (6+ chars)
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showSignupPw ? 'text' : 'password'}
-                          required
-                          minLength={6}
-                          value={signupPassword}
-                          onChange={(e) => setSignupPassword(e.target.value)}
-                          placeholder="Create a password"
-                          className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowSignupPw((v) => !v)}
-                          aria-label={showSignupPw ? 'Hide password' : 'Show password'}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
-                        >
-                          {showSignupPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Password (6+ chars)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSignupPw ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={signupPassword}
+                            onChange={(e) => setSignupPassword(e.target.value)}
+                            placeholder="Create password"
+                            className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSignupPw((v) => !v)}
+                            aria-label={showSignupPw ? 'Hide password' : 'Show password'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                          >
+                            {showSignupPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Confirm Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSignupConfirmPw ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={signupConfirmPassword}
+                            onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                            placeholder="Repeat password"
+                            className="w-full min-h-[44px] pl-3.5 pr-11 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSignupConfirmPw((v) => !v)}
+                            aria-label={showSignupConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                          >
+                            {showSignupConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1621,7 +1679,7 @@ export function AuthProfileModal({
                         required
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        placeholder="0771234567"
+                        placeholder="0771234567 or +26377..."
                         className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
@@ -1633,14 +1691,14 @@ export function AuthProfileModal({
                         type="tel"
                         value={whatsapp}
                         onChange={(e) => setWhatsapp(e.target.value)}
-                        placeholder="Same as phone or 077..."
+                        placeholder="+263... or +27..."
                         className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
                   </div>
                   {(whatsapp || phone) && (
                     <p className="text-xs text-slate-500 tabular-nums -mt-1">
-                      Click-to-chat format: {formatZimbabwePhoneDisplay(normalizeZimbabwePhone(whatsapp || phone))}
+                      Click-to-chat format: {formatZimbabwePhoneDisplay(normalizeInternationalPhone(whatsapp || phone))}
                     </p>
                   )}
 
@@ -2055,6 +2113,9 @@ export function AuthProfileModal({
                 </div>
               </div>
 
+              {/* Email Verification (strictly separate from BLUEYAD Verified Badge) */}
+              <EmailVerificationCard compact />
+
               {/* Account Approval & Blue Verified Badge Panel */}
               <VerificationStatusPanel
                 compact
@@ -2219,47 +2280,123 @@ export function AuthProfileModal({
                       </div>
                     </div>
 
-                    <p className="text-xs text-[#64748B]">
-                      You will be redirected to {topupMethod === 'paynow' ? 'Paynow Zimbabwe' : 'PayPal'} to authorize your payment. Your wallet is credited automatically only after verified gateway confirmation.
-                    </p>
-
-                    {topupGatewayRedirect && (
-                      <div className="p-3 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] space-y-2">
-                        <p className="text-xs font-semibold text-[#14213D]">
-                          Gateway Session Ready ({topupGatewayRedirect.merchantReference})
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <a
-                            href={topupGatewayRedirect.checkoutUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                            Complete Payment on {topupGatewayRedirect.gateway.toUpperCase()}
-                          </a>
-                          <button
-                            type="button"
-                            disabled={verifyingTopup}
-                            onClick={() => handleVerifyGatewayTopup(topupGatewayRedirect.merchantReference)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#14213D] text-white text-xs font-semibold disabled:opacity-60"
-                          >
-                            {verifyingTopup ? 'Verifying...' : 'Verify & Credit Wallet'}
-                          </button>
-                        </div>
+                    {topupMethod === 'paypal' ? (
+                      <div className="pt-2 border-t border-slate-100">
+                        <PayPalSmartCheckout
+                          capabilities={paymentCapabilities}
+                          amountUsd={Number(topupAmount) > 0 ? Number(topupAmount) : 0}
+                          preferredView="both"
+                          alternativeLabel="Switch to Paynow Zimbabwe"
+                          onSelectAlternative={() => setTopupMethod('paynow')}
+                          onCreateOrder={async (funding) => {
+                            const parsedAmt = Math.round(Number(topupAmount) * 100) / 100;
+                            if (!Number.isFinite(parsedAmt) || parsedAmt < 1 || parsedAmt > 10000) {
+                              throw new Error('Enter a top-up amount between $1.00 and $10,000.00 USD.');
+                            }
+                            setError('');
+                            const res = await fetch('/api/wallet/topup', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                              body: JSON.stringify({
+                                amountUsd: parsedAmt,
+                                paymentMethod: 'paypal',
+                                channel: 'sdk',
+                                preferredFunding: funding,
+                                note: topupNote.trim() || undefined,
+                              }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok || !data.orderId) {
+                              throw new Error(data.error || 'Could not initiate PayPal top-up.');
+                            }
+                            return {
+                              orderId: data.orderId,
+                              transactionId: data.transaction?.id,
+                              merchantReference: data.topup?.merchantReference || data.transaction?.merchantReference,
+                              checkoutUrl: data.checkoutUrl || null,
+                            };
+                          }}
+                          onFallbackRedirect={async (funding) => {
+                            const parsedAmt = Math.round(Number(topupAmount) * 100) / 100;
+                            if (!Number.isFinite(parsedAmt) || parsedAmt < 1 || parsedAmt > 10000) {
+                              setError('Enter a top-up amount between $1.00 and $10,000.00 USD.');
+                              return;
+                            }
+                            const res = await fetch('/api/wallet/topup', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                              body: JSON.stringify({
+                                amountUsd: parsedAmt,
+                                paymentMethod: 'paypal',
+                                channel: 'redirect',
+                                preferredFunding: funding,
+                                note: topupNote.trim() || undefined,
+                              }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (res.ok && data.checkoutUrl) {
+                              window.location.assign(data.checkoutUrl);
+                            } else {
+                              setError(data.error || 'Could not open PayPal checkout page.');
+                            }
+                          }}
+                          onVerified={async () => {
+                            setTopupGatewayRedirect(null);
+                            setTopupOpen(false);
+                            setTopupNote('');
+                            await Promise.all([refreshProfile(), loadWalletTopups()]);
+                            const paidMsg = 'Payment verified! Your BLUEYAD wallet balance has been credited.';
+                            setSuccessMsg(paidMsg);
+                            onToast?.(paidMsg);
+                          }}
+                          onError={(msg) => setError(msg)}
+                        />
                       </div>
-                    )}
+                    ) : (
+                      <>
+                        <p className="text-xs text-[#64748B]">
+                          You will be redirected to Paynow Zimbabwe to authorize your payment. Your wallet is credited automatically only after verified gateway confirmation.
+                        </p>
 
-                    <button
-                      type="button"
-                      disabled={topupSubmitting}
-                      onClick={(e) => handleWalletTopupSubmit(e)}
-                      className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
-                    >
-                      {topupSubmitting
-                        ? 'Submitting...'
-                        : `Continue to ${topupMethod === 'paynow' ? 'Paynow' : 'PayPal'}`}
-                    </button>
+                        {topupGatewayRedirect && (
+                          <div className="p-3 rounded-lg bg-[#EAF3FF] border border-[#C5DCFD] space-y-2">
+                            <p className="text-xs font-semibold text-[#14213D]">
+                              Gateway Session Ready ({topupGatewayRedirect.merchantReference})
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <a
+                                href={topupGatewayRedirect.checkoutUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[36px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                                Complete Payment on {topupGatewayRedirect.gateway.toUpperCase()}
+                              </a>
+                              <button
+                                type="button"
+                                disabled={verifyingTopup}
+                                onClick={() => handleVerifyGatewayTopup(topupGatewayRedirect.merchantReference)}
+                                className="min-h-[36px] px-3 rounded-lg bg-[#14213D] text-white text-xs font-semibold disabled:opacity-60"
+                              >
+                                {verifyingTopup ? 'Verifying...' : 'Verify & Credit Wallet'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={topupSubmitting}
+                          onClick={(e) => handleWalletTopupSubmit(e)}
+                          className="w-full min-h-[42px] rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-semibold disabled:opacity-60"
+                        >
+                        {topupSubmitting
+                          ? 'Submitting...'
+                          : 'Continue to Paynow Zimbabwe'}
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -2364,7 +2501,7 @@ export function AuthProfileModal({
               </div>
               {(whatsapp || phone) && (
                 <p className="text-xs text-slate-500 tabular-nums -mt-2">
-                  Click-to-chat format: {formatZimbabwePhoneDisplay(normalizeZimbabwePhone(whatsapp || phone))}
+                  Click-to-chat format: {formatZimbabwePhoneDisplay(normalizeInternationalPhone(whatsapp || phone))}
                 </p>
               )}
 

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { AccountApprovalStatus } from '../types';
+import { EmailVerificationCard } from './EmailVerificationCard';
 
 interface AccountStatusGateProps {
   onOpenSettings: () => void;
@@ -148,6 +149,8 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
               </span>
             </div>
           </div>
+
+          <EmailVerificationCard compact />
 
           {isPending && (
             <div className="text-xs text-[#64748B] leading-relaxed bg-[#EAF3FF] border border-[#BFDBFE] rounded-xl p-3.5">

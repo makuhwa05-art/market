@@ -24,6 +24,7 @@ import { hashPassword } from './auth.ts';
 import { buildNotificationEmail } from './emailTemplates.ts';
 import { externalizeImagesArray } from './imageOptimizer.ts';
 import { emitRealtimeEvent } from './realtimeBus.ts';
+import { buildCategoryWhatsAppUrl } from './phone.ts';
 import { isUserBlueVerifiedSql } from './verificationService.ts';
 
 export const ALL_PERMISSIONS = [
@@ -1104,6 +1105,7 @@ export async function getPublicJobs(params: {
   sort?: string;
   page: number;
   limit: number;
+  viewerUserId?: number | null;
 }) {
   try {
     await ensureSeeded();
@@ -1174,6 +1176,8 @@ export async function getPublicJobs(params: {
     return {
       items: rows.map((r) => ({
         ...r.job,
+        whatsapp: params.viewerUserId && r.job.userId === params.viewerUserId ? r.job.whatsapp : '',
+        whatsappUrl: buildCategoryWhatsAppUrl(r.job.whatsapp, 'job'),
         isVerified: Boolean(r.authorBlueVerified),
       })),
       total,
@@ -1195,6 +1199,7 @@ export async function getPublicMarketItems(params: {
   sort?: string;
   page: number;
   limit: number;
+  viewerUserId?: number | null;
 }) {
   try {
     await ensureSeeded();
@@ -1265,6 +1270,8 @@ export async function getPublicMarketItems(params: {
     return {
       items: rows.map((r) => ({
         ...r.item,
+        whatsapp: params.viewerUserId && r.item.userId === params.viewerUserId ? r.item.whatsapp : '',
+        whatsappUrl: buildCategoryWhatsAppUrl(r.item.whatsapp, 'market'),
         photos: externalizeImagesArray(r.item.photos),
         isVerified: Boolean(r.authorBlueVerified),
       })),
@@ -1287,6 +1294,7 @@ export async function getPublicHouses(params: {
   sort?: string;
   page: number;
   limit: number;
+  viewerUserId?: number | null;
 }) {
   try {
     await ensureSeeded();
@@ -1357,6 +1365,8 @@ export async function getPublicHouses(params: {
     return {
       items: rows.map((r) => ({
         ...r.house,
+        whatsapp: params.viewerUserId && r.house.userId === params.viewerUserId ? r.house.whatsapp : '',
+        whatsappUrl: buildCategoryWhatsAppUrl(r.house.whatsapp, 'house'),
         photos: externalizeImagesArray(r.house.photos),
         isVerified: Boolean(r.authorBlueVerified),
       })),

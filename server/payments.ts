@@ -35,22 +35,51 @@ export type PaymentFeatureType =
   | 'wallet_topup'
   | 'blue_verification';
 
+export type PayPalMode = 'live';
+
+export function resolvePayPalMode(_override?: string): PayPalMode {
+  return 'live';
+}
+
+export function getPayPalCredentials(_modeOverride?: PayPalMode): {
+  mode: PayPalMode;
+  apiBase: string;
+  clientId: string;
+  clientSecret: string;
+  webhookId: string;
+  configured: boolean;
+} {
+  const mode: PayPalMode = 'live';
+
+  const clientId = (process.env.PAYPAL_LIVE_CLIENT_ID ?? process.env.PAYPAL_CLIENT_ID ?? '').trim();
+  const clientSecret = (process.env.PAYPAL_LIVE_CLIENT_SECRET ?? process.env.PAYPAL_CLIENT_SECRET ?? '').trim();
+  const webhookId = (process.env.PAYPAL_LIVE_WEBHOOK_ID ?? process.env.PAYPAL_WEBHOOK_ID ?? '').trim();
+  const apiBase = 'https://api-m.paypal.com';
+
+  return {
+    mode,
+    apiBase,
+    clientId,
+    clientSecret,
+    webhookId,
+    configured: Boolean(clientId && clientSecret),
+  };
+}
+
 export function getGatewayCapabilities() {
   const paynowConfigured = Boolean(
     (process.env.PAYNOW_INTEGRATION_ID ?? '').trim() &&
       (process.env.PAYNOW_INTEGRATION_KEY ?? '').trim()
   );
-  const paypalConfigured = Boolean(
-    (process.env.PAYPAL_CLIENT_ID ?? '').trim() &&
-      (process.env.PAYPAL_CLIENT_SECRET ?? '').trim()
-  );
-  const paypalMode =
-    (process.env.PAYPAL_MODE ?? 'sandbox').trim().toLowerCase() === 'live' ? 'live' : 'sandbox';
+  const livePayPal = getPayPalCredentials('live');
 
   return {
     paynowConfigured,
-    paypalConfigured,
-    paypalMode,
+    paypalConfigured: livePayPal.configured,
+    paypalMode: livePayPal.mode,
+    paypalClientId: livePayPal.configured ? livePayPal.clientId : null,
+    paypalWebhookConfigured: Boolean(livePayPal.webhookId),
+    paypalLiveConfigured: livePayPal.configured,
     manualEnabled: true,
     walletEnabled: true,
   };
@@ -205,22 +234,20 @@ export async function pollPaynowStatus(pollUrl: string): Promise<Record<string, 
 // ============================================================================
 // PayPal REST API v2 Helpers
 // ============================================================================
-function getPayPalApiBase(): string {
-  const mode = (process.env.PAYPAL_MODE ?? 'sandbox').trim().toLowerCase();
-  return mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+function getPayPalApiBase(modeOverride?: PayPalMode): string {
+  return getPayPalCredentials(modeOverride).apiBase;
 }
 
-export async function getPayPalAccessToken(): Promise<string> {
-  const clientId = (process.env.PAYPAL_CLIENT_ID ?? '').trim();
-  const clientSecret = (process.env.PAYPAL_CLIENT_SECRET ?? '').trim();
-  if (!clientId || !clientSecret) {
+export async function getPayPalAccessToken(modeOverride?: PayPalMode): Promise<string> {
+  const creds = getPayPalCredentials(modeOverride);
+  if (!creds.configured) {
     throw new Error(
-      'PayPal is not configured on this server (missing PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET).'
+      `PayPal (${creds.mode}) is not configured on this server (missing client ID / client secret).`
     );
   }
 
-  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-  const res = await fetch(`${getPayPalApiBase()}/v1/oauth2/token`, {
+  const auth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString('base64');
+  const res = await fetch(`${creds.apiBase}/v1/oauth2/token`, {
     method: 'POST',
     headers: {
       Authorization: `Basic ${auth}`,
@@ -231,9 +258,51 @@ export async function getPayPalAccessToken(): Promise<string> {
 
   const data = (await res.json()) as { access_token?: string; error_description?: string };
   if (!res.ok || !data.access_token) {
-    throw new Error(data.error_description || 'Could not authenticate with PayPal.');
+    throw new Error(data.error_description || `Could not authenticate with PayPal (${creds.mode}).`);
   }
   return data.access_token;
+}
+
+export async function testPayPalConnectivity(_mode?: PayPalMode): Promise<{
+  mode: PayPalMode;
+  configured: boolean;
+  connected: boolean;
+  webhookConfigured: boolean;
+  apiBase: string;
+  message: string;
+}> {
+  const creds = getPayPalCredentials('live');
+  if (!creds.configured) {
+    return {
+      mode: 'live',
+      configured: false,
+      connected: false,
+      webhookConfigured: Boolean(creds.webhookId),
+      apiBase: creds.apiBase,
+      message:
+        'Live credentials are not set. Add PAYPAL_LIVE_CLIENT_ID and PAYPAL_LIVE_CLIENT_SECRET (or PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET).',
+    };
+  }
+  try {
+    await getPayPalAccessToken('live');
+    return {
+      mode: 'live',
+      configured: true,
+      connected: true,
+      webhookConfigured: Boolean(creds.webhookId),
+      apiBase: creds.apiBase,
+      message: 'Connected to PayPal Live REST API successfully.',
+    };
+  } catch (err) {
+    return {
+      mode: 'live',
+      configured: true,
+      connected: false,
+      webhookConfigured: Boolean(creds.webhookId),
+      apiBase: creds.apiBase,
+      message: err instanceof Error ? err.message : 'Failed to authenticate with PayPal Live.',
+    };
+  }
 }
 
 export async function createPayPalOrder(params: {
@@ -241,90 +310,118 @@ export async function createPayPalOrder(params: {
   amountUsd: number;
   description: string;
   baseUrl: string;
-}): Promise<{ orderId: string; approveUrl: string }> {
+  channel?: 'sdk' | 'redirect';
+  preferredFunding?: 'paypal' | 'card';
+}): Promise<{ orderId: string; approveUrl: string | null }> {
   const accessToken = await getPayPalAccessToken();
+  const channel = params.channel === 'sdk' ? 'sdk' : 'redirect';
   const returnUrl = `${params.baseUrl}/?paymentGateway=paypal&paymentRef=${encodeURIComponent(params.merchantReference)}`;
   const cancelUrl = `${params.baseUrl}/?paymentGateway=paypal&paymentCancel=1&paymentRef=${encodeURIComponent(params.merchantReference)}`;
+
+  const experienceContext: Record<string, string> = {
+    payment_method_preference: 'UNRESTRICTED',
+    brand_name: 'BLUEYAD',
+    locale: 'en-US',
+    landing_page: 'GUEST_CHECKOUT',
+    shipping_preference: 'NO_SHIPPING',
+    user_action: 'PAY_NOW',
+  };
+  if (channel === 'redirect') {
+    experienceContext.return_url = returnUrl;
+    experienceContext.cancel_url = cancelUrl;
+  }
+
+  const orderBody: Record<string, unknown> = {
+    intent: 'CAPTURE',
+    purchase_units: [
+      {
+        reference_id: params.merchantReference,
+        custom_id: params.merchantReference,
+        description: params.description.slice(0, 120),
+        amount: {
+          currency_code: 'USD',
+          value: params.amountUsd.toFixed(2),
+        },
+      },
+    ],
+    payment_source: {
+      paypal: {
+        experience_context: experienceContext,
+      },
+    },
+  };
+
+  // For SDK card funding, omit payment_source.paypal so PayPal can honor the card funding source cleanly.
+  if (channel === 'sdk' && params.preferredFunding === 'card') {
+    delete orderBody.payment_source;
+    orderBody.application_context = {
+      brand_name: 'BLUEYAD',
+      locale: 'en-US',
+      landing_page: 'GUEST_CHECKOUT',
+      shipping_preference: 'NO_SHIPPING',
+      user_action: 'PAY_NOW',
+    };
+  }
 
   const res = await fetch(`${getPayPalApiBase()}/v2/checkout/orders`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
+      'PayPal-Request-Id': params.merchantReference,
     },
-    body: JSON.stringify({
-      intent: 'CAPTURE',
-      purchase_units: [
-        {
-          reference_id: params.merchantReference,
-          custom_id: params.merchantReference,
-          description: params.description.slice(0, 120),
-          amount: {
-            currency_code: 'USD',
-            value: params.amountUsd.toFixed(2),
-          },
-        },
-      ],
-      application_context: {
-        brand_name: 'BLUEYAD',
-        user_action: 'PAY_NOW',
-        return_url: returnUrl,
-        cancel_url: cancelUrl,
-      },
-    }),
+    body: JSON.stringify(orderBody),
   });
 
   const data = (await res.json()) as {
     id?: string;
     links?: Array<{ rel?: string; href?: string }>;
     message?: string;
+    details?: Array<{ description?: string; issue?: string }>;
   };
   if (!res.ok || !data.id) {
-    throw new Error(data.message || 'PayPal order creation failed.');
+    const detailMsg = data.details?.[0]?.description || data.message;
+    throw new Error(detailMsg || 'PayPal order creation failed.');
   }
 
-  const approveUrl = data.links?.find((l) => l.rel === 'approve')?.href;
-  if (!approveUrl) {
-    throw new Error('PayPal did not return an approval redirect URL.');
+  const approveUrl =
+    data.links?.find((l) => l.rel === 'payer-action')?.href ||
+    data.links?.find((l) => l.rel === 'approve')?.href ||
+    null;
+
+  if (channel === 'redirect' && !approveUrl) {
+    throw new Error('PayPal did not return a checkout approval URL.');
   }
   return { orderId: data.id, approveUrl };
 }
 
-export async function captureAndVerifyPayPalOrder(params: {
-  orderId: string;
-  expectedAmountUsd: number;
-  expectedReference?: string;
-}): Promise<{ captureId: string; paidAmountUsd: number }> {
-  const accessToken = await getPayPalAccessToken();
-  const res = await fetch(
-    `${getPayPalApiBase()}/v2/checkout/orders/${encodeURIComponent(params.orderId)}/capture`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-    }
-  );
-
-  const data = (await res.json()) as {
-    status?: string;
-    message?: string;
-    purchase_units?: Array<{
-      reference_id?: string;
-      custom_id?: string;
-      payments?: {
-        captures?: Array<{
-          id?: string;
-          status?: string;
-          custom_id?: string;
-          amount?: { value?: string; currency_code?: string };
-        }>;
-      };
-    }>;
+type PayPalOrderResponse = {
+  status?: string;
+  message?: string;
+  details?: Array<{ issue?: string; description?: string }>;
+  payment_source?: {
+    card?: { last_digits?: string; brand?: string; type?: string };
+    paypal?: { email_address?: string };
   };
+  purchase_units?: Array<{
+    reference_id?: string;
+    custom_id?: string;
+    payments?: {
+      captures?: Array<{
+        id?: string;
+        status?: string;
+        custom_id?: string;
+        amount?: { value?: string; currency_code?: string };
+      }>;
+    };
+  }>;
+};
 
-  if (!res.ok || data.status !== 'COMPLETED') {
+function verifyCapturedPayPalOrderData(
+  data: PayPalOrderResponse,
+  params: { expectedAmountUsd: number; expectedReference?: string }
+): { captureId: string; paidAmountUsd: number; fundingSource: 'card' | 'paypal' | 'unknown'; cardBrand?: string } {
+  if (data.status !== 'COMPLETED') {
     throw new Error(data.message || 'PayPal payment has not been completed.');
   }
 
@@ -347,18 +444,84 @@ export async function captureAndVerifyPayPalOrder(params: {
     throw new Error('Captured PayPal amount or currency does not match package price.');
   }
 
-  return { captureId: capture.id, paidAmountUsd };
+  const fundingSource: 'card' | 'paypal' | 'unknown' = data.payment_source?.card
+    ? 'card'
+    : data.payment_source?.paypal
+      ? 'paypal'
+      : 'unknown';
+
+  return {
+    captureId: capture.id,
+    paidAmountUsd,
+    fundingSource,
+    cardBrand: data.payment_source?.card?.brand,
+  };
+}
+
+export async function getPayPalOrderDetails(orderId: string): Promise<PayPalOrderResponse> {
+  const accessToken = await getPayPalAccessToken();
+  const res = await fetch(`${getPayPalApiBase()}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  const data = (await res.json()) as PayPalOrderResponse;
+  if (!res.ok) {
+    throw new Error(data.message || 'Could not retrieve PayPal order details.');
+  }
+  return data;
+}
+
+export async function captureAndVerifyPayPalOrder(params: {
+  orderId: string;
+  expectedAmountUsd: number;
+  expectedReference?: string;
+}): Promise<{
+  captureId: string;
+  paidAmountUsd: number;
+  fundingSource: 'card' | 'paypal' | 'unknown';
+  cardBrand?: string;
+}> {
+  const accessToken = await getPayPalAccessToken();
+  const res = await fetch(
+    `${getPayPalApiBase()}/v2/checkout/orders/${encodeURIComponent(params.orderId)}/capture`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'PayPal-Request-Id': `${params.expectedReference || params.orderId}-capture`,
+      },
+    }
+  );
+
+  const data = (await res.json()) as PayPalOrderResponse;
+
+  // Idempotent retry safety: if PayPal says the order is already captured, re-fetch and verify server-side
+  if (!res.ok) {
+    const issue = data.details?.[0]?.issue ?? '';
+    if (issue === 'ORDER_ALREADY_CAPTURED') {
+      const existing = await getPayPalOrderDetails(params.orderId);
+      return verifyCapturedPayPalOrderData(existing, params);
+    }
+    const detailMsg = data.details?.[0]?.description || data.message;
+    throw new Error(detailMsg || 'PayPal payment has not been completed.');
+  }
+
+  return verifyCapturedPayPalOrderData(data, params);
 }
 
 export async function verifyPayPalWebhookSignature(params: {
   headers: Record<string, string | string[] | undefined>;
   rawBody: unknown;
 }): Promise<boolean> {
-  const webhookId = (process.env.PAYPAL_WEBHOOK_ID ?? '').trim();
-  if (!webhookId) return false;
+  const creds = getPayPalCredentials();
+  if (!creds.webhookId || !creds.configured) return false;
 
-  const accessToken = await getPayPalAccessToken();
-  const res = await fetch(`${getPayPalApiBase()}/v1/notifications/verify-webhook-signature`, {
+  const accessToken = await getPayPalAccessToken(creds.mode);
+  const res = await fetch(`${creds.apiBase}/v1/notifications/verify-webhook-signature`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -370,7 +533,7 @@ export async function verifyPayPalWebhookSignature(params: {
       transmission_id: params.headers['paypal-transmission-id'],
       transmission_sig: params.headers['paypal-transmission-sig'],
       transmission_time: params.headers['paypal-transmission-time'],
-      webhook_id: webhookId,
+      webhook_id: creds.webhookId,
       webhook_event: params.rawBody,
     }),
   });

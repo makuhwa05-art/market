@@ -17,7 +17,8 @@ const SESSION_SECRET =
   RAW_SECRET.length >= 16 ? RAW_SECRET : crypto.randomBytes(32).toString('hex');
 
 const ADMIN_TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-const USER_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const USER_TOKEN_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours (standard session)
+const USER_TOKEN_REMEMBER_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days (Remember Me)
 
 export function generateResetToken(): { rawToken: string; tokenHash: string } {
   const rawToken = crypto.randomBytes(32).toString('hex');
@@ -26,6 +27,26 @@ export function generateResetToken(): { rawToken: string; tokenHash: string } {
 
 export function hashResetToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
+
+export function generateEmailVerificationToken(): {
+  rawToken: string;
+  tokenHash: string;
+  rawCode: string;
+  codeHash: string;
+} {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const rawCode = String(crypto.randomInt(100000, 1000000));
+  return {
+    rawToken,
+    tokenHash: hashResetToken(rawToken),
+    rawCode,
+    codeHash: hashEmailVerificationCode(rawCode),
+  };
+}
+
+export function hashEmailVerificationCode(code: string): string {
+  return crypto.createHash('sha256').update(`email-code:${code.replace(/\s+/g, '')}`).digest('hex');
 }
 
 export function hashPassword(password: string): string {
@@ -67,9 +88,11 @@ export interface UserTokenPayload {
   uid: string;
   email: string;
   tokenVersion?: number;
+  rememberMe?: boolean;
 }
 
 export function signUserToken(payloadData: UserTokenPayload): string {
+  const ttlMs = payloadData.rememberMe ? USER_TOKEN_REMEMBER_TTL_MS : USER_TOKEN_TTL_MS;
   const payload = Buffer.from(
     JSON.stringify({
       sub: 'platform-user',
@@ -77,7 +100,7 @@ export function signUserToken(payloadData: UserTokenPayload): string {
       uid: payloadData.uid,
       email: payloadData.email,
       tokenVersion: payloadData.tokenVersion ?? 1,
-      exp: Date.now() + USER_TOKEN_TTL_MS,
+      exp: Date.now() + ttlMs,
     })
   ).toString('base64url');
   const sig = crypto

@@ -56,7 +56,13 @@ import {
   removeCachedKeysByPrefix,
   setCachedData,
 } from '../utils/localCache';
-import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
+import {
+  buildCategoryWhatsAppUrl,
+  formatShortDate,
+  formatTimeAgo,
+  normalizeInternationalPhone,
+  WHATSAPP_CHAT_BUTTON_LABEL,
+} from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
@@ -357,6 +363,7 @@ export function SocialFeed({
     suburb: user?.suburb || '',
   });
   const [postCategory, setPostCategory] = useState<string>('Community');
+  const [postWhatsapp, setPostWhatsapp] = useState('');
   const [postMedia, setPostMedia] = useState<MediaAttachment[]>([]);
   const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
@@ -870,6 +877,7 @@ export function SocialFeed({
           province: postLoc.province,
           location: postLoc.city || 'Harare',
           category: postCategory,
+          whatsapp: postWhatsapp.trim() ? normalizeInternationalPhone(postWhatsapp.trim()) : '',
           media: postMedia,
           imageUrl: postMedia.find((m) => m.type === 'image')?.url ?? null,
           linkPreview: composerLinkPreview.preview ?? null,
@@ -881,6 +889,7 @@ export function SocialFeed({
         return;
       }
       setPostContent('');
+      setPostWhatsapp('');
       setPostMedia([]);
       composerLinkPreview.resetPreview(null);
       setComposerSuccess('Your post is live on BLUEYAD Social!');
@@ -1774,6 +1783,16 @@ export function SocialFeed({
             )}
 
             <div className="pt-2 border-t border-[#E5EAF1] space-y-2">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-[#25D366] shrink-0" aria-hidden="true" />
+                <input
+                  type="tel"
+                  value={postWhatsapp}
+                  onChange={(e) => setPostWhatsapp(e.target.value)}
+                  placeholder="Optional WhatsApp number (kept hidden) — adds CHAT ON WHATSAPP button"
+                  className="flex-1 min-h-[36px] px-3 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs text-[#14213D] placeholder:text-[#64748B] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#25D366]"
+                />
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="min-h-[38px] px-3 rounded-lg bg-[#F7F9FC] hover:bg-[#EAF3FF] border border-[#E5EAF1] text-xs font-semibold text-[#14213D] hover:text-[#1455B8] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
                   <ImagePlus className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
@@ -2635,118 +2654,210 @@ export function SocialFeed({
                             </div>
                           ) : null;
                         })()}
+
                       </div>
 
-                      {/* Card Media (Uncropped object-contain photos + Lazy video player + Fullscreen gallery) */}
-                      {mediaList.length > 0 && (
-                        <div className="px-4 pb-3 space-y-2">
-                          {item.itemType === 'house' || item.itemType === 'market' ? (
-                            <div className="relative rounded-xl overflow-hidden border border-[#E5EAF1]">
-                              <button
-                                type="button"
-                                onClick={() => handleCategoryAction(item)}
-                                className="block w-full text-left"
+                      {/* Card Media + Matched-Width Facebook-Style CHAT ON WHATSAPP Button */}
+                      {(() => {
+                        const rawWa =
+                          item.itemType !== 'single'
+                            ? item.whatsapp ||
+                              (item.rawItem && 'whatsapp' in item.rawItem ? item.rawItem.whatsapp : null)
+                            : null;
+                        const waHref =
+                          item.itemType !== 'single'
+                            ? item.whatsappUrl ||
+                              (item.rawItem && 'whatsappUrl' in item.rawItem ? item.rawItem.whatsappUrl : null) ||
+                              buildCategoryWhatsAppUrl(rawWa, item.itemType, item.categoryLabel)
+                            : null;
+
+                        if (mediaList.length === 0) {
+                          if (!waHref) return null;
+                          return (
+                            <div className="px-4 pb-3">
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs sm:text-sm font-semibold tracking-wide transition-colors shadow-xs whitespace-nowrap"
                               >
-                                <ListingImage
-                                  src={mediaList[0].url}
-                                  alt={item.title || item.authorName}
-                                  variant={item.itemType}
-                                  photoCount={mediaList.length}
-                                  priority={itemIdx < 2}
-                                />
-                              </button>
+                                <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                {WHATSAPP_CHAT_BUTTON_LABEL}
+                              </a>
+                            </div>
+                          );
+                        }
+
+                        const attachedWaButton = waHref ? (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-3.5 bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] text-white text-xs sm:text-sm font-semibold tracking-wide transition-colors whitespace-nowrap"
+                          >
+                            <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            {WHATSAPP_CHAT_BUTTON_LABEL}
+                          </a>
+                        ) : null;
+
+                        if (item.itemType === 'house' || item.itemType === 'market') {
+                          return (
+                            <div className="px-4 pb-3">
+                              <div className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCategoryAction(item)}
+                                  className="block w-full text-left"
+                                >
+                                  <ListingImage
+                                    src={mediaList[0].url}
+                                    alt={item.title || item.authorName}
+                                    variant={item.itemType}
+                                    photoCount={mediaList.length}
+                                    priority={itemIdx < 2}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightbox({
+                                      items: mediaList,
+                                      index: 0,
+                                      title: item.title || item.authorName,
+                                    })
+                                  }
+                                  aria-label="View full screen"
+                                  className="absolute top-2.5 right-2.5 min-h-[32px] px-2.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Maximize2 className="w-3.5 h-3.5" />
+                                  Full View
+                                </button>
+                                {attachedWaButton}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        if (item.itemType === 'single') {
+                          return (
+                            <div className="px-4 pb-3">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setLightbox({
                                     items: mediaList,
                                     index: 0,
-                                    title: item.title || item.authorName,
+                                    title: item.authorName,
                                   })
                                 }
-                                aria-label="View full screen"
-                                className="absolute top-2.5 right-2.5 min-h-[32px] px-2.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] relative group min-h-[180px]"
                               >
-                                <Maximize2 className="w-3.5 h-3.5" />
-                                Full View
+                                <img
+                                  src={resolveThumbUrl(mediaList[0].url, 480) ?? resolveAssetUrl(mediaList[0].url)}
+                                  alt={item.authorName}
+                                  className="w-full max-h-[380px] object-contain mx-auto"
+                                  loading={itemIdx < 2 ? 'eager' : 'lazy'}
+                                  decoding="async"
+                                />
+                                <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-slate-900/70 text-white text-[11px] font-semibold inline-flex items-center gap-1">
+                                  <Maximize2 className="w-3 h-3" />
+                                  View Full
+                                </span>
                               </button>
                             </div>
-                          ) : item.itemType === 'single' ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setLightbox({
-                                  items: mediaList,
-                                  index: 0,
-                                  title: item.authorName,
-                                })
-                              }
-                              className="block w-full rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] relative group min-h-[180px]"
-                            >
-                              <img
-                                src={resolveThumbUrl(mediaList[0].url, 480) ?? resolveAssetUrl(mediaList[0].url)}
-                                alt={item.authorName}
-                                className="w-full max-h-[380px] object-contain mx-auto"
-                                loading={itemIdx < 2 ? 'eager' : 'lazy'}
-                                decoding="async"
-                              />
-                              <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-slate-900/70 text-white text-[11px] font-semibold inline-flex items-center gap-1">
-                                <Maximize2 className="w-3 h-3" />
-                                View Full
-                              </span>
-                            </button>
-                          ) : (
-                            <div
-                              className={`grid gap-2 ${
-                                mediaList.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
-                              }`}
-                            >
-                              {mediaList.map((m, idx) =>
-                                m.type === 'video' ? (
-                                  <div key={`${m.url}-${idx}`} className={mediaList.length > 1 ? 'sm:col-span-2' : ''}>
-                                    <VideoPlayer
-                                      src={m.url}
-                                      poster={m.thumbnailUrl}
-                                      onExpand={() =>
+                          );
+                        }
+
+                        if (mediaList.length === 1 && mediaList[0].type === 'image') {
+                          const singleImg = mediaList[0];
+                          return (
+                            <div className="px-4 pb-3 flex flex-col items-center">
+                              <div className="inline-flex flex-col max-w-full min-w-[200px] rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightbox({
+                                      items: mediaList,
+                                      index: 0,
+                                      title: item.title || item.authorName,
+                                    })
+                                  }
+                                  className="relative block group flex items-center justify-center bg-[#F7F9FC]"
+                                >
+                                  <img
+                                    src={resolveThumbUrl(singleImg.url, 480) ?? resolveAssetUrl(singleImg.url)}
+                                    alt={item.title || 'Attachment 1'}
+                                    className="block max-w-full w-auto h-auto max-h-[420px] object-contain"
+                                    loading={itemIdx < 2 ? 'eager' : 'lazy'}
+                                    decoding="async"
+                                  />
+                                  <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/65 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100 inline-flex items-center gap-1">
+                                    <Maximize2 className="w-3 h-3" />
+                                    Full
+                                  </span>
+                                </button>
+                                {attachedWaButton}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="px-4 pb-3">
+                            <div className="rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC]">
+                              <div
+                                className={`grid gap-1 ${
+                                  mediaList.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                                }`}
+                              >
+                                {mediaList.map((m, idx) =>
+                                  m.type === 'video' ? (
+                                    <div key={`${m.url}-${idx}`} className={mediaList.length > 1 ? 'sm:col-span-2' : ''}>
+                                      <VideoPlayer
+                                        src={m.url}
+                                        poster={m.thumbnailUrl}
+                                        onExpand={() =>
+                                          setLightbox({
+                                            items: mediaList,
+                                            index: idx,
+                                            title: item.authorName,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  ) : (
+                                    <button
+                                      key={`${m.url}-${idx}`}
+                                      type="button"
+                                      onClick={() =>
                                         setLightbox({
                                           items: mediaList,
                                           index: idx,
-                                          title: item.authorName,
+                                          title: item.title || item.authorName,
                                         })
                                       }
-                                    />
-                                  </div>
-                                ) : (
-                                  <button
-                                    key={`${m.url}-${idx}`}
-                                    type="button"
-                                    onClick={() =>
-                                      setLightbox({
-                                        items: mediaList,
-                                        index: idx,
-                                        title: item.title || item.authorName,
-                                      })
-                                    }
-                                    className="relative rounded-xl overflow-hidden border border-[#E5EAF1] bg-[#F7F9FC] w-full min-h-[160px] flex items-center justify-center group"
-                                  >
-                                    <img
-                                      src={resolveThumbUrl(m.url, 480) ?? resolveAssetUrl(m.url)}
-                                      alt={item.title || `Attachment ${idx + 1}`}
-                                      className="w-full max-h-[420px] object-contain mx-auto"
-                                      loading={itemIdx < 2 && idx === 0 ? 'eager' : 'lazy'}
-                                      decoding="async"
-                                    />
-                                    <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/65 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100 inline-flex items-center gap-1">
-                                      <Maximize2 className="w-3 h-3" />
-                                      Full
-                                    </span>
-                                  </button>
-                                )
-                              )}
+                                      className="relative overflow-hidden bg-[#F7F9FC] w-full min-h-[160px] flex items-center justify-center group"
+                                    >
+                                      <img
+                                        src={resolveThumbUrl(m.url, 480) ?? resolveAssetUrl(m.url)}
+                                        alt={item.title || `Attachment ${idx + 1}`}
+                                        className="w-full max-h-[420px] object-contain mx-auto"
+                                        loading={itemIdx < 2 && idx === 0 ? 'eager' : 'lazy'}
+                                        decoding="async"
+                                      />
+                                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-900/65 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100 inline-flex items-center gap-1">
+                                        <Maximize2 className="w-3 h-3" />
+                                        Full
+                                      </span>
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                              {attachedWaButton}
                             </div>
-                          )}
-                        </div>
-                      )}
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
 

@@ -4,11 +4,9 @@ import { useAuth } from '../context/AuthContext';
 import type { HouseListing, JobListing, MarketListing } from '../types';
 import { formatDisplayName } from '../utils/displayName';
 import {
-  buildHouseWhatsAppMessage,
-  buildJobWhatsAppMessage,
-  buildMarketWhatsAppMessage,
-  buildSafeWhatsAppUrl,
+  buildCategoryWhatsAppUrl,
   formatTimeAgo,
+  WHATSAPP_CHAT_BUTTON_LABEL,
 } from '../utils/whatsapp';
 import { ListingImage } from './ListingImage';
 
@@ -101,10 +99,7 @@ export function JobCard({
     job.lifecycleStatus === 'filled' ||
     job.lifecycleStatus === 'expired' ||
     job.approvalStatus === 'rejected';
-  const waHref = buildSafeWhatsAppUrl(
-    job.whatsapp,
-    buildJobWhatsAppMessage(job.title, job.id)
-  );
+  const waHref = job.whatsappUrl || buildCategoryWhatsAppUrl(job.whatsapp, 'job');
 
   return (
     <article
@@ -213,16 +208,12 @@ export function JobCard({
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => onApplyNotify?.()}
-              className="flex-1 min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] active:bg-[#10469A] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
+              className="flex-1 min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
             >
               <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              CHAT ON WHATSAPP
+              {WHATSAPP_CHAT_BUTTON_LABEL}
             </a>
-          ) : (
-            <span className="flex-1 min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold whitespace-nowrap">
-              WhatsApp Unavailable
-            </span>
-          )}
+          ) : null}
           <button
             type="button"
             onClick={onSelect}
@@ -262,10 +253,7 @@ export function MarketCard({
     item.lifecycleStatus === 'sold' ||
     item.lifecycleStatus === 'expired' ||
     item.approvalStatus === 'rejected';
-  const waHref = buildSafeWhatsAppUrl(
-    item.whatsapp,
-    buildMarketWhatsAppMessage(item.title, item.id)
-  );
+  const waHref = item.whatsappUrl || buildCategoryWhatsAppUrl(item.whatsapp, 'market');
 
   return (
     <article
@@ -375,16 +363,12 @@ export function MarketCard({
             href={waHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] active:bg-[#10469A] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
+            className="w-full min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
           >
             <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            CHAT ON WHATSAPP
+            {WHATSAPP_CHAT_BUTTON_LABEL}
           </a>
-        ) : (
-          <span className="w-full min-h-[44px] px-4 inline-flex items-center justify-center rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold whitespace-nowrap">
-            WhatsApp Unavailable
-          </span>
-        )}
+        ) : null}
 
         {isOwner && <OwnerActions onEdit={onEdit} onDelete={onDelete} />}
       </div>
@@ -416,10 +400,7 @@ export function HouseCard({
     house.lifecycleStatus === 'rented' ||
     house.lifecycleStatus === 'expired' ||
     house.approvalStatus === 'rejected';
-  const waHref = buildSafeWhatsAppUrl(
-    house.whatsapp,
-    buildHouseWhatsAppMessage(house.title, house.id)
-  );
+  const waHref = house.whatsappUrl || buildCategoryWhatsAppUrl(house.whatsapp, 'house');
 
   const bedLabel =
     house.propertyType === 'Commercial'
@@ -541,16 +522,12 @@ export function HouseCard({
             href={waHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] active:bg-[#10469A] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
+            className="w-full min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] active:bg-[#1AA64F] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold tracking-wide transition-all duration-150 whitespace-nowrap cursor-pointer"
           >
             <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            CHAT ON WHATSAPP
+            {WHATSAPP_CHAT_BUTTON_LABEL}
           </a>
-        ) : (
-          <span className="w-full min-h-[44px] px-4 inline-flex items-center justify-center rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold whitespace-nowrap">
-            WhatsApp Unavailable
-          </span>
-        )}
+        ) : null}
 
         {isOwner && <OwnerActions onEdit={onEdit} onDelete={onDelete} />}
       </div>

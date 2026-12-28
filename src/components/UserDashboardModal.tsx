@@ -43,6 +43,7 @@ import { formatShortDate, formatTimeAgo } from '../utils/whatsapp';
 import type { AccountModalTab } from './AuthProfileModal';
 import type { DetailSelection } from './DetailModal';
 import type { EditTarget } from './PostModal';
+import { EmailVerificationCard } from './EmailVerificationCard';
 import { VerificationStatusPanel } from './VerificationStatusPanel';
 
 export type UserDashboardTab =
@@ -1109,6 +1110,39 @@ export function UserDashboardModal({
                           </p>
                         )}
 
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Name &amp; Surname</p>
+                            <p className="text-sm font-bold text-[#14213D] mt-0.5 truncate">
+                              {user.firstName || user.surname
+                                ? `${user.firstName || ''} ${user.surname || ''}`.trim()
+                                : user.fullName}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Registered Email</p>
+                            <p className="text-sm font-bold text-[#14213D] mt-0.5 truncate">{user.email}</p>
+                          </div>
+                          <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Account Status</p>
+                            <p className="text-sm font-bold text-[#14213D] mt-0.5 capitalize">
+                              {user.accountApprovalStatus || user.accountStatus || 'pending'}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Email Verification</p>
+                            <p className={`text-sm font-bold mt-0.5 ${user.emailVerified ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              {user.emailVerified ? 'Verified' : 'Not Verified'}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#E5EAF1] bg-[#F7F9FC] p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">BLUEYAD Account Badge</p>
+                            <p className={`text-sm font-bold mt-0.5 ${user.isBlueVerified ? 'text-[#1877F2]' : 'text-slate-600'}`}>
+                              {user.isBlueVerified ? 'Verified' : 'Not Verified'}
+                            </p>
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                           <button
                             type="button"
@@ -1145,6 +1179,7 @@ export function UserDashboardModal({
                           </button>
                         </div>
                       </div>
+                      <EmailVerificationCard />
                       <VerificationStatusPanel
                         compact
                         paymentCapabilities={paymentCapabilities}

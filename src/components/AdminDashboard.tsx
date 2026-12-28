@@ -470,9 +470,19 @@ export function AdminDashboard({
   const [listingExpiryDays, setListingExpiryDays] = useState('30');
   const [supportWaEnabled, setSupportWaEnabled] = useState(false);
   const [supportWaNumber, setSupportWaNumber] = useState('');
+  const [supportWaLink, setSupportWaLink] = useState('');
   const [supportWaMessage, setSupportWaMessage] = useState(
     'Hello BLUEYAD Support, I need assistance with my account.'
   );
+  const [paypalDiagLoading, setPaypalDiagLoading] = useState(false);
+  const [paypalDiagResults, setPaypalDiagResults] = useState<Array<{
+    mode: 'live';
+    configured: boolean;
+    connected: boolean;
+    webhookConfigured: boolean;
+    apiBase: string;
+    message: string;
+  }> | null>(null);
   const [legalPagesDraft, setLegalPagesDraft] = useState<Record<LegalPageSlug, string>>({
     terms: '',
     privacy: '',
@@ -902,6 +912,7 @@ export function AdminDashboard({
           if (d.supportWhatsapp) {
             setSupportWaEnabled(Boolean(d.supportWhatsapp.enabled));
             setSupportWaNumber(d.supportWhatsapp.number || '');
+            setSupportWaLink(d.supportWhatsapp.link || '');
             setSupportWaMessage(
               d.supportWhatsapp.message || 'Hello BLUEYAD Support, I need assistance with my account.'
             );
@@ -1839,6 +1850,7 @@ export function AdminDashboard({
         body: JSON.stringify({
           supportWhatsappEnabled: supportWaEnabled,
           supportWhatsappNumber: supportWaNumber.trim(),
+          supportWhatsappLink: supportWaLink.trim(),
           supportWhatsappMessage: supportWaMessage.trim(),
         }),
       });
@@ -1850,6 +1862,7 @@ export function AdminDashboard({
       if (d.supportWhatsapp) {
         setSupportWaEnabled(Boolean(d.supportWhatsapp.enabled));
         setSupportWaNumber(d.supportWhatsapp.number || '');
+        setSupportWaLink(d.supportWhatsapp.link || '');
         setSupportWaMessage(d.supportWhatsapp.message || '');
       }
       setNotice('WhatsApp Support settings saved and live across BLUEYAD.');
@@ -1857,6 +1870,29 @@ export function AdminDashboard({
       setError('Network error saving WhatsApp support settings.');
     } finally {
       setWaSaving(false);
+    }
+  };
+
+  const handleTestPayPalLive = async () => {
+    setError('');
+    setNotice('');
+    setPaypalDiagLoading(true);
+    try {
+      const res = await fetch('/api/admin/payments/paypal/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({ mode: 'live' }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error || 'Failed to test PayPal connectivity.');
+        return;
+      }
+      setPaypalDiagResults(Array.isArray(d.results) ? d.results : []);
+    } catch {
+      setError('Network error testing PayPal connectivity.');
+    } finally {
+      setPaypalDiagLoading(false);
     }
   };
 
@@ -3325,11 +3361,11 @@ export function AdminDashboard({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#E5EAF1] text-xs font-semibold text-[#64748B]">
-                      <th className="py-3 px-4">User</th>
-                      <th className="py-3 px-4">WhatsApp</th>
-                      <th className="py-3 px-4">City</th>
-                      <th className="py-3 px-4">Wallet</th>
-                      <th className="py-3 px-4">Verification</th>
+                      <th className="py-3 px-4">Name &amp; Surname</th>
+                      <th className="py-3 px-4">Email</th>
+                      <th className="py-3 px-4">Registered</th>
+                      <th className="py-3 px-4">Email Status</th>
+                      <th className="py-3 px-4">Blue Badge</th>
                       <th className="py-3 px-4">Account</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
@@ -3337,7 +3373,13 @@ export function AdminDashboard({
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {users
                       .slice((listPage - 1) * ADMIN_PAGE_SIZE, listPage * ADMIN_PAGE_SIZE)
-                      .map((u) => (
+                      .map((u) => {
+                        const fallbackParts = (u.fullName || '').trim().split(/\s+/);
+                        const displayFirstName = (u.firstName || fallbackParts[0] || '').trim() || '—';
+                        const displaySurname =
+                          (u.surname || fallbackParts.slice(1).join(' ') || '').trim() || '—';
+                        const isBadgeVerified = u.verificationStatus === 'verified' || u.isBlueVerified === true;
+                        return (
                       <tr key={u.id} className="hover:bg-[#F7F9FC]">
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2.5">
@@ -3350,29 +3392,40 @@ export function AdminDashboard({
                             )}
                             <div className="min-w-0">
                               <div className="font-semibold text-[#14213D] flex items-center gap-1">
-                                <span>{u.fullName}</span>
-                                {u.verificationStatus === 'verified' && (
-                                  <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2] shrink-0" aria-label="Verified" />
+                                <span>{displayFirstName}</span>
+                                <span className="font-medium text-slate-600">{displaySurname !== '—' ? displaySurname : ''}</span>
+                                {isBadgeVerified && (
+                                  <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2] shrink-0" aria-label="BLUEYAD Verified Badge" />
                                 )}
                               </div>
-                              <div className="text-xs text-slate-400 truncate max-w-[200px]">{u.email}</div>
+                              <div className="text-[11px] text-slate-400 tabular-nums">
+                                {formatZimbabwePhoneDisplay(u.whatsapp || u.phone) || '—'} · {u.city || '—'}
+                              </div>
                             </div>
                           </div>
                         </td>
-                        <td className="py-3 px-4 text-slate-600 tabular-nums whitespace-nowrap">
-                          {formatZimbabwePhoneDisplay(u.whatsapp || u.phone) || '—'}
+                        <td className="py-3 px-4 text-xs text-slate-700 max-w-[200px] truncate" title={u.email}>
+                          {u.email}
                         </td>
-                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{u.city || '—'}</td>
-                        <td className="py-3 px-4 whitespace-nowrap tabular-nums">
-                          <span className="text-xs font-bold text-[#1455B8]">
-                            ${Number(u.walletBalanceUsd ?? 0).toFixed(2)}
-                          </span>
+                        <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap tabular-nums">
+                          {u.createdAt ? formatShortDate(u.createdAt) : '—'}
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold capitalize">
+                        <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
                           <span
                             className={
-                              u.verificationStatus === 'verified'
-                                ? 'text-[#1877F2]'
+                              u.emailVerified
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }
+                          >
+                            {u.emailVerified ? 'Verified' : 'Not Verified'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
+                          <span
+                            className={
+                              isBadgeVerified
+                                ? 'inline-flex items-center gap-1 text-[#1877F2]'
                                 : u.verificationStatus === 'pending'
                                   ? 'text-amber-700'
                                   : u.verificationStatus === 'suspended'
@@ -3380,16 +3433,39 @@ export function AdminDashboard({
                                     : 'text-slate-500'
                             }
                           >
-                            {u.verificationStatus}
+                            {isBadgeVerified ? (
+                              <>
+                                <BadgeCheck className="w-3.5 h-3.5 shrink-0" />
+                                Verified
+                              </>
+                            ) : u.verificationStatus === 'pending' ? (
+                              'Pending'
+                            ) : u.verificationStatus === 'suspended' ? (
+                              'Suspended'
+                            ) : (
+                              'Not Verified'
+                            )}
                           </span>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
                           <span
                             className={
-                              u.accountStatus === 'suspended' ? 'text-red-600' : 'text-[#1455B8]'
+                              u.accountStatus === 'suspended'
+                                ? 'text-red-600'
+                                : u.accountStatus === 'pending'
+                                  ? 'text-amber-700'
+                                  : u.accountStatus === 'rejected'
+                                    ? 'text-red-700'
+                                    : 'text-[#1455B8]'
                             }
                           >
-                            {u.accountStatus === 'suspended' ? 'Suspended' : 'Active'}
+                            {u.accountStatus === 'suspended'
+                              ? 'Suspended'
+                              : u.accountStatus === 'pending'
+                                ? 'Pending'
+                                : u.accountStatus === 'rejected'
+                                  ? 'Rejected'
+                                  : 'Active'}
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -3421,14 +3497,14 @@ export function AdminDashboard({
                               </button>
                             )}
                             {hasPerm('verify_users') &&
-                              (u.verificationStatus !== 'verified' ? (
+                              (!isBadgeVerified ? (
                                 <button
                                   type="button"
                                   onClick={() => handleChangeVerification(u, 'verified')}
                                   className="min-h-[34px] px-2.5 rounded-md bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold inline-flex items-center gap-1"
                                 >
                                   <BadgeCheck className="w-3.5 h-3.5" />
-                                  Verify
+                                  Verify Account
                                 </button>
                               ) : (
                                 <button
@@ -3436,7 +3512,7 @@ export function AdminDashboard({
                                   onClick={() => handleChangeVerification(u, 'unverified')}
                                   className="min-h-[34px] px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
                                 >
-                                  Revoke
+                                  Remove Verification
                                 </button>
                               ))}
                             {hasPerm('manage_users') && (
@@ -3489,7 +3565,8 @@ export function AdminDashboard({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                        );
+                      })}
                   </tbody>
                 </table>
                 <AdminPaginationBar
@@ -4626,24 +4703,56 @@ export function AdminDashboard({
               </div>
 
               {/* Gateway Configuration Banner */}
-              <div className="bg-white border border-[#E5EAF1] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-bold text-slate-700">Gateway Integrations:</span>
-                  <span
-                    className={`font-semibold ${
-                      txData.capabilities.paynowConfigured ? 'text-[#1455B8]' : 'text-amber-700'
-                    }`}
-                  >
-                    Paynow Zimbabwe ({txData.capabilities.paynowConfigured ? 'Configured' : 'Env Required'})
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      txData.capabilities.paypalConfigured ? 'text-[#1455B8]' : 'text-amber-700'
-                    }`}
-                  >
-                    PayPal ({txData.capabilities.paypalConfigured ? `Configured · ${txData.capabilities.paypalMode}` : 'Env Required'})
-                  </span>
+              <div className="bg-white border border-[#E5EAF1] rounded-xl px-4 py-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-bold text-slate-700">Gateway Integrations:</span>
+                    <span
+                      className={`font-semibold ${
+                        txData.capabilities.paynowConfigured ? 'text-[#1455B8]' : 'text-amber-700'
+                      }`}
+                    >
+                      Paynow Zimbabwe ({txData.capabilities.paynowConfigured ? 'Configured' : 'Env Required'})
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        txData.capabilities.paypalConfigured ? 'text-[#1455B8]' : 'text-amber-700'
+                      }`}
+                    >
+                      PayPal Live ({txData.capabilities.paypalConfigured ? 'Active' : 'Env Required'})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={paypalDiagLoading}
+                      onClick={() => void handleTestPayPalLive()}
+                      className="min-h-[32px] px-2.5 rounded-lg border border-[#C5DCFD] bg-[#EAF3FF] hover:bg-[#d8e8ff] text-[#1455B8] text-[11px] font-semibold disabled:opacity-60"
+                    >
+                      {paypalDiagLoading ? 'Testing...' : 'Test PayPal Live'}
+                    </button>
+                  </div>
                 </div>
+                {paypalDiagResults && paypalDiagResults.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+                    {paypalDiagResults.map((r) => (
+                      <div
+                        key={r.mode}
+                        className={`p-2.5 rounded-lg border text-[11px] ${
+                          r.connected
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                        }`}
+                      >
+                        <div className="font-bold uppercase">
+                          {r.mode}: {r.connected ? 'Connected' : r.configured ? 'Connection Failed' : 'Not Configured'}
+                          {' · '}Webhook {r.webhookConfigured ? 'Set' : 'Missing'}
+                        </div>
+                        <div className="mt-0.5 opacity-90">{r.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Filters */}
@@ -6317,10 +6426,25 @@ export function AdminDashboard({
                       </label>
                     </div>
                     <form onSubmit={handleSaveSupportWhatsapp} className="space-y-3 pt-3 border-t border-slate-100">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Direct WhatsApp Link (No phone number or WhatsApp ID required)
+                        </label>
+                        <input
+                          type="url"
+                          value={supportWaLink}
+                          onChange={(e) => setSupportWaLink(e.target.value)}
+                          placeholder="https://chat.whatsapp.com/... or https://wa.me/message/... or https://whatsapp.com/channel/..."
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs"
+                        />
+                        <p className="text-[11px] text-[#64748B] mt-1">
+                          Paste any official WhatsApp link (`wa.me`, `chat.whatsapp.com`, `whatsapp.com/channel`, `api.whatsapp.com`). Leave the phone number empty if you prefer link-only access.
+                        </p>
+                      </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Support WhatsApp Number (with country code)
+                            Support WhatsApp Number (Optional if Link is set)
                           </label>
                           <input
                             type="tel"
@@ -6332,7 +6456,7 @@ export function AdminDashboard({
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Default Prefilled Message
+                            Default Prefilled Message (used with phone number)
                           </label>
                           <input
                             type="text"
@@ -6345,10 +6469,12 @@ export function AdminDashboard({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-[11px] text-[#64748B]">
-                          {supportWaNumber.replace(/[^\d]/g, '').length >= 7
-                            ? `Preview: https://wa.me/${supportWaNumber.replace(/[^\d]/g, '')}`
-                            : 'Enter a number with country code to activate the WhatsApp button.'}
+                        <span className="text-[11px] text-[#64748B] break-all">
+                          {supportWaLink.trim()
+                            ? `Preview (Link): ${supportWaLink.trim()}`
+                            : supportWaNumber.replace(/[^\d]/g, '').length >= 7
+                              ? `Preview (Number): https://wa.me/${supportWaNumber.replace(/[^\d]/g, '')}`
+                              : 'Enter a WhatsApp link OR a phone number with country code to activate the WhatsApp button.'}
                         </span>
                         <button
                           type="submit"
@@ -6625,9 +6751,17 @@ export function AdminDashboard({
                       {formatZimbabwePhoneDisplay(inspectedUser.user.whatsapp || inspectedUser.user.phone) || 'No phone'} ·{' '}
                       {inspectedUser.user.city}
                     </p>
-                    <p className="text-xs font-semibold mt-1 capitalize">
-                      Verification: <span className="text-[#1877F2]">{inspectedUser.user.verificationStatus}</span> ·
-                      Account: <span className="text-slate-700">{inspectedUser.user.accountStatus}</span>
+                    <p className="text-xs font-semibold mt-1">
+                      Email:{' '}
+                      <span className={inspectedUser.user.emailVerified ? 'text-emerald-700' : 'text-amber-700'}>
+                        {inspectedUser.user.emailVerified ? 'Verified' : 'Not Verified'}
+                      </span>{' '}
+                      · Blue Badge:{' '}
+                      <span className="text-[#1877F2] capitalize">{inspectedUser.user.verificationStatus}</span> ·
+                      Account: <span className="text-slate-700 capitalize">{inspectedUser.user.accountStatus}</span>
+                      {inspectedUser.user.createdAt ? (
+                        <> · Joined: <span className="text-slate-600">{formatShortDate(inspectedUser.user.createdAt)}</span></>
+                      ) : null}
                     </p>
                   </div>
                 </div>
@@ -6669,7 +6803,7 @@ export function AdminDashboard({
                       className="min-h-[36px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e3157] text-white text-xs font-semibold inline-flex items-center gap-1"
                     >
                       <BadgeCheck className="w-3.5 h-3.5" />
-                      Verify User
+                      Verify Account
                     </button>
                   ) : (
                     <button
@@ -6677,7 +6811,7 @@ export function AdminDashboard({
                       onClick={() => handleChangeVerification(inspectedUser.user, 'unverified')}
                       className="min-h-[36px] px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
                     >
-                      Revoke Verify
+                      Remove Verification
                     </button>
                   ))}
               </div>

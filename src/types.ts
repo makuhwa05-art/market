@@ -49,6 +49,8 @@ export interface SocialFeedItem {
   categoryLabel: string;
   title: string;
   content: string;
+  whatsapp?: string | null;
+  whatsappUrl?: string | null;
   images: string[];
   media?: MediaAttachment[];
   linkPreview?: LinkPreviewData | null;
@@ -218,6 +220,10 @@ export interface UserProfile {
   uid: string;
   email: string;
   fullName: string;
+  firstName?: string;
+  surname?: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string | null;
   phone: string;
   whatsapp: string;
   country?: string;
@@ -493,6 +499,7 @@ export interface JobListing {
   province?: string;
   location: string;
   whatsapp: string;
+  whatsappUrl?: string | null;
   approvalStatus: ApprovalStatus;
   moderationReason: string | null;
   lifecycleStatus: LifecycleStatus;
@@ -519,6 +526,7 @@ export interface MarketListing {
   location: string;
   photos: string[];
   whatsapp: string;
+  whatsappUrl?: string | null;
   approvalStatus: ApprovalStatus;
   moderationReason: string | null;
   lifecycleStatus: LifecycleStatus;
@@ -547,6 +555,7 @@ export interface HouseListing {
   facilities: string[];
   photos: string[];
   whatsapp: string;
+  whatsappUrl?: string | null;
   approvalStatus: ApprovalStatus;
   moderationReason: string | null;
   lifecycleStatus: LifecycleStatus;
@@ -678,13 +687,17 @@ export interface DatingSelectionItem {
   photo: string;
   intention: string;
   whatsapp: string;
+  whatsappUrl?: string | null;
   isVerified: boolean;
 }
 
 export interface PaymentCapabilities {
   paynowConfigured: boolean;
   paypalConfigured: boolean;
-  paypalMode?: 'sandbox' | 'live';
+  paypalMode?: 'live';
+  paypalClientId?: string | null;
+  paypalWebhookConfigured?: boolean;
+  paypalLiveConfigured?: boolean;
   manualEnabled: boolean;
   walletEnabled?: boolean;
 }
@@ -736,6 +749,7 @@ export interface SupportWhatsappConfig {
   enabled: boolean;
   number: string;
   message: string;
+  link?: string;
 }
 
 export interface PlatformMeta {

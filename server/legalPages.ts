@@ -15,6 +15,7 @@ export interface SupportWhatsappConfig {
   enabled: boolean;
   number: string;
   message: string;
+  link: string;
 }
 
 export const LEGAL_PAGE_KEYS: Record<LegalPageSlug, { key: string; title: string; defaultContent: string }> = {
@@ -109,10 +110,36 @@ export const SUPPORT_WHATSAPP_KEYS = [
   'support_whatsapp_enabled',
   'support_whatsapp_number',
   'support_whatsapp_message',
+  'support_whatsapp_link',
 ] as const;
 
 export const DEFAULT_SUPPORT_WHATSAPP_MESSAGE =
   'Hello BLUEYAD Support, I need assistance with my account.';
+
+const ALLOWED_WHATSAPP_HOSTS = new Set([
+  'wa.me',
+  'api.whatsapp.com',
+  'chat.whatsapp.com',
+  'whatsapp.com',
+  'www.whatsapp.com',
+  'web.whatsapp.com',
+]);
+
+export function sanitizeWhatsappLink(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const candidate = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_WHATSAPP_HOSTS.has(host)) return '';
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
 
 export function sanitizeWhatsappDigits(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -160,10 +187,12 @@ export async function getSupportWhatsappFromDb(): Promise<SupportWhatsappConfig>
   const rawNumber = map.get('support_whatsapp_number') ?? '';
   const digits = sanitizeWhatsappDigits(rawNumber);
   const rawMessage = map.get('support_whatsapp_message');
+  const safeLink = sanitizeWhatsappLink(map.get('support_whatsapp_link') ?? '');
 
   return {
-    enabled: rawEnabled === 'true' && digits.length >= 7,
+    enabled: rawEnabled === 'true' && (Boolean(safeLink) || digits.length >= 7),
     number: digits ? rawNumber.trim().slice(0, 24) : '',
     message: rawMessage?.trim() ? rawMessage.trim().slice(0, 400) : DEFAULT_SUPPORT_WHATSAPP_MESSAGE,
+    link: safeLink,
   };
 }

@@ -20,19 +20,28 @@ const LANG_STORAGE_KEY = 'blueyad_lang';
 
 function readStoredUserToken(): string | null {
   try {
-    const val = window.localStorage.getItem(USER_TOKEN_KEY);
-    return val && val.trim() ? val.trim() : null;
+    const localVal = window.localStorage.getItem(USER_TOKEN_KEY);
+    if (localVal && localVal.trim()) return localVal.trim();
+    const sessionVal = window.sessionStorage.getItem(USER_TOKEN_KEY);
+    return sessionVal && sessionVal.trim() ? sessionVal.trim() : null;
   } catch {
     return null;
   }
 }
 
-function writeStoredUserToken(token: string | null): void {
+function writeStoredUserToken(token: string | null, rememberMe = true): void {
   try {
     if (token) {
-      window.localStorage.setItem(USER_TOKEN_KEY, token);
+      if (rememberMe) {
+        window.localStorage.setItem(USER_TOKEN_KEY, token);
+        window.sessionStorage.removeItem(USER_TOKEN_KEY);
+      } else {
+        window.sessionStorage.setItem(USER_TOKEN_KEY, token);
+        window.localStorage.removeItem(USER_TOKEN_KEY);
+      }
     } else {
       window.localStorage.removeItem(USER_TOKEN_KEY);
+      window.sessionStorage.removeItem(USER_TOKEN_KEY);
     }
   } catch {
     // ignore storage restriction
@@ -61,6 +70,8 @@ export interface RegisterPayload {
   surname?: string;
   email: string;
   password: string;
+  confirmPassword?: string;
+  rememberMe?: boolean;
   phone: string;
   whatsapp: string;
   country?: string;
@@ -102,7 +113,11 @@ interface AuthContextValue {
   firebaseEmail: string | null;
   signInWithGoogle: () => Promise<UserProfile | null>;
   registerAccount: (payload: RegisterPayload) => Promise<UserProfile>;
-  signInWithCredentials: (identifier: string, password: string) => Promise<UserProfile>;
+  signInWithCredentials: (
+    identifier: string,
+    password: string,
+    rememberMe?: boolean
+  ) => Promise<UserProfile>;
   updateCredentialToken: (nextToken: string) => void;
   refreshProfile: () => Promise<void>;
   updateUser: (user: UserProfile) => void;
@@ -444,7 +459,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     authMethodRef.current = 'credentials';
     setAuthMethod('credentials');
-    writeStoredUserToken(data.token);
+    writeStoredUserToken(data.token, payload.rememberMe !== false);
     setToken(data.token);
     const createdUser = data.user as UserProfile;
     setUser(createdUser);
@@ -464,12 +479,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInWithCredentials = useCallback(
-    async (identifier: string, password: string): Promise<UserProfile> => {
+    async (
+      identifier: string,
+      password: string,
+      rememberMe = true
+    ): Promise<UserProfile> => {
       setAuthError('');
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ identifier, password, rememberMe }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -479,7 +498,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       authMethodRef.current = 'credentials';
       setAuthMethod('credentials');
-      writeStoredUserToken(data.token);
+      writeStoredUserToken(data.token, rememberMe);
       setToken(data.token);
       const signedInUser = data.user as UserProfile;
       setUser(signedInUser);

@@ -295,3 +295,59 @@ export function buildTestEmail(params: {
 
   return { subject, text, html };
 }
+
+export function buildEmailVerificationEmail(params: {
+  name: string;
+  email: string;
+  verifyUrl: string;
+  verifyCode: string;
+  expiresHours?: number;
+}): { subject: string; text: string; html: string } {
+  const safeName = params.name.trim() || 'there';
+  const hours = params.expiresHours ?? 24;
+  const subject = 'Verify your email address — BLUEYAD';
+
+  const text = [
+    `Hi ${safeName},`,
+    '',
+    `Welcome to BLUEYAD! Please verify your email address (${params.email}) to activate your account security status.`,
+    '',
+    `Verification link (valid for ${hours} hours):`,
+    params.verifyUrl,
+    '',
+    `Or enter this 6-digit verification code in your account:`,
+    params.verifyCode,
+    '',
+    'Note: Verifying your email confirms ownership of your email address. Official BLUEYAD verified badges are granted separately by administrators.',
+    '',
+    'If you did not create a BLUEYAD account, you can safely ignore this email.',
+    '',
+    '— BLUEYAD (CONNECT. DISCOVER. GROW.)',
+  ].join('\n');
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#334155;">
+      Hi <strong>${escapeHtml(safeName)}</strong>,
+    </p>
+    <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#334155;">
+      Please confirm that <strong>${escapeHtml(params.email)}</strong> belongs to you by clicking the button below within the next <strong>${hours} hours</strong>.
+    </p>
+    <p style="margin:18px 0 8px 0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;">
+      6-Digit Verification Code
+    </p>
+    <div style="padding:14px 18px;background-color:#F7F9FC;border:1px dashed #CBD5E1;border-radius:10px;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:22px;letter-spacing:0.28em;font-weight:800;color:#14213D;text-align:center;">
+      ${escapeHtml(params.verifyCode)}
+    </div>`;
+
+  const html = wrapEmailLayout({
+    preheader: `Verify your BLUEYAD email address (code ${params.verifyCode}).`,
+    heading: 'Verify Your Email Address',
+    bodyHtml,
+    ctaLabel: 'Verify Email Address',
+    ctaUrl: params.verifyUrl,
+    footerNote: `This verification link expires in ${hours} hours and can only be used once. Email verification is separate from the official BLUEYAD verified badge awarded by administrators.`,
+  });
+
+  return { subject, text, html };
+}
+

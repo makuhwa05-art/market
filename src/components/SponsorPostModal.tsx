@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
+  CreditCard,
   Globe,
   Loader2,
   Megaphone,
@@ -11,6 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import type { PaymentCapabilities, SocialFeedItem, SponsorshipPlan } from '../types';
 import { formatDisplayName } from '../utils/displayName';
 import { formatShortDate } from '../utils/whatsapp';
+import { PayPalSmartCheckout, type CreatedPayPalOrderResult } from './PayPalSmartCheckout';
 
 interface SponsorPostModalProps {
   item: SocialFeedItem | null;
@@ -22,6 +24,8 @@ interface SponsorPostModalProps {
   onSuccess: (message: string) => void;
 }
 
+type SponsorPaymentOption = 'card' | 'paypal' | 'paynow';
+
 export function SponsorPostModal({
   item,
   plans,
@@ -32,12 +36,12 @@ export function SponsorPostModal({
   const { user, authHeaders } = useAuth();
   const activePlans = plans.filter((p) => p.isActive !== false);
   const [selectedPlanId, setSelectedPlanId] = useState<number>(() => activePlans[0]?.id ?? 0);
-  const [gateway, setGateway] = useState<'paynow' | 'paypal'>(
-    paymentCapabilities?.paynowConfigured
-      ? 'paynow'
-      : paymentCapabilities?.paypalConfigured
-        ? 'paypal'
-        : 'paynow'
+  const [option, setOption] = useState<SponsorPaymentOption>(
+    paymentCapabilities?.paypalConfigured
+      ? 'card'
+      : paymentCapabilities?.paynowConfigured
+        ? 'paynow'
+        : 'paypal'
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -62,46 +66,78 @@ export function SponsorPostModal({
     (item.content || '').trim().slice(0, 90) ||
     `${item.categoryLabel} post`;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const createServerOrder = async (
+    gateway: 'paynow' | 'paypal',
+    channel: 'sdk' | 'redirect',
+    preferredFunding: 'paypal' | 'card' = 'paypal'
+  ): Promise<CreatedPayPalOrderResult & { checkoutUrl?: string | null }> => {
+    if (!selectedPlan) throw new Error('Select a boost duration first.');
+    const res = await fetch('/api/payments/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
+      body: JSON.stringify({
+        featureType,
+        gateway,
+        channel,
+        preferredFunding,
+        targetId: item.targetId,
+        planOrPackageId: selectedPlan.id,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not start sponsorship checkout.');
+    }
+    return {
+      orderId: data.orderId || '',
+      transactionId: data.transaction?.id,
+      merchantReference: data.transaction?.merchantReference,
+      checkoutUrl: data.checkoutUrl || null,
+    };
+  };
+
+  const handlePaynowSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPlan || submitting) return;
     setError('');
     setSubmitting(true);
     try {
-      const res = await fetch('/api/payments/checkout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders(),
-        },
-        body: JSON.stringify({
-          featureType,
-          gateway,
-          targetId: item.targetId,
-          planOrPackageId: selectedPlan.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not start sponsorship checkout.');
+      const created = await createServerOrder('paynow', 'redirect', 'paypal');
+      if (created.checkoutUrl) {
+        window.location.href = created.checkoutUrl;
         return;
       }
-
-      if (data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
-        return;
-      }
-
       onSuccess(
         'Sponsorship payment initiated. Your advert will feature in the feed once confirmed.'
       );
       onClose();
-    } catch {
-      setError('Network error while starting sponsorship checkout. Please try again.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while starting sponsorship checkout. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handlePayPalRedirectFallback = async (funding: 'paypal' | 'card') => {
+    setError('');
+    try {
+      const created = await createServerOrder('paypal', 'redirect', funding);
+      if (created.checkoutUrl) {
+        window.location.href = created.checkoutUrl;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open PayPal checkout page.');
+    }
+  };
+
+  const isPayPalSelection = option === 'card' || option === 'paypal';
 
   return (
     <div
@@ -140,7 +176,7 @@ export function SponsorPostModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-4">
+        <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* Post Preview */}
           <div className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#64748B]">
@@ -195,49 +231,68 @@ export function SponsorPostModal({
             )}
           </div>
 
-          {/* Payment Method: Paynow and PayPal only */}
+          {/* Payment Method: Card (Guest), PayPal Account, Paynow Zimbabwe */}
           <div className="space-y-2">
             <label className="block text-xs font-bold text-[#14213D]">
               Payment Method
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setGateway('paynow')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
-                  gateway === 'paynow'
+                onClick={() => {
+                  setError('');
+                  setOption('card');
+                }}
+                className={`p-3 rounded-xl border text-left flex items-center gap-2 transition-colors ${
+                  option === 'card'
                     ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
                     : 'bg-white border-[#E5EAF1] hover:bg-[#F7F9FC]'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Smartphone className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#14213D] truncate">Paynow Zimbabwe</p>
-                    <p className="text-[11px] text-[#64748B]">
-                      {paymentCapabilities?.paynowConfigured ? 'Instant' : 'Setup Needed'}
-                    </p>
-                  </div>
+                <CreditCard className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#14213D] truncate">Card</p>
+                  <p className="text-[10px] text-[#64748B] truncate">Visa / Mastercard</p>
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => setGateway('paypal')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
-                  gateway === 'paypal'
+                onClick={() => {
+                  setError('');
+                  setOption('paypal');
+                }}
+                className={`p-3 rounded-xl border text-left flex items-center gap-2 transition-colors ${
+                  option === 'paypal'
                     ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
                     : 'bg-white border-[#E5EAF1] hover:bg-[#F7F9FC]'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Globe className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#14213D] truncate">PayPal (USD)</p>
-                    <p className="text-[11px] text-[#64748B]">
-                      {paymentCapabilities?.paypalConfigured ? 'Instant' : 'Setup Needed'}
-                    </p>
-                  </div>
+                <Globe className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#14213D] truncate">PayPal</p>
+                  <p className="text-[10px] text-[#64748B] truncate">Account (USD)</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setOption('paynow');
+                }}
+                className={`p-3 rounded-xl border text-left flex items-center gap-2 transition-colors ${
+                  option === 'paynow'
+                    ? 'border-[#1877F2] bg-[#EAF3FF]/70 ring-1 ring-[#1877F2]'
+                    : 'bg-white border-[#E5EAF1] hover:bg-[#F7F9FC]'
+                }`}
+              >
+                <Smartphone className="w-4 h-4 text-[#14213D] shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#14213D] truncate">Paynow ZW</p>
+                  <p className="text-[10px] text-[#64748B] truncate">
+                    {paymentCapabilities?.paynowConfigured ? 'EcoCash / Card' : 'Setup Needed'}
+                  </p>
                 </div>
               </button>
             </div>
@@ -249,28 +304,56 @@ export function SponsorPostModal({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting || !selectedPlan}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                Processing...
-              </>
-            ) : (
-              <>
-                {gateway === 'paynow' ? (
-                  <Smartphone className="w-4 h-4" aria-hidden="true" />
+          {isPayPalSelection && selectedPlan ? (
+            <div className="pt-2 border-t border-slate-100">
+              <PayPalSmartCheckout
+                capabilities={paymentCapabilities}
+                amountUsd={priceUsd}
+                preferredView={option === 'card' ? 'card' : 'paypal'}
+                alternativeLabel="Switch to Paynow Zimbabwe"
+                onSelectAlternative={() => setOption('paynow')}
+                onCreateOrder={async (funding) => {
+                  setError('');
+                  const created = await createServerOrder('paypal', 'sdk', funding);
+                  if (!created.orderId) {
+                    throw new Error('PayPal did not return an order ID.');
+                  }
+                  return created;
+                }}
+                onFallbackRedirect={handlePayPalRedirectFallback}
+                onVerified={({ fundingSource, cardBrand }) => {
+                  const via =
+                    fundingSource === 'card'
+                      ? ` via ${cardBrand ? `${cardBrand} ` : ''}card`
+                      : ' via PayPal';
+                  onSuccess(`Sponsorship confirmed${via}! Your post is now boosted.`);
+                  onClose();
+                }}
+                onError={(msg) => setError(msg)}
+              />
+            </div>
+          ) : (
+            <form onSubmit={handlePaynowSubmit}>
+              <button
+                type="submit"
+                disabled={submitting || !selectedPlan}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    Processing...
+                  </>
                 ) : (
-                  <Globe className="w-4 h-4" aria-hidden="true" />
+                  <>
+                    <Smartphone className="w-4 h-4" aria-hidden="true" />
+                    Pay via Paynow · ${priceUsd.toFixed(2)} USD
+                  </>
                 )}
-                Pay via {gateway === 'paynow' ? 'Paynow' : 'PayPal'} · ${priceUsd.toFixed(2)} USD
-              </>
-            )}
-          </button>
-        </form>
+              </button>
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );

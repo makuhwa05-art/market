@@ -39,12 +39,18 @@ import {
   pollPaynowStatus,
   refundCentralTransaction,
   resolveBaseUrlFromRequest,
+  testPayPalConnectivity,
   verifyPaynowResponseHash,
   verifyPayPalWebhookSignature,
   type PaymentFeatureType,
   type PaymentGateway,
 } from './payments.ts';
-import { isValidZimbabwePhone, normalizeZimbabwePhone, sanitizeImageValue } from './phone.ts';
+import {
+  buildCategoryWhatsAppUrl,
+  isValidZimbabwePhone,
+  normalizeZimbabwePhone,
+  sanitizeImageValue,
+} from './phone.ts';
 import {
   ensureSeeded,
   expireStaleDatingSubscriptions,
@@ -235,12 +241,59 @@ export function registerDatingAndPaymentRoutes(
             gatewayCaptureId: captureId || txRow.gatewayCaptureId,
           });
         }
+      } else if (
+        event.event_type === 'PAYMENT.CAPTURE.DENIED' ||
+        event.event_type === 'PAYMENT.CAPTURE.DECLINED'
+      ) {
+        const customId = event.resource?.custom_id;
+        const orderId = event.resource?.supplementary_data?.related_ids?.order_id;
+        const txRows = await db
+          .select()
+          .from(paymentTransactions)
+          .where(
+            customId
+              ? eq(paymentTransactions.merchantReference, customId)
+              : eq(paymentTransactions.gatewayReference, orderId || '')
+          )
+          .limit(1);
+        if (txRows[0] && txRows[0].gateway === 'paypal' && txRows[0].status === 'pending') {
+          await markCentralTransactionFailed({
+            transactionId: txRows[0].id,
+            reason: `PayPal webhook status: ${event.event_type}`,
+            gatewayReference: orderId || txRows[0].gatewayReference,
+          });
+        }
       }
 
       res.json({ received: true });
     } catch (err) {
       console.error('PayPal webhook error:', err);
       res.status(500).json({ error: 'PayPal webhook error.' });
+    }
+  });
+
+  // Public non-secret PayPal Live JS SDK configuration
+  app.get('/api/payments/paypal/config', (_req, res) => {
+    const caps = getGatewayCapabilities();
+    res.json({
+      configured: caps.paypalConfigured,
+      mode: 'live',
+      clientId: caps.paypalClientId,
+      currency: 'USD',
+      webhookConfigured: caps.paypalWebhookConfigured,
+      liveConfigured: caps.paypalLiveConfigured,
+    });
+  });
+
+  // Admin diagnostic: test PayPal Live OAuth connectivity
+  app.post('/api/admin/payments/paypal/test', requireAdminPerm('manage_payments'), async (_req, res) => {
+    try {
+      const live = await testPayPalConnectivity('live');
+      res.json({ activeMode: 'live', results: [live] });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'PayPal connectivity check failed.',
+      });
     }
   });
 
@@ -342,7 +395,8 @@ export function registerDatingAndPaymentRoutes(
           suburb: r.target.suburb,
           photo: r.target.photo,
           intention: r.target.intention,
-          whatsapp: r.target.whatsapp,
+          whatsapp: '',
+          whatsappUrl: buildCategoryWhatsAppUrl(r.target.whatsapp, 'singles'),
           isVerified: Boolean(r.targetBlueVerified),
         })),
       });
@@ -902,9 +956,7 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const introText = `Hi ${target.displayName}, I saw your profile on BLUEYAD Singles (${viewerProfile.displayName} from ${viewerProfile.city}) and would love to connect and get to know you.`;
-      const waDigits = target.whatsapp.replace(/^\+/, '');
-      const whatsappUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(introText)}`;
+      const whatsappUrl = buildCategoryWhatsAppUrl(target.whatsapp, 'singles') ?? '';
 
       if (!txResult.alreadyChosen) {
         await logAudit({
@@ -922,7 +974,7 @@ export function registerDatingAndPaymentRoutes(
         alreadyChosen: txResult.alreadyChosen,
         selection: txResult.selection,
         subscription: txResult.subscription,
-        whatsapp: target.whatsapp,
+        whatsapp: '',
         whatsappUrl,
       });
     } catch (err) {
@@ -1187,6 +1239,10 @@ export function registerDatingAndPaymentRoutes(
       let pollUrl: string | null = null;
       let gatewayReference: string | null = null;
 
+      const channel = cleanText(req.body?.channel, 16).toLowerCase() === 'sdk' ? 'sdk' : 'redirect';
+      const preferredFunding =
+        cleanText(req.body?.preferredFunding, 16).toLowerCase() === 'card' ? 'card' : 'paypal';
+
       if (gateway === 'paynow') {
         const pn = await initiatePaynowCheckout({
           merchantReference,
@@ -1204,6 +1260,8 @@ export function registerDatingAndPaymentRoutes(
           amountUsd,
           description: targetTitle,
           baseUrl,
+          channel,
+          preferredFunding,
         });
         checkoutUrl = pp.approveUrl;
         gatewayReference = pp.orderId;
@@ -1343,7 +1401,12 @@ export function registerDatingAndPaymentRoutes(
           gatewayReference: orderId,
           gatewayCaptureId: captured.captureId,
         });
-        res.json({ paid: true, transaction: fulfilled.transaction });
+        res.json({
+          paid: true,
+          transaction: fulfilled.transaction,
+          fundingSource: captured.fundingSource,
+          cardBrand: captured.cardBrand,
+        });
         return;
       }
 
@@ -1454,6 +1517,10 @@ export function registerDatingAndPaymentRoutes(
       let pollUrl: string | null = null;
       let gatewayReference: string | null = null;
 
+      const channel = cleanText(req.body?.channel, 16).toLowerCase() === 'sdk' ? 'sdk' : 'redirect';
+      const preferredFunding =
+        cleanText(req.body?.preferredFunding, 16).toLowerCase() === 'card' ? 'card' : 'paypal';
+
       if (gateway === 'paynow') {
         const pn = await initiatePaynowCheckout({
           merchantReference,
@@ -1471,6 +1538,8 @@ export function registerDatingAndPaymentRoutes(
           amountUsd,
           description: `BLUEYAD Wallet Top-Up ($${amountUsd.toFixed(2)})`,
           baseUrl,
+          channel,
+          preferredFunding,
         });
         checkoutUrl = pp.approveUrl;
         gatewayReference = pp.orderId;

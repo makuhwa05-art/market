@@ -17,6 +17,7 @@ import {
   datingPackages,
   datingProfiles,
   datingSubscriptions,
+  emailVerificationTokens,
   houses,
   idVerificationSubmissions,
   jobs,
@@ -37,7 +38,9 @@ import {
 } from './src/db/schema.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
+  generateEmailVerificationToken,
   generateResetToken,
+  hashEmailVerificationCode,
   hashPassword,
   hashResetToken,
   signAdminToken,
@@ -80,7 +83,9 @@ import { findProvinceByCity } from './src/data/locations.ts';
 import { normalizeLanguageCode } from './src/i18n/translations.ts';
 import { getGatewayCapabilities, resolveBaseUrlFromRequest } from './server/payments.ts';
 import {
+  isValidInternationalPhone,
   isValidZimbabwePhone,
+  normalizeInternationalPhone,
   normalizeZimbabwePhone,
   sanitizeBrandAsset,
   sanitizeImageValue,
@@ -107,6 +112,7 @@ import {
 import {
   buildAccountApprovedEmail,
   buildAccountRegisteredEmail,
+  buildEmailVerificationEmail,
   buildPasswordResetEmail,
   buildTestEmail,
 } from './server/emailTemplates.ts';
@@ -118,6 +124,7 @@ import {
   LEGAL_PAGE_KEYS,
   LEGAL_SLUGS,
   sanitizeWhatsappDigits,
+  sanitizeWhatsappLink,
 } from './server/legalPages.ts';
 import {
   checkLoginLockout,
@@ -194,6 +201,14 @@ async function resolveUserInternal(req: express.Request): Promise<DbUser | null>
       displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
       photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
     });
+    if (decoded.email_verified && !userRow.emailVerified) {
+      const [verifiedRow] = await db
+        .update(users)
+        .set({ emailVerified: true, emailVerifiedAt: new Date(), updatedAt: new Date() })
+        .where(eq(users.id, userRow.id))
+        .returning();
+      if (verifiedRow) return verifiedRow;
+    }
     return userRow;
   } catch {
     return null;
@@ -279,6 +294,13 @@ async function requireUserAuth(
       res.status(403).json({
         error: 'Your account is awaiting administrator approval. You cannot access platform features until approved.',
         code: 'ACCOUNT_PENDING_APPROVAL',
+      });
+      return;
+    }
+    if (!userRow.emailVerified) {
+      res.status(403).json({
+        error: 'Please verify your email address before using this feature. Check your inbox or click Resend Verification Email in your dashboard.',
+        code: 'EMAIL_NOT_VERIFIED',
       });
       return;
     }
@@ -571,6 +593,7 @@ async function startServer() {
 
   app.get('/api/jobs', async (req, res) => {
     try {
+      const viewer = await resolveUserInternal(req).catch(() => null);
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicJobs({
@@ -582,6 +605,7 @@ async function startServer() {
         sort: cleanText(req.query.sort, 20),
         page,
         limit,
+        viewerUserId: viewer?.id ?? null,
       });
       res.json(result);
     } catch (err) {
@@ -591,6 +615,7 @@ async function startServer() {
 
   app.get('/api/market', async (req, res) => {
     try {
+      const viewer = await resolveUserInternal(req).catch(() => null);
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicMarketItems({
@@ -602,6 +627,7 @@ async function startServer() {
         sort: cleanText(req.query.sort, 20),
         page,
         limit,
+        viewerUserId: viewer?.id ?? null,
       });
       res.json(result);
     } catch (err) {
@@ -611,6 +637,7 @@ async function startServer() {
 
   app.get('/api/houses', async (req, res) => {
     try {
+      const viewer = await resolveUserInternal(req).catch(() => null);
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
       const result = await getPublicHouses({
@@ -622,6 +649,7 @@ async function startServer() {
         sort: cleanText(req.query.sort, 20),
         page,
         limit,
+        viewerUserId: viewer?.id ?? null,
       });
       res.json(result);
     } catch (err) {
@@ -723,10 +751,19 @@ async function startServer() {
       await ensureSeeded();
       const firstName = cleanText(req.body?.firstName, 40);
       const surname = cleanText(req.body?.surname, 40);
-      const combinedName = [firstName, surname].filter(Boolean).join(' ').trim();
-      const fullName = cleanText(req.body?.fullName, 80) || combinedName;
+      const rawFullName = cleanText(req.body?.fullName, 80);
+      let resolvedFirstName = firstName;
+      let resolvedSurname = surname;
+      if (!resolvedFirstName && rawFullName) {
+        const parts = rawFullName.trim().split(/\s+/);
+        resolvedFirstName = parts[0] || '';
+        resolvedSurname = resolvedSurname || parts.slice(1).join(' ');
+      }
+      const fullName = [resolvedFirstName, resolvedSurname].filter(Boolean).join(' ').trim() || rawFullName;
       const email = cleanText(req.body?.email, 120).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
       const rawPhone = cleanText(req.body?.phone, 30);
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
       const country = cleanText(req.body?.country, 60) || 'Zimbabwe';
@@ -737,8 +774,12 @@ async function startServer() {
       const rawDatingOptIn = cleanText(req.body?.datingOptIn, 10).toLowerCase();
       const datingOptIn = ['yes', 'no', 'unset'].includes(rawDatingOptIn) ? rawDatingOptIn : 'unset';
 
-      if (fullName.length < 2) {
-        res.status(400).json({ error: 'Please enter your name and surname.' });
+      if (resolvedFirstName.length < 2) {
+        res.status(400).json({ error: 'Please enter your first name (at least 2 characters).' });
+        return;
+      }
+      if (resolvedSurname.length < 2) {
+        res.status(400).json({ error: 'Please enter your surname (at least 2 characters).' });
         return;
       }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -749,8 +790,14 @@ async function startServer() {
         res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawPhone) || !isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter valid Zimbabwe phone and WhatsApp numbers (e.g. 0771234567).' });
+      if (confirmPassword !== undefined && confirmPassword !== password) {
+        res.status(400).json({ error: 'Passwords do not match.' });
+        return;
+      }
+      if (!isValidInternationalPhone(rawPhone) || !isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({
+          error: 'Enter valid phone and WhatsApp numbers (e.g. 0771234567 or +263771234567 / +27821234567).',
+        });
         return;
       }
 
@@ -765,8 +812,8 @@ async function startServer() {
         return;
       }
 
-      const phone = normalizeZimbabwePhone(rawPhone);
-      const whatsapp = normalizeZimbabwePhone(rawWhatsapp);
+      const phone = normalizeInternationalPhone(rawPhone);
+      const whatsapp = normalizeInternationalPhone(rawWhatsapp);
       const passwordHash = hashPassword(password);
       const uid = `local-${crypto.randomUUID()}`;
 
@@ -777,6 +824,10 @@ async function startServer() {
           email,
           passwordHash,
           fullName,
+          firstName: resolvedFirstName,
+          surname: resolvedSurname,
+          emailVerified: false,
+          emailVerifiedAt: null,
           phone,
           whatsapp,
           country,
@@ -795,11 +846,23 @@ async function startServer() {
         })
         .returning();
 
+      // Issue cryptographically secure email verification link + 6-digit code (24h expiry)
+      const { rawToken, tokenHash, rawCode, codeHash } = generateEmailVerificationToken();
+      const verifyExpiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24);
+      await db.insert(emailVerificationTokens).values({
+        userId: created.id,
+        email: created.email,
+        tokenHash,
+        codeHash,
+        expiresAt: verifyExpiresAt,
+      });
+
       const token = signUserToken({
         userId: created.id,
         uid: created.uid,
         email: created.email,
         tokenVersion: created.tokenVersion,
+        rememberMe: Boolean(req.body?.rememberMe),
       });
 
       await recordVerificationHistory({
@@ -809,7 +872,7 @@ async function startServer() {
         actorName: 'BLUEYAD Registration',
         previousAccountStatus: null,
         newAccountStatus: 'pending',
-        reason: 'New account registered and placed in pending approval queue.',
+        reason: 'New account registered; email verification sent and awaiting admin approval.',
       });
 
       await logAudit({
@@ -819,7 +882,7 @@ async function startServer() {
         action: 'user_registered',
         targetType: 'user',
         targetId: String(created.id),
-        summary: `${created.fullName} registered a new account awaiting admin approval (${city})`,
+        summary: `${created.fullName} registered a new account (${city}) — email verification issued`,
       });
 
       const baseUrl = resolveBaseUrlFromRequest(
@@ -827,40 +890,54 @@ async function startServer() {
         req.headers.host,
         req.protocol
       );
-      void (async () => {
-        try {
-          const confirmMail = buildAccountRegisteredEmail({
-            name: created.fullName,
-            email: created.email,
-            loginUrl: baseUrl,
-          });
-          const emailRes = await dispatchExternalEmail({
-            to: created.email,
-            subject: confirmMail.subject,
-            text: confirmMail.text,
-            html: confirmMail.html,
-          });
-          await db.insert(notificationDeliveryLogs).values({
-            notificationId: null,
-            userId: created.id,
-            channel: 'email',
-            recipient: created.email,
-            status: emailRes.status,
-            provider: emailRes.provider,
-            detail: `Registration confirmation: ${emailRes.detail}`,
-          });
-        } catch (err) {
-          console.error('Registration confirmation email error:', err);
-        }
-      })();
+      const verifyUrl = `${baseUrl}/?verifyEmailToken=${encodeURIComponent(rawToken)}`;
+      const emailConfigured = isEmailDeliveryConfigured();
+      let emailVerificationStatus: 'delivered' | 'skipped_not_configured' | 'failed' =
+        emailConfigured ? 'delivered' : 'skipped_not_configured';
+
+      try {
+        const verifyMail = buildEmailVerificationEmail({
+          name: resolvedFirstName,
+          email: created.email,
+          verifyUrl,
+          verifyCode: rawCode,
+          expiresHours: 24,
+        });
+        const emailRes = await dispatchExternalEmail({
+          to: created.email,
+          subject: verifyMail.subject,
+          text: verifyMail.text,
+          html: verifyMail.html,
+        });
+        emailVerificationStatus = emailRes.status;
+        await db.insert(notificationDeliveryLogs).values({
+          notificationId: null,
+          userId: created.id,
+          channel: 'email',
+          recipient: created.email,
+          status: emailRes.status,
+          provider: emailRes.provider,
+          detail: `Email verification: ${emailRes.detail}`,
+        });
+      } catch (err) {
+        emailVerificationStatus = 'failed';
+        console.error('Email verification dispatch error:', err);
+      }
 
       res.status(201).json({
         token,
         user: toPublicUser(created),
         notifications: [],
         unreadCount: 0,
-        emailConfigured: isEmailDeliveryConfigured(),
-        message: 'Account created! Your account is awaiting administrator approval before you can access platform features.',
+        emailConfigured,
+        emailVerificationSent: emailVerificationStatus === 'delivered',
+        emailVerificationStatus,
+        message:
+          emailVerificationStatus === 'delivered'
+            ? 'Account created! We sent a verification link and 6-digit code to your email address. Please verify your email and wait for administrator approval.'
+            : emailConfigured
+              ? 'Account created, but we could not send the verification email right now. Please use Resend Verification Email from your dashboard.'
+              : 'Account created! Outbound email delivery is not configured yet—ask an administrator to set SMTP or Resend credentials, then click Resend Verification Email.',
       });
     } catch (err) {
       console.error('Register error:', err);
@@ -896,8 +973,8 @@ async function startServer() {
           .where(eq(sql`LOWER(${users.email})`, identifier.toLowerCase()))
           .limit(1);
         userRow = found;
-      } else if (isValidZimbabwePhone(identifier)) {
-        const normalized = normalizeZimbabwePhone(identifier);
+      } else if (isValidInternationalPhone(identifier)) {
+        const normalized = normalizeInternationalPhone(identifier);
         const [found] = await db
           .select()
           .from(users)
@@ -945,11 +1022,13 @@ async function startServer() {
           .limit(20),
       ]);
 
+      const rememberMe = Boolean(req.body?.rememberMe);
       const token = signUserToken({
         userId: userRow.id,
         uid: userRow.uid,
         email: userRow.email,
         tokenVersion: userRow.tokenVersion,
+        rememberMe,
       });
 
       if (isUserAccountApproved(userRow) && (!userRow.avatar || !userRow.avatar.trim())) {
@@ -958,6 +1037,7 @@ async function startServer() {
 
       res.json({
         token,
+        rememberMe,
         user: toPublicUser(userRow),
         notifications: userNotifs,
         unreadCount: userNotifs.filter((n) => !n.isRead).length,
@@ -968,6 +1048,245 @@ async function startServer() {
       res.status(500).json({ error: 'Failed to sign in.' });
     }
   });
+
+  // Email Verification (strictly separate from Admin-only Blue Verified Badge)
+  const handleVerifyEmail = async (req: express.Request, res: express.Response) => {
+    try {
+      await ensureSeeded();
+      const rawToken = cleanText(req.body?.token ?? req.query?.token, 128);
+      const rawCode = cleanText(req.body?.code, 12).replace(/\s+/g, '');
+      const rawEmail = cleanText(req.body?.email, 120).toLowerCase();
+
+      if (!rawToken && !(rawCode && rawEmail)) {
+        res.status(400).json({
+          ok: false,
+          code: 'MISSING_TOKEN',
+          error: 'Please provide a valid verification link or your email and 6-digit code.',
+        });
+        return;
+      }
+
+      let tokenRow: typeof emailVerificationTokens.$inferSelect | undefined;
+      if (rawToken) {
+        const tokenHash = hashResetToken(rawToken);
+        const [found] = await db
+          .select()
+          .from(emailVerificationTokens)
+          .where(eq(emailVerificationTokens.tokenHash, tokenHash))
+          .limit(1);
+        tokenRow = found;
+      } else {
+        if (!/^\d{6}$/.test(rawCode)) {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_CODE',
+            error: 'Please enter the 6-digit numeric verification code from your email.',
+          });
+          return;
+        }
+        const codeHash = hashEmailVerificationCode(rawCode);
+        const [found] = await db
+          .select()
+          .from(emailVerificationTokens)
+          .where(
+            and(
+              eq(sql`LOWER(${emailVerificationTokens.email})`, rawEmail),
+              eq(emailVerificationTokens.codeHash, codeHash)
+            )
+          )
+          .orderBy(desc(emailVerificationTokens.createdAt))
+          .limit(1);
+        tokenRow = found;
+      }
+
+      if (!tokenRow) {
+        res.status(400).json({
+          ok: false,
+          code: 'TOKEN_INVALID',
+          error: 'This verification link or code is invalid. Please request a new verification email.',
+        });
+        return;
+      }
+
+      if (tokenRow.usedAt) {
+        res.status(400).json({
+          ok: false,
+          code: 'TOKEN_USED',
+          error: 'This verification link or code has already been used.',
+        });
+        return;
+      }
+
+      const now = new Date();
+      if (tokenRow.expiresAt.getTime() < now.getTime()) {
+        res.status(400).json({
+          ok: false,
+          code: 'TOKEN_EXPIRED',
+          error: 'This verification link has expired. Please request a new verification email from your dashboard.',
+        });
+        return;
+      }
+
+      const txResult = await db.transaction(async (tx) => {
+        const [consumed] = await tx
+          .update(emailVerificationTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(emailVerificationTokens.id, tokenRow!.id),
+              sql`${emailVerificationTokens.usedAt} IS NULL`
+            )
+          )
+          .returning();
+        if (!consumed) return null;
+
+        // Mark any other unused verification tokens for this user as consumed
+        await tx
+          .update(emailVerificationTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(emailVerificationTokens.userId, consumed.userId),
+              sql`${emailVerificationTokens.usedAt} IS NULL`
+            )
+          );
+
+        // STRICT SEPARATION: never touch isBlueVerified or verificationBadgeStatus!
+        const [updatedUser] = await tx
+          .update(users)
+          .set({
+            emailVerified: true,
+            emailVerifiedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(users.id, consumed.userId))
+          .returning();
+
+        return updatedUser ?? null;
+      });
+
+      if (!txResult) {
+        res.status(400).json({
+          ok: false,
+          code: 'TOKEN_USED',
+          error: 'This verification link or code has already been used.',
+        });
+        return;
+      }
+
+      await logAudit({
+        actorType: 'user',
+        actorId: String(txResult.id),
+        actorName: txResult.fullName,
+        action: 'email_verified',
+        targetType: 'user',
+        targetId: String(txResult.id),
+        summary: `${txResult.fullName} verified their email address (${txResult.email}). Blue badge unchanged.`,
+      });
+
+      res.json({
+        ok: true,
+        user: toPublicUser(txResult),
+        message: 'Your email address has been verified! (Official BLUEYAD verified badges are reviewed separately by administrators.)',
+      });
+    } catch (err) {
+      console.error('Verify email error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to verify email address.' });
+    }
+  };
+
+  app.get('/api/auth/verify-email', recoveryRateLimiter, handleVerifyEmail);
+  app.post('/api/auth/verify-email', recoveryRateLimiter, handleVerifyEmail);
+
+  app.post(
+    '/api/auth/resend-verification',
+    requireUserSession,
+    recoveryRateLimiter,
+    async (req: AuthedUserRequest, res) => {
+      try {
+        const user = req.currentUser!;
+        if (user.emailVerified) {
+          res.status(400).json({ ok: false, error: 'Your email address is already verified.' });
+          return;
+        }
+        const now = new Date();
+        const { rawToken, tokenHash, rawCode, codeHash } = generateEmailVerificationToken();
+        const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24); // 24 hours
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(emailVerificationTokens)
+            .set({ usedAt: now })
+            .where(
+              and(
+                eq(emailVerificationTokens.userId, user.id),
+                sql`${emailVerificationTokens.usedAt} IS NULL`
+              )
+            );
+          await tx.insert(emailVerificationTokens).values({
+            userId: user.id,
+            email: user.email,
+            tokenHash,
+            codeHash,
+            expiresAt,
+          });
+        });
+
+        const baseUrl = resolveBaseUrlFromRequest(
+          req.headers.origin as string | undefined,
+          req.headers.host,
+          req.protocol
+        );
+        const verifyUrl = `${baseUrl}/?verifyEmailToken=${encodeURIComponent(rawToken)}`;
+        const mail = buildEmailVerificationEmail({
+          name: user.firstName || user.fullName,
+          email: user.email,
+          verifyUrl,
+          verifyCode: rawCode,
+          expiresHours: 24,
+        });
+        const emailRes = await dispatchExternalEmail({
+          to: user.email,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+        });
+
+        await db.insert(notificationDeliveryLogs).values({
+          notificationId: null,
+          userId: user.id,
+          channel: 'email',
+          recipient: user.email,
+          status: emailRes.status,
+          provider: emailRes.provider,
+          detail: `Resend verification: ${emailRes.detail}`,
+        });
+
+        const emailConfigured = isEmailDeliveryConfigured();
+        if (emailRes.status !== 'delivered') {
+          res.status(emailConfigured ? 502 : 503).json({
+            ok: false,
+            emailConfigured,
+            deliveryStatus: emailRes.status,
+            error: emailConfigured
+              ? `Could not send verification email right now: ${emailRes.detail}`
+              : 'Outbound email is not configured on the server yet. An administrator must add SMTP or Resend credentials to deliver verification emails.',
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          emailConfigured,
+          deliveryStatus: emailRes.status,
+          message: `A fresh verification link and 6-digit code were sent to ${user.email}.`,
+        });
+      } catch (err) {
+        console.error('Resend verification error:', err);
+        res.status(500).json({ ok: false, error: 'Could not resend verification email.' });
+      }
+    }
+  );
 
   // Forgot Password & Account Recovery (never discloses whether an email exists)
   app.post('/api/auth/forgot-password', recoveryRateLimiter, async (req, res) => {
@@ -1278,8 +1597,23 @@ async function startServer() {
   app.put('/api/auth/profile', requireUserSession, async (req: AuthedUserRequest, res) => {
     try {
       const user = req.currentUser!;
+      const reqFirstName =
+        req.body?.firstName !== undefined ? cleanText(req.body.firstName, 40) : user.firstName;
+      const reqSurname =
+        req.body?.surname !== undefined ? cleanText(req.body.surname, 40) : user.surname;
       const fullName =
-        req.body?.fullName !== undefined ? cleanText(req.body.fullName, 80) : user.fullName;
+        req.body?.firstName !== undefined || req.body?.surname !== undefined
+          ? [reqFirstName, reqSurname].filter(Boolean).join(' ').trim() || user.fullName
+          : req.body?.fullName !== undefined
+            ? cleanText(req.body.fullName, 80)
+            : user.fullName;
+      let firstName = reqFirstName;
+      let surname = reqSurname;
+      if (!firstName && fullName) {
+        const parts = fullName.split(/\s+/);
+        firstName = parts[0] || '';
+        surname = surname || parts.slice(1).join(' ');
+      }
       const rawPhone =
         req.body?.phone !== undefined ? cleanText(req.body.phone, 30) : user.phone;
       const rawWhatsapp =
@@ -1333,8 +1667,10 @@ async function startServer() {
         res.status(400).json({ error: 'Full name is required.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawPhone) || !isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter valid Zimbabwe phone and WhatsApp numbers (e.g. 0771234567).' });
+      if (!isValidInternationalPhone(rawPhone) || !isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({
+          error: 'Enter valid phone and WhatsApp numbers (e.g. 0771234567 or +263771234567 / +27821234567).',
+        });
         return;
       }
       if (!city) {
@@ -1342,17 +1678,20 @@ async function startServer() {
         return;
       }
 
-      const phone = normalizeZimbabwePhone(rawPhone);
-      const whatsapp = normalizeZimbabwePhone(rawWhatsapp);
+      const phone = normalizeInternationalPhone(rawPhone);
+      const whatsapp = normalizeInternationalPhone(rawWhatsapp);
       const rawDatingOptIn = cleanText(req.body?.datingOptIn, 10).toLowerCase();
       const datingOptIn = ['yes', 'no', 'unset'].includes(rawDatingOptIn)
         ? rawDatingOptIn
         : user.datingOptIn;
 
+      // Security: strictly allowlist user-editable fields. Never allow self-modifying verification or account status.
       const [updated] = await db
         .update(users)
         .set({
           fullName,
+          firstName,
+          surname,
           phone,
           whatsapp,
           country,
@@ -1411,7 +1750,7 @@ async function startServer() {
         res.status(400).json({ error: 'Your verification request is already under review.' });
         return;
       }
-      if (!user.fullName || !isValidZimbabwePhone(user.whatsapp) || !user.city) {
+      if (!user.fullName || !isValidInternationalPhone(user.whatsapp) || !user.city) {
         res.status(400).json({
           error: 'Please save your full name, WhatsApp number, and city in your profile before requesting verification.',
         });
@@ -1571,8 +1910,8 @@ async function startServer() {
         res.status(400).json({ error: 'Please complete title, employer, description, requirements, and location.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -1595,7 +1934,7 @@ async function startServer() {
           country,
           province,
           location,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           lifecycleStatus: 'active',
           isSponsored: false,
@@ -1654,8 +1993,8 @@ async function startServer() {
         res.status(400).json({ error: 'All required job fields must be completed.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -1670,7 +2009,7 @@ async function startServer() {
           employmentType,
           category,
           location,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           moderationReason: null,
           updatedAt: new Date(),
@@ -1782,8 +2121,8 @@ async function startServer() {
         res.status(400).json({ error: 'Please enter item name, valid price, description, and location.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -1805,7 +2144,7 @@ async function startServer() {
           province,
           location,
           photos,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           lifecycleStatus: 'active',
           isSponsored: false,
@@ -1864,8 +2203,8 @@ async function startServer() {
         res.status(400).json({ error: 'Complete all required listing fields.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -1881,7 +2220,7 @@ async function startServer() {
           province,
           location,
           photos,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           moderationReason: null,
           updatedAt: new Date(),
@@ -1978,8 +2317,8 @@ async function startServer() {
         res.status(400).json({ error: 'Please complete title, suburb, city, monthly rent, and description.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -2003,7 +2342,7 @@ async function startServer() {
           description,
           facilities,
           photos,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           lifecycleStatus: 'active',
           isSponsored: false,
@@ -2077,8 +2416,8 @@ async function startServer() {
         res.status(400).json({ error: 'Complete all required property fields.' });
         return;
       }
-      if (!isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number.' });
+      if (!isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567 / +27821234567).' });
         return;
       }
 
@@ -2096,7 +2435,7 @@ async function startServer() {
           description,
           facilities,
           photos,
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           approvalStatus: 'pending',
           moderationReason: null,
           updatedAt: new Date(),
@@ -3023,19 +3362,22 @@ async function startServer() {
       const rawWhatsapp = cleanText(req.body?.whatsapp, 30) || rawPhone;
       const city = cleanText(req.body?.city, 60) || 'Harare';
 
-      if (fullName.length < 2 || !isValidZimbabwePhone(rawPhone)) {
-        res.status(400).json({ error: 'Full name and valid Zimbabwe phone number are required.' });
+      if (fullName.length < 2 || !isValidInternationalPhone(rawPhone)) {
+        res.status(400).json({ error: 'Full name and valid phone number are required.' });
         return;
       }
 
+      const nameParts = fullName.split(/\s+/);
       const [created] = await db
         .insert(users)
         .values({
           uid: `admin-created-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           email,
           fullName,
-          phone: normalizeZimbabwePhone(rawPhone),
-          whatsapp: normalizeZimbabwePhone(rawWhatsapp),
+          firstName: nameParts[0] || '',
+          surname: nameParts.slice(1).join(' '),
+          phone: normalizeInternationalPhone(rawPhone),
+          whatsapp: normalizeInternationalPhone(rawWhatsapp),
           city,
           verificationStatus: 'unverified',
           verificationBadgeStatus: 'not_verified',
@@ -3115,12 +3457,12 @@ async function startServer() {
         res.status(400).json({ error: 'Enter a valid email address.' });
         return;
       }
-      if (rawPhone && !isValidZimbabwePhone(rawPhone)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe phone number (e.g. 0771234567).' });
+      if (rawPhone && !isValidInternationalPhone(rawPhone)) {
+        res.status(400).json({ error: 'Enter a valid phone number (e.g. 0771234567 or +263771234567).' });
         return;
       }
-      if (rawWhatsapp && !isValidZimbabwePhone(rawWhatsapp)) {
-        res.status(400).json({ error: 'Enter a valid Zimbabwe WhatsApp number (e.g. 0771234567).' });
+      if (rawWhatsapp && !isValidInternationalPhone(rawWhatsapp)) {
+        res.status(400).json({ error: 'Enter a valid WhatsApp number (e.g. 0771234567 or +263771234567).' });
         return;
       }
 
@@ -3136,8 +3478,8 @@ async function startServer() {
         }
       }
 
-      const phone = rawPhone ? normalizeZimbabwePhone(rawPhone) : '';
-      const whatsapp = rawWhatsapp ? normalizeZimbabwePhone(rawWhatsapp) : phone;
+      const phone = rawPhone ? normalizeInternationalPhone(rawPhone) : '';
+      const whatsapp = rawWhatsapp ? normalizeInternationalPhone(rawWhatsapp) : phone;
 
       const [updated] = await db
         .update(users)
@@ -4966,6 +5308,21 @@ async function startServer() {
       if (req.body?.supportWhatsappMessage !== undefined) {
         const msg = cleanText(req.body.supportWhatsappMessage, 400) || DEFAULT_SUPPORT_WHATSAPP_MESSAGE;
         upserts.push(['support_whatsapp_message', msg]);
+      }
+      if (req.body?.supportWhatsappLink !== undefined) {
+        const rawLink = typeof req.body.supportWhatsappLink === 'string' ? req.body.supportWhatsappLink.trim() : '';
+        if (rawLink) {
+          const safeLink = sanitizeWhatsappLink(rawLink);
+          if (!safeLink) {
+            res.status(400).json({
+              error: 'Enter a valid WhatsApp HTTPS link (e.g. https://chat.whatsapp.com/..., https://wa.me/message/..., or https://whatsapp.com/channel/...).',
+            });
+            return;
+          }
+          upserts.push(['support_whatsapp_link', safeLink]);
+        } else {
+          upserts.push(['support_whatsapp_link', '']);
+        }
       }
 
       if (req.body?.legalPages && typeof req.body.legalPages === 'object') {

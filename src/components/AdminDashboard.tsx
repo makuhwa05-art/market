@@ -24,6 +24,7 @@ import {
   LayoutDashboard,
   Layers,
   Lock,
+  LogIn,
   LogOut,
   Megaphone,
   Menu,
@@ -300,6 +301,7 @@ interface AdminDashboardProps {
   onAdminAuthenticated: (token: string, admin: AdminAccount, viaFirebase?: boolean) => void;
   onAdminSignOut: () => void;
   onExitAdmin: () => void;
+  onImpersonateUser?: (token: string, targetUser: UserProfile) => Promise<void> | void;
 }
 
 export function AdminDashboard({
@@ -308,6 +310,7 @@ export function AdminDashboard({
   onAdminAuthenticated,
   onAdminSignOut,
   onExitAdmin,
+  onImpersonateUser,
 }: AdminDashboardProps) {
   const { signInWithGoogle, getFirebaseIdToken, firebaseEmail } = useAuth();
   const [statusLoading, setStatusLoading] = useState(true);
@@ -631,6 +634,7 @@ export function AdminDashboard({
     token: string;
     expiresAt: string;
   } | null>(null);
+  const [impersonatingUserId, setImpersonatingUserId] = useState<number | null>(null);
 
   // Notification Delivery Status Logs state
   const [notificationChannelFilter, setNotificationChannelFilter] = useState<'all' | 'in_app' | 'email' | 'whatsapp'>('all');
@@ -2299,6 +2303,28 @@ export function AdminDashboard({
     loadSectionData();
   };
 
+  const handleImpersonateUser = async (targetUser: UserProfile) => {
+    if (!onImpersonateUser) return;
+    setError('');
+    setImpersonatingUserId(targetUser.id);
+    try {
+      const res = await fetch(`/api/admin/users/${targetUser.id}/impersonate`, {
+        method: 'POST',
+        headers: adminHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        setError(data.error || 'Could not log in as this user.');
+        return;
+      }
+      await onImpersonateUser(String(data.token), (data.user as UserProfile) || targetUser);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not log in as this user.');
+    } finally {
+      setImpersonatingUserId(null);
+    }
+  };
+
   // Social Content Report Moderation Handler
   const handleDeleteSocialPost = async (postId: number) => {
     const res = await fetch(`/api/admin/social/${postId}`, {
@@ -3517,6 +3543,18 @@ export function AdminDashboard({
                               ))}
                             {hasPerm('manage_users') && (
                               <>
+                                {onImpersonateUser && u.accountStatus !== 'suspended' && (
+                                  <button
+                                    type="button"
+                                    disabled={impersonatingUserId === u.id}
+                                    onClick={() => handleImpersonateUser(u)}
+                                    title={`Open BLUEYAD as ${u.fullName}`}
+                                    className="min-h-[34px] px-2.5 rounded-md bg-[#14213D] hover:bg-[#1e2f54] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <LogIn className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                    {impersonatingUserId === u.id ? 'Opening...' : 'Log in as User'}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleIssueRecoveryToken(u)}
@@ -6795,6 +6833,21 @@ export function AdminDashboard({
                     Edit Profile
                   </button>
                 )}
+                {hasPerm('manage_users') &&
+                  onImpersonateUser &&
+                  inspectedUser.user.accountStatus !== 'suspended' && (
+                    <button
+                      type="button"
+                      disabled={impersonatingUserId === inspectedUser.user.id}
+                      onClick={() => handleImpersonateUser(inspectedUser.user)}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#14213D] hover:bg-[#1e2f54] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <LogIn className="w-3.5 h-3.5 text-[#60A5FA]" />
+                      {impersonatingUserId === inspectedUser.user.id
+                        ? 'Opening...'
+                        : 'Log in as User'}
+                    </button>
+                  )}
                 {hasPerm('verify_users') &&
                   (inspectedUser.user.verificationStatus !== 'verified' ? (
                     <button

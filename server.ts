@@ -139,6 +139,7 @@ type DbAdmin = typeof admins.$inferSelect;
 
 interface AuthedUserRequest extends express.Request {
   currentUser?: DbUser;
+  impersonatedBy?: { adminId: number; adminName: string } | null;
 }
 
 interface AuthedAdminRequest extends express.Request {
@@ -170,7 +171,12 @@ function toPublicUser<T extends { passwordHash?: string | null }>(userRow: T) {
   return sanitizeUserForClient(userRow as unknown as Record<string, unknown>);
 }
 
-async function resolveUserInternal(req: express.Request): Promise<DbUser | null> {
+interface ResolvedUserSession {
+  user: DbUser;
+  impersonatedBy: { adminId: number; adminName: string } | null;
+}
+
+async function resolveUserSessionInternal(req: express.Request): Promise<ResolvedUserSession | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
@@ -188,7 +194,15 @@ async function resolveUserInternal(req: express.Request): Promise<DbUser | null>
     if (verifiedUser.tokenVersion !== undefined && userRow.tokenVersion !== verifiedUser.tokenVersion) {
       return null;
     }
-    return userRow;
+    const impersonatedBy =
+      typeof verifiedUser.impersonatedByAdminId === 'number' &&
+      verifiedUser.impersonatedByAdminId > 0
+        ? {
+            adminId: verifiedUser.impersonatedByAdminId,
+            adminName: verifiedUser.impersonatedByAdminName || 'Administrator',
+          }
+        : null;
+    return { user: userRow, impersonatedBy };
   }
 
   // 2. Fallback to Firebase Auth ID token (Continue with Google)
@@ -207,12 +221,17 @@ async function resolveUserInternal(req: express.Request): Promise<DbUser | null>
         .set({ emailVerified: true, emailVerifiedAt: new Date(), updatedAt: new Date() })
         .where(eq(users.id, userRow.id))
         .returning();
-      if (verifiedRow) return verifiedRow;
+      if (verifiedRow) return { user: verifiedRow, impersonatedBy: null };
     }
-    return userRow;
+    return { user: userRow, impersonatedBy: null };
   } catch {
     return null;
   }
+}
+
+async function resolveUserInternal(req: express.Request): Promise<DbUser | null> {
+  const session = await resolveUserSessionInternal(req);
+  return session ? session.user : null;
 }
 
 async function resolveFirebaseUser(req: express.Request): Promise<DbUser | null> {
@@ -236,11 +255,12 @@ async function requireUserSession(
 ) {
   try {
     await ensureSeeded();
-    const userRow = await resolveUserInternal(req);
-    if (!userRow) {
+    const session = await resolveUserSessionInternal(req);
+    if (!session) {
       res.status(401).json({ error: 'Please sign in to continue.' });
       return;
     }
+    const userRow = session.user;
     const approvalStatus = resolveAccountApprovalStatus(userRow);
     if (approvalStatus === 'suspended' || userRow.accountStatus === 'suspended') {
       res.status(403).json({
@@ -252,6 +272,7 @@ async function requireUserSession(
       return;
     }
     req.currentUser = userRow;
+    req.impersonatedBy = session.impersonatedBy;
     next();
   } catch (err) {
     console.error('Session auth error:', err);
@@ -266,11 +287,12 @@ async function requireUserAuth(
 ) {
   try {
     await ensureSeeded();
-    const userRow = await resolveUserInternal(req);
-    if (!userRow) {
+    const session = await resolveUserSessionInternal(req);
+    if (!session) {
       res.status(401).json({ error: 'Please sign in to continue.' });
       return;
     }
+    const userRow = session.user;
     const approvalStatus = resolveAccountApprovalStatus(userRow);
     if (approvalStatus === 'suspended' || userRow.accountStatus === 'suspended') {
       res.status(403).json({
@@ -305,6 +327,7 @@ async function requireUserAuth(
       return;
     }
     req.currentUser = userRow;
+    req.impersonatedBy = session.impersonatedBy;
     next();
   } catch (err) {
     console.error('Auth error:', err);
@@ -1584,7 +1607,10 @@ async function startServer() {
       ]);
 
       res.json({
-        user: toPublicUser(user),
+        user: {
+          ...toPublicUser(user),
+          impersonatedBy: req.impersonatedBy ?? null,
+        },
         notifications: userNotifs,
         unreadCount: userNotifs.filter((n) => !n.isRead).length,
         walletTransactions: userWalletTxs,
@@ -5181,6 +5207,67 @@ async function startServer() {
       });
     } catch {
       res.status(500).json({ error: 'Failed to generate recovery token.' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/impersonate', requireAdminPerm('manage_users'), async (req: AuthedAdminRequest, res) => {
+    try {
+      const admin = req.currentAdmin!;
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid user ID.' });
+        return;
+      }
+
+      const [targetUser] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!targetUser) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      const approvalStatus = resolveAccountApprovalStatus(targetUser);
+      if (approvalStatus === 'suspended' || targetUser.accountStatus === 'suspended') {
+        res.status(400).json({
+          error: 'This user account is suspended. Reactivate the account first before logging in as this user.',
+        });
+        return;
+      }
+
+      const impersonatedBy = {
+        adminId: admin.id,
+        adminName: admin.fullName || admin.username || 'Administrator',
+      };
+      const sessionToken = signUserToken({
+        userId: targetUser.id,
+        uid: targetUser.uid,
+        email: targetUser.email,
+        tokenVersion: targetUser.tokenVersion ?? 1,
+        rememberMe: false,
+        impersonatedByAdminId: impersonatedBy.adminId,
+        impersonatedByAdminName: impersonatedBy.adminName,
+      });
+
+      await logAudit({
+        actorType: 'admin',
+        actorId: String(admin.id),
+        actorName: admin.fullName,
+        action: 'admin_impersonate_user',
+        targetType: 'user',
+        targetId: String(targetUser.id),
+        summary: `${admin.fullName} started a 1-hour view-as-user session for ${targetUser.fullName} (${targetUser.email})`,
+      });
+
+      res.json({
+        token: sessionToken,
+        user: {
+          ...toPublicUser(targetUser),
+          impersonatedBy,
+        },
+        impersonatedBy,
+        expiresInMinutes: 60,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to open user session.' });
     }
   });
 

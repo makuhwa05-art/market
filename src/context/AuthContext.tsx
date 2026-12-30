@@ -119,6 +119,7 @@ interface AuthContextValue {
     rememberMe?: boolean
   ) => Promise<UserProfile>;
   updateCredentialToken: (nextToken: string) => void;
+  startImpersonationSession: (nextToken: string) => Promise<UserProfile>;
   refreshProfile: () => Promise<void>;
   updateUser: (user: UserProfile) => void;
   markNotificationsRead: () => Promise<void>;
@@ -145,6 +146,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [detectedLocation, setDetectedLocation] = useState<DetectedLocationInfo | null>(null);
   const authMethodRef = useRef<'firebase' | 'credentials' | null>(null);
   const googlePopupInFlightRef = useRef(false);
+  const isImpersonatingRef = useRef(false);
+  const impersonationTransitionRef = useRef(false);
 
   const authHeaders = useCallback((): Record<string, string> => {
     const activeToken = token || (authMethodRef.current === 'credentials' ? readStoredUserToken() : null);
@@ -211,6 +214,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setToken(idToken);
     const loadedUser = data.user as UserProfile;
+    isImpersonatingRef.current = Boolean(loadedUser?.impersonatedBy);
     setUser(loadedUser);
     if (loadedUser?.preferredLanguage) {
       const norm = normalizeLanguageCode(loadedUser.preferredLanguage);
@@ -227,7 +231,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     const unsubscribe = onIdTokenChanged(auth, async (firebaseUser) => {
-      if (!active) return;
+      if (!active || impersonationTransitionRef.current) return;
 
       if (!firebaseUser) {
         if (authMethodRef.current === 'credentials') {
@@ -440,9 +444,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!nextToken) return;
     authMethodRef.current = 'credentials';
     setAuthMethod('credentials');
-    writeStoredUserToken(nextToken);
+    writeStoredUserToken(nextToken, !isImpersonatingRef.current);
     setToken(nextToken);
   }, []);
+
+  const startImpersonationSession = useCallback(
+    async (nextToken: string): Promise<UserProfile> => {
+      if (!nextToken || !nextToken.trim()) {
+        throw new Error('Missing impersonation session token.');
+      }
+      impersonationTransitionRef.current = true;
+      try {
+        authMethodRef.current = 'credentials';
+        setAuthMethod('credentials');
+        if (auth.currentUser) {
+          await signOut(auth).catch(() => {});
+        }
+        // Always store impersonation tokens in tab-scoped sessionStorage only (never localStorage)
+        writeStoredUserToken(nextToken.trim(), false);
+        const loaded = await syncWithBackend(nextToken.trim());
+        if (!loaded) {
+          throw new Error('Could not open user session.');
+        }
+        isImpersonatingRef.current = Boolean(loaded.impersonatedBy);
+        return loaded;
+      } catch (err) {
+        writeStoredUserToken(null);
+        isImpersonatingRef.current = false;
+        throw err;
+      } finally {
+        impersonationTransitionRef.current = false;
+      }
+    },
+    [syncWithBackend]
+  );
 
   const registerAccount = useCallback(async (payload: RegisterPayload): Promise<UserProfile> => {
     setAuthError('');
@@ -596,6 +631,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     authMethodRef.current = null;
+    isImpersonatingRef.current = false;
     setAuthMethod(null);
     writeStoredUserToken(null);
     if (auth.currentUser) {
@@ -635,6 +671,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         registerAccount,
         signInWithCredentials,
         updateCredentialToken,
+        startImpersonationSession,
         refreshProfile,
         updateUser,
         markNotificationsRead,

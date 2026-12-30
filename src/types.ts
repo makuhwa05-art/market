@@ -251,6 +251,7 @@ export interface UserProfile {
   accountApprovedAt?: string | null;
   walletBalanceUsd?: number;
   hasPassword?: boolean;
+  impersonatedBy?: { adminId: number; adminName: string } | null;
   createdAt: string;
   updatedAt?: string;
 }

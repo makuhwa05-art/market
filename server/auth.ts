@@ -19,6 +19,7 @@ const SESSION_SECRET =
 const ADMIN_TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const USER_TOKEN_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours (standard session)
 const USER_TOKEN_REMEMBER_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days (Remember Me)
+const USER_TOKEN_IMPERSONATION_TTL_MS = 1000 * 60 * 60; // 1 hour (admin view-as-user session)
 
 export function generateResetToken(): { rawToken: string; tokenHash: string } {
   const rawToken = crypto.randomBytes(32).toString('hex');
@@ -89,20 +90,37 @@ export interface UserTokenPayload {
   email: string;
   tokenVersion?: number;
   rememberMe?: boolean;
+  impersonatedByAdminId?: number;
+  impersonatedByAdminName?: string;
 }
 
 export function signUserToken(payloadData: UserTokenPayload): string {
-  const ttlMs = payloadData.rememberMe ? USER_TOKEN_REMEMBER_TTL_MS : USER_TOKEN_TTL_MS;
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: 'platform-user',
-      userId: payloadData.userId,
-      uid: payloadData.uid,
-      email: payloadData.email,
-      tokenVersion: payloadData.tokenVersion ?? 1,
-      exp: Date.now() + ttlMs,
-    })
-  ).toString('base64url');
+  const isImpersonation =
+    typeof payloadData.impersonatedByAdminId === 'number' &&
+    Number.isInteger(payloadData.impersonatedByAdminId) &&
+    payloadData.impersonatedByAdminId > 0;
+  const ttlMs = isImpersonation
+    ? USER_TOKEN_IMPERSONATION_TTL_MS
+    : payloadData.rememberMe
+      ? USER_TOKEN_REMEMBER_TTL_MS
+      : USER_TOKEN_TTL_MS;
+  const body: Record<string, unknown> = {
+    sub: 'platform-user',
+    userId: payloadData.userId,
+    uid: payloadData.uid,
+    email: payloadData.email,
+    tokenVersion: payloadData.tokenVersion ?? 1,
+    exp: Date.now() + ttlMs,
+  };
+  if (isImpersonation) {
+    body.impersonatedByAdminId = payloadData.impersonatedByAdminId;
+    body.impersonatedByAdminName =
+      typeof payloadData.impersonatedByAdminName === 'string' &&
+      payloadData.impersonatedByAdminName.trim()
+        ? payloadData.impersonatedByAdminName.trim().slice(0, 120)
+        : 'Administrator';
+  }
+  const payload = Buffer.from(JSON.stringify(body)).toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SECRET)
     .update(payload)
@@ -134,6 +152,8 @@ export function verifyUserToken(token: string): UserTokenPayload | null {
       email?: unknown;
       tokenVersion?: unknown;
       exp?: unknown;
+      impersonatedByAdminId?: unknown;
+      impersonatedByAdminName?: unknown;
     };
     if (
       decoded.sub !== 'platform-user' ||
@@ -147,12 +167,28 @@ export function verifyUserToken(token: string): UserTokenPayload | null {
     if (Date.now() > decoded.exp) {
       return null;
     }
-    return {
+    const result: UserTokenPayload = {
       userId: decoded.userId,
       uid: decoded.uid,
       email: decoded.email,
       tokenVersion: typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 1,
     };
+    if (decoded.impersonatedByAdminId !== undefined) {
+      if (
+        typeof decoded.impersonatedByAdminId !== 'number' ||
+        !Number.isInteger(decoded.impersonatedByAdminId) ||
+        decoded.impersonatedByAdminId <= 0
+      ) {
+        return null;
+      }
+      result.impersonatedByAdminId = decoded.impersonatedByAdminId;
+      result.impersonatedByAdminName =
+        typeof decoded.impersonatedByAdminName === 'string' &&
+        decoded.impersonatedByAdminName.trim()
+          ? decoded.impersonatedByAdminName.trim().slice(0, 120)
+          : 'Administrator';
+    }
+    return result;
   } catch {
     return null;
   }

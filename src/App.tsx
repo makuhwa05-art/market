@@ -65,6 +65,7 @@ import type {
   SocialFeedItem,
   SupportWhatsappConfig,
   TabType,
+  UserProfile,
 } from './types';
 import { resolveThumbUrl } from './utils/assetResolver';
 import { applySiteFavicon } from './utils/branding';
@@ -125,9 +126,11 @@ function parseSharedItemKeyFromLocation(): string | null {
 
 function MainApp({
   onOpenAdmin,
+  onReturnFromImpersonation,
   isAdminSignedIn,
 }: {
   onOpenAdmin: () => void;
+  onReturnFromImpersonation: () => Promise<void>;
   isAdminSignedIn: boolean;
 }) {
   const {
@@ -1280,8 +1283,39 @@ function MainApp({
         </div>
       )}
 
+      {/* Admin View-As-User Session Banner (driven strictly by verified server token claim) */}
+      {user?.impersonatedBy && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="sticky top-0 z-40 bg-[#14213D] text-white border-b border-white/15 px-4 py-2"
+        >
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-[#60A5FA] shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Viewing as <strong className="font-bold">{user.fullName}</strong>{' '}
+                <span className="text-white/75 hidden sm:inline">
+                  ({user.email} · Admin: {user.impersonatedBy.adminName})
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void onReturnFromImpersonation();
+              }}
+              className="min-h-[32px] px-3 rounded-lg bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Return to Admin Panel
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Sticky Compact Top Navigation Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5EAF1]">
+      <header className={`sticky ${user?.impersonatedBy ? 'top-12 sm:top-[49px]' : 'top-0'} z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5EAF1]`}>
         <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
           <button
             type="button"
@@ -2391,7 +2425,7 @@ function MainApp({
 }
 
 function AppShell() {
-  const { user, authMethod, getFirebaseIdToken } = useAuth();
+  const { user, authMethod, getFirebaseIdToken, startImpersonationSession, logout } = useAuth();
   const [isAdminRoute, setIsAdminRoute] = useState(() => {
     const path = window.location.pathname.toLowerCase();
     const params = new URLSearchParams(window.location.search);
@@ -2401,6 +2435,7 @@ function AppShell() {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
   const [adminViaFirebase, setAdminViaFirebase] = useState(false);
+  const preserveAdminRef = useRef(false);
 
   useEffect(() => {
     const onPopState = () => {
@@ -2437,7 +2472,7 @@ function AppShell() {
           // Non-admin user; ignore silently
         }
       });
-    } else if (!user && adminViaFirebase) {
+    } else if (!user && adminViaFirebase && !preserveAdminRef.current && !isAdminRoute) {
       setAdminToken(null);
       setCurrentAdmin(null);
       setAdminViaFirebase(false);
@@ -2445,7 +2480,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [authMethod, user, adminToken, currentAdmin, adminViaFirebase, getFirebaseIdToken]);
+  }, [authMethod, user, adminToken, currentAdmin, adminViaFirebase, isAdminRoute, getFirebaseIdToken]);
 
   const navigateToAdmin = () => {
     window.history.pushState({}, '', '/admin');
@@ -2464,9 +2499,27 @@ function AppShell() {
   };
 
   const handleAdminSignOut = () => {
+    preserveAdminRef.current = false;
     setAdminToken(null);
     setCurrentAdmin(null);
     setAdminViaFirebase(false);
+  };
+
+  const handleImpersonateUser = async (token: string, _targetUser: UserProfile) => {
+    preserveAdminRef.current = true;
+    try {
+      await startImpersonationSession(token);
+      navigateToPublic();
+    } catch (err) {
+      preserveAdminRef.current = false;
+      throw err;
+    }
+  };
+
+  const handleReturnFromImpersonation = async () => {
+    preserveAdminRef.current = true;
+    navigateToAdmin();
+    await logout();
   };
 
   if (isAdminRoute) {
@@ -2484,6 +2537,7 @@ function AppShell() {
           onAdminAuthenticated={handleAdminAuthenticated}
           onAdminSignOut={handleAdminSignOut}
           onExitAdmin={navigateToPublic}
+          onImpersonateUser={handleImpersonateUser}
         />
       </Suspense>
     );
@@ -2493,6 +2547,7 @@ function AppShell() {
     <MainApp
       isAdminSignedIn={Boolean(adminToken && currentAdmin)}
       onOpenAdmin={navigateToAdmin}
+      onReturnFromImpersonation={handleReturnFromImpersonation}
     />
   );
 }

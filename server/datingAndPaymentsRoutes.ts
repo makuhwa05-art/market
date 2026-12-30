@@ -66,6 +66,11 @@ import {
   isUserBlueVerified,
   isUserBlueVerifiedSql,
 } from './verificationService.ts';
+import {
+  canPackageCoverCount,
+  matchDatingPackageForCount,
+  sanitizeSelectedProfileIds,
+} from '../src/utils/datingCart.ts';
 
 type DbUser = typeof users.$inferSelect;
 type DbAdmin = { id: number; username: string; fullName: string; role: string; permissions: string[] };
@@ -1156,21 +1161,84 @@ export function registerDatingAndPaymentRoutes(
           return;
         }
 
-        const [pkg] = await db
+        const requestedProfileIds = sanitizeSelectedProfileIds(req.body?.selectedProfileIds, 50);
+        const validatedProfileIds: number[] = [];
+
+        if (requestedProfileIds.length > 0) {
+          for (const pid of requestedProfileIds) {
+            const targetCheck = await checkTargetSingleVisibleToViewer(user.id, pid);
+            if (!targetCheck.ok) {
+              res.status(targetCheck.httpStatus).json({
+                error:
+                  targetCheck.error ||
+                  'One of the selected singles profiles is no longer available. Please refresh your cart.',
+              });
+              return;
+            }
+            const target = targetCheck.target;
+            const [blockExists] = await db
+              .select({ id: datingBlocks.id })
+              .from(datingBlocks)
+              .where(
+                or(
+                  and(eq(datingBlocks.blockerUserId, user.id), eq(datingBlocks.blockedProfileId, target.id)),
+                  and(eq(datingBlocks.blockerUserId, target.userId), eq(datingBlocks.blockedUserId, user.id))
+                )
+              )
+              .limit(1);
+            if (blockExists) {
+              res.status(403).json({
+                error: 'One of the selected singles profiles is blocked and cannot be included in your cart.',
+              });
+              return;
+            }
+            validatedProfileIds.push(target.id);
+          }
+        }
+
+        const activePackages = await db
           .select()
           .from(datingPackages)
-          .where(and(eq(datingPackages.id, planOrPackageId), eq(datingPackages.isActive, true)))
-          .limit(1);
+          .where(eq(datingPackages.isActive, true))
+          .orderBy(datingPackages.priceUsd);
+
+        if (activePackages.length === 0) {
+          res.status(404).json({ error: 'No active dating packages are available right now.' });
+          return;
+        }
+
+        let pkg = Number.isInteger(planOrPackageId) && planOrPackageId > 0
+          ? activePackages.find((p) => p.id === planOrPackageId) ?? null
+          : null;
+
+        if (validatedProfileIds.length > 0) {
+          const matchedPkg = matchDatingPackageForCount(activePackages, validatedProfileIds.length);
+          if (!pkg) {
+            pkg = matchedPkg;
+          } else if (!canPackageCoverCount(pkg, validatedProfileIds.length)) {
+            res.status(400).json({
+              error: `Your selected package "${pkg.name}" does not cover ${validatedProfileIds.length} singles. Please use "${matchedPkg?.name || 'a higher package'}" instead.`,
+            });
+            return;
+          }
+        }
 
         if (!pkg) {
           res.status(404).json({ error: 'Selected dating package is unavailable.' });
           return;
         }
+
         amountUsd = pkg.priceUsd;
-        targetTitle = pkg.name;
+        targetTitle =
+          validatedProfileIds.length > 0
+            ? `${pkg.name} (${validatedProfileIds.length} ${validatedProfileIds.length === 1 ? 'single' : 'singles'} in cart)`
+            : pkg.name;
         resolvedTargetId = pkg.id;
         resolvedPlanId = pkg.id;
         metadata.packageSlug = pkg.slug;
+        if (validatedProfileIds.length > 0) {
+          metadata.selectedProfileIds = validatedProfileIds;
+        }
       } else {
         const [plan] = await db
           .select()

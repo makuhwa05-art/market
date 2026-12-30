@@ -14,6 +14,7 @@ import {
   Pencil,
   Search,
   ShieldCheck,
+  ShoppingCart,
   Trash2,
   User as UserIcon,
   X,
@@ -41,9 +42,52 @@ import {
   formatShortDate,
   WHATSAPP_CHAT_BUTTON_LABEL,
 } from '../utils/whatsapp';
+import {
+  canPackageCoverCount,
+  formatPackageCapacityLabel,
+  matchDatingPackageForCount,
+} from '../utils/datingCart';
 import { LocationSelector, type LocationValue } from './LocationSelector';
 import { MediaViewerModal } from './MediaViewerModal';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
+
+interface SinglesCartEntry {
+  id: number;
+  displayName: string;
+  age: number;
+  city: string;
+  suburb: string;
+  photo: string;
+  isVerified?: boolean;
+}
+
+function readSinglesCart(userId: number): SinglesCartEntry[] {
+  try {
+    const raw = window.sessionStorage.getItem(`blueyad_singles_cart_${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SinglesCartEntry =>
+        Boolean(item) && typeof item.id === 'number' && typeof item.displayName === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeSinglesCart(userId: number, items: SinglesCartEntry[]): void {
+  try {
+    const key = `blueyad_singles_cart_${userId}`;
+    if (items.length === 0) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify(items));
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
 
 interface SinglesSectionProps {
   datingPackages: DatingPackage[];
@@ -97,7 +141,12 @@ export function SinglesSection({
   const [editingProfile, setEditingProfile] = useState(false);
   const [showPackages, setShowPackages] = useState(false);
   const [showChosenList, setShowChosenList] = useState(false);
+  const [showCartModal, setShowCartModal] = useState(false);
+  const [cartItems, setCartItems] = useState<SinglesCartEntry[]>([]);
+  const [cartPackageOverrideId, setCartPackageOverrideId] = useState<number | null>(null);
   const [checkoutPkg, setCheckoutPkg] = useState<DatingPackage | null>(null);
+  const [checkoutSelectedIds, setCheckoutSelectedIds] = useState<number[]>([]);
+  const [checkoutSelectedNames, setCheckoutSelectedNames] = useState<string[]>([]);
   const [lightbox, setLightbox] = useState<{ items: MediaAttachment[]; title?: string } | null>(null);
   const [bioTranslations, setBioTranslations] = useState<
     Record<
@@ -153,6 +202,100 @@ export function SinglesSection({
     }
   }, [user?.datingOptIn]);
 
+  // Restore per-user singles cart from sessionStorage
+  useEffect(() => {
+    if (!user?.id) {
+      setCartItems([]);
+      setCartPackageOverrideId(null);
+      return;
+    }
+    setCartItems(readSinglesCart(user.id));
+  }, [user?.id]);
+
+  // Clear cart once an active subscription is loaded (or after checkout completes)
+  const updateCartItems = useCallback(
+    (updater: (prev: SinglesCartEntry[]) => SinglesCartEntry[]) => {
+      setCartItems((prev) => {
+        const next = updater(prev);
+        if (user?.id) writeSinglesCart(user.id, next);
+        return next;
+      });
+    },
+    [user?.id]
+  );
+
+  const matchedCartPkg = matchDatingPackageForCount(datingPackages, cartItems.length);
+  const overrideCartPkg =
+    cartPackageOverrideId !== null
+      ? datingPackages.find(
+          (pkg) => pkg.id === cartPackageOverrideId && canPackageCoverCount(pkg, cartItems.length)
+        ) ?? null
+      : null;
+  const activeCartPkg = overrideCartPkg ?? matchedCartPkg;
+  const cartIdSet = new Set(cartItems.map((item) => item.id));
+
+  // If cart shrinks/grows so override is no longer valid, fall back to auto-matched tier
+  useEffect(() => {
+    if (cartPackageOverrideId !== null && !overrideCartPkg) {
+      setCartPackageOverrideId(null);
+    }
+  }, [cartPackageOverrideId, overrideCartPkg]);
+
+  const toggleCartProfile = useCallback(
+    (profile: DatingProfilePublic) => {
+      setError('');
+      setNotice('');
+      updateCartItems((prev) => {
+        const exists = prev.some((item) => item.id === profile.id);
+        if (exists) {
+          return prev.filter((item) => item.id !== profile.id);
+        }
+        return [
+          ...prev,
+          {
+            id: profile.id,
+            displayName: profile.displayName,
+            age: profile.age,
+            city: profile.city,
+            suburb: profile.suburb,
+            photo: profile.photo,
+            isVerified: profile.isVerified,
+          },
+        ];
+      });
+    },
+    [updateCartItems]
+  );
+
+  const openCheckoutForPackage = useCallback(
+    (pkg: DatingPackage, includeCart = true) => {
+      setError('');
+      if (includeCart && cartItems.length > 0) {
+        if (!canPackageCoverCount(pkg, cartItems.length)) {
+          const suggested = matchDatingPackageForCount(datingPackages, cartItems.length);
+          setNotice(
+            `You have ${cartItems.length} singles in your cart — switched to ${suggested?.name || pkg.name} so every pick is covered.`
+          );
+          if (suggested) {
+            setCheckoutPkg(suggested);
+            setCheckoutSelectedIds(cartItems.map((c) => c.id));
+            setCheckoutSelectedNames(cartItems.map((c) => c.displayName));
+            setShowCartModal(false);
+            return;
+          }
+        }
+        setCheckoutSelectedIds(cartItems.map((c) => c.id));
+        setCheckoutSelectedNames(cartItems.map((c) => c.displayName));
+      } else {
+        setCheckoutSelectedIds([]);
+        setCheckoutSelectedNames([]);
+      }
+      setCheckoutPkg(pkg);
+      setShowCartModal(false);
+    },
+    [cartItems, datingPackages]
+  );
+
   const loadDatingMe = useCallback(async () => {
     if (!user) {
       setMyProfile(null);
@@ -167,7 +310,19 @@ export function SinglesSection({
       if (res.ok) {
         setMyProfile(data.profile ?? null);
         setActiveSubscription(data.activeSubscription ?? null);
-        setMySelections(data.selections ?? []);
+        const loadedSelections = (data.selections ?? []) as DatingSelectionItem[];
+        setMySelections(loadedSelections);
+        if (loadedSelections.length > 0 && user?.id) {
+          const unlockedIds = new Set(loadedSelections.map((s) => s.profileId));
+          setCartItems((prev) => {
+            if (prev.length === 0) return prev;
+            const next = prev.filter((item) => !unlockedIds.has(item.id));
+            if (next.length !== prev.length) {
+              writeSinglesCart(user.id, next);
+            }
+            return next;
+          });
+        }
         const locked = Boolean(data.genderLocked || data.registeredGender || data.profile?.gender);
         setGenderLocked(locked);
         if (data.registeredGender === 'male' || data.registeredGender === 'female') {
@@ -417,8 +572,7 @@ export function SinglesSection({
   const handleChooseSingle = async (profile: DatingProfilePublic) => {
     setError('');
     if (!activeSubscription) {
-      setShowPackages(true);
-      setNotice('Select and activate a USD Singles package below to connect via WhatsApp.');
+      toggleCartProfile(profile);
       return;
     }
 
@@ -952,7 +1106,17 @@ export function SinglesSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeSubscription ? (
+            {!activeSubscription && cartItems.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowCartModal(true)}
+                className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                Cart ({cartItems.length})
+                {activeCartPkg ? ` · $${activeCartPkg.priceUsd}` : ''}
+              </button>
+            ) : activeSubscription ? (
               <div className="px-3.5 py-2 rounded-xl bg-white border border-[#C5DCFD] text-xs">
                 <span className="font-bold text-[#1455B8] inline-flex items-center gap-1">
                   <Crown className="w-3.5 h-3.5 text-[#1877F2]" />
@@ -971,7 +1135,7 @@ export function SinglesSection({
                 className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <Crown className="w-3.5 h-3.5" />
-                Choose Dating Package
+                Packages
               </button>
             )}
 
@@ -1013,8 +1177,28 @@ export function SinglesSection({
         </div>
       )}
 
-      {/* Dating Packages Pricing Section */}
-      {myProfile && (!activeSubscription || showPackages) && (
+      {/* Dating Packages Pricing Section (shown on demand, or collapsed behind a clean step strip when picking singles first) */}
+      {myProfile && !editingProfile && !activeSubscription && !showPackages && (
+        <div className="bg-white border border-[#C5DCFD] rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#14213D]">
+            <span className="font-bold text-[#1455B8]">How it works:</span>
+            <span>1. Add singles to your cart</span>
+            <span className="text-[#64748B]">→</span>
+            <span>2. Cart matches your package</span>
+            <span className="text-[#64748B]">→</span>
+            <span>3. Checkout to unlock WhatsApp</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPackages(true)}
+            className="text-xs font-bold text-[#1877F2] hover:underline whitespace-nowrap shrink-0 text-left sm:text-right"
+          >
+            View Package Prices
+          </button>
+        </div>
+      )}
+
+      {myProfile && !editingProfile && showPackages && (
         <section className="bg-white border border-[#E5EAF1] rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -1022,53 +1206,55 @@ export function SinglesSection({
                 Singles Access Packages (USD)
               </h3>
               <p className="text-xs text-[#64748B]">
-                Pay via Paynow Zimbabwe or PayPal to unlock WhatsApp introductions.
+                Choose singles first to auto-build your cart, or pick a package directly below.
               </p>
             </div>
-            {activeSubscription && (
-              <button
-                type="button"
-                onClick={() => setShowPackages(false)}
-                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
-              >
-                Hide
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowPackages(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+            >
+              Hide
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {datingPackages.map((pkg) => (
-              <div
-                key={pkg.id}
-                className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
-                  pkg.isUnlimited
-                    ? 'border-[#1877F2] bg-[#EAF3FF]/50'
-                    : 'border-[#E5EAF1] bg-[#F7F9FC]'
-                }`}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
-                      {pkg.isUnlimited
-                        ? '30-Day Subscription'
-                        : `${pkg.minSelections}–${pkg.maxSelections} Singles`}
-                    </span>
-                    <span className="text-lg font-extrabold text-[#1455B8] tabular-nums">
-                      ${pkg.priceUsd}
-                    </span>
-                  </div>
-                  <h4 className="text-sm font-bold text-[#14213D]">{pkg.name}</h4>
-                  <p className="text-xs text-[#64748B]">{pkg.description}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCheckoutPkg(pkg)}
-                  className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
+            {datingPackages.map((pkg) => {
+              const isMatched = !activeSubscription && cartItems.length > 0 && matchedCartPkg?.id === pkg.id;
+              return (
+                <div
+                  key={pkg.id}
+                  className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                    isMatched || pkg.isUnlimited
+                      ? 'border-[#1877F2] bg-[#EAF3FF]/50'
+                      : 'border-[#E5EAF1] bg-[#F7F9FC]'
+                  }`}
                 >
-                  Select ${pkg.priceUsd} Package
-                </button>
-              </div>
-            ))}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
+                        {formatPackageCapacityLabel(pkg)}
+                        {isMatched ? ' · Matched' : ''}
+                      </span>
+                      <span className="text-lg font-extrabold text-[#1455B8] tabular-nums">
+                        ${pkg.priceUsd}
+                      </span>
+                    </div>
+                    <h4 className="text-sm font-bold text-[#14213D]">{pkg.name}</h4>
+                    <p className="text-xs text-[#64748B]">{pkg.description}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCheckoutForPackage(pkg, !activeSubscription && cartItems.length > 0)}
+                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs font-semibold"
+                  >
+                    {!activeSubscription && cartItems.length > 0
+                      ? `Checkout $${pkg.priceUsd} (${cartItems.length} in cart)`
+                      : `Select $${pkg.priceUsd} Package`}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -1187,10 +1373,14 @@ export function SinglesSection({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {profiles.map((p) => (
+            {profiles.map((p) => {
+              const inCart = !activeSubscription && cartIdSet.has(p.id);
+              return (
               <article
                 key={p.id}
-                className="bg-white border border-[#E5EAF1] rounded-2xl overflow-hidden flex flex-col justify-between"
+                className={`bg-white rounded-2xl overflow-hidden flex flex-col justify-between border transition-colors ${
+                  inCart ? 'border-[#1877F2] ring-2 ring-[#1877F2]/20' : 'border-[#E5EAF1]'
+                }`}
               >
                 <div>
                   <div className="p-3.5 pb-0">
@@ -1301,10 +1491,12 @@ export function SinglesSection({
                 </div>
 
                 <div className="p-4 pt-0 space-y-2">
-                  {!activeSubscription && (
+                  {!activeSubscription && !p.alreadyChosen && (
                     <p className="text-[11px] text-[#64748B] flex items-center gap-1">
                       <Lock className="w-3 h-3 text-[#1877F2]" />
-                      {t('singles.whatsapp_locked', 'WhatsApp protected · Requires active Dating Package')}
+                      {inCart
+                        ? 'Added to your cart · Unlock WhatsApp at checkout'
+                        : 'WhatsApp protected · Add to cart, then checkout'}
                     </p>
                   )}
                   <button
@@ -1314,7 +1506,9 @@ export function SinglesSection({
                     className={`w-full min-h-[44px] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
                       p.alreadyChosen
                         ? 'bg-[#EAF3FF] border border-[#C5DCFD] text-[#1455B8] hover:bg-[#d8e8ff]'
-                        : 'bg-[#1877F2] hover:bg-[#1455B8] text-white'
+                        : inCart
+                          ? 'bg-[#14213D] hover:bg-[#1e2f54] text-white'
+                          : 'bg-[#1877F2] hover:bg-[#1455B8] text-white'
                     }`}
                   >
                     {p.alreadyChosen ? (
@@ -1324,6 +1518,18 @@ export function SinglesSection({
                       </>
                     ) : choosingId === p.id ? (
                       'Selecting...'
+                    ) : !activeSubscription ? (
+                      inCart ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-[#60A5FA]" />
+                          In Cart · Remove
+                        </>
+                      ) : (
+                        <>
+                          <ShoppingCart className="w-4 h-4" />
+                          Add to Cart
+                        </>
+                      )
                     ) : (
                       <>
                         <Heart className="w-4 h-4" />
@@ -1333,7 +1539,8 @@ export function SinglesSection({
                   </button>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         )
       )}
@@ -1346,23 +1553,264 @@ export function SinglesSection({
         </span>
       </div>
 
-      {/* Central Checkout Modal for Selected Dating Package */}
+      {/* Floating Sticky Singles Cart Bar (when user picks singles before paying) */}
+      {myProfile && !editingProfile && !activeSubscription && cartItems.length > 0 && activeCartPkg && (
+        <div className="sticky bottom-16 md:bottom-4 z-30 pt-2">
+          <div className="bg-[#14213D] text-white rounded-2xl shadow-xl border border-white/10 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#1877F2] flex items-center justify-center shrink-0 relative">
+                <ShoppingCart className="w-5 h-5" />
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-white text-[#14213D] text-[11px] font-extrabold flex items-center justify-center tabular-nums">
+                  {cartItems.length}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold truncate">
+                  {cartItems.length} {cartItems.length === 1 ? 'single' : 'singles'} in cart ·{' '}
+                  <span className="text-[#60A5FA]">${activeCartPkg.priceUsd} USD</span>
+                </p>
+                <p className="text-[11px] text-white/75 truncate">
+                  Matched package: {activeCartPkg.name}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCartModal(true)}
+                className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-xs sm:text-sm font-bold whitespace-nowrap transition-colors"
+              >
+                View Cart &amp; Pay
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Singles Package Cart Modal */}
+      {showCartModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowCartModal(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
+              <div>
+                <h2 className="text-base font-bold text-[#14213D]">Your Singles Cart</h2>
+                <p className="text-xs text-[#64748B]">
+                  Package is automatically matched to your selection count.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCartModal(false)}
+                aria-label="Close cart"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
+              {cartItems.length === 0 ? (
+                <div className="text-center py-8 space-y-2">
+                  <ShoppingCart className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-bold text-[#14213D]">Your cart is empty</p>
+                  <p className="text-xs text-[#64748B]">
+                    Browse singles and tap Add to Cart on the people you want to meet.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Selected Singles ({cartItems.length})
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateCartItems(() => []);
+                          setCartPackageOverrideId(null);
+                        }}
+                        className="text-xs font-semibold text-red-600 hover:underline"
+                      >
+                        Clear Cart
+                      </button>
+                    </div>
+                    <div className="divide-y divide-[#E5EAF1] border border-[#E5EAF1] rounded-xl overflow-hidden">
+                      {cartItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3 bg-white flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src={resolveAssetUrl(item.photo)}
+                              alt={item.displayName}
+                              className="w-11 h-11 rounded-full object-contain bg-[#F7F9FC] border border-[#E5EAF1] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#14213D] flex items-center gap-1 truncate">
+                                <span className="truncate">
+                                  {item.displayName}, {item.age}
+                                </span>
+                                {item.isVerified && (
+                                  <BadgeCheck className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                                )}
+                              </p>
+                              <p className="text-xs text-[#64748B] truncate">
+                                {[item.suburb, item.city].filter(Boolean).join(', ')} · WhatsApp unlocks after payment
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCartItems((prev) => prev.filter((c) => c.id !== item.id))
+                            }
+                            aria-label={`Remove ${item.displayName}`}
+                            className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {activeCartPkg && (
+                    <div className="p-4 rounded-xl bg-[#EAF3FF]/70 border border-[#C5DCFD] space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
+                            {overrideCartPkg ? 'Upgraded Package' : 'Auto-Matched Package'}
+                          </p>
+                          <p className="text-sm font-bold text-[#14213D]">{activeCartPkg.name}</p>
+                          <p className="text-xs text-[#64748B] mt-0.5">
+                            {activeCartPkg.isUnlimited || activeCartPkg.maxSelections === null
+                              ? `Covers all ${cartItems.length} selected + unlimited picks for ${activeCartPkg.durationDays || 30} days.`
+                              : cartItems.length < activeCartPkg.maxSelections
+                                ? `${cartItems.length} of ${activeCartPkg.maxSelections} slots used — you can add ${activeCartPkg.maxSelections - cartItems.length} more for the same price.`
+                                : `${cartItems.length} of ${activeCartPkg.maxSelections} slots filled.`}
+                          </p>
+                        </div>
+                        <span className="text-xl font-extrabold text-[#1455B8] tabular-nums shrink-0">
+                          ${activeCartPkg.priceUsd} USD
+                        </span>
+                      </div>
+
+                      {datingPackages.filter(
+                        (pkg) =>
+                          canPackageCoverCount(pkg, cartItems.length) &&
+                          (pkg.id === matchedCartPkg?.id || pkg.priceUsd > (matchedCartPkg?.priceUsd ?? 0))
+                      ).length > 1 && (
+                        <div className="pt-2 border-t border-[#C5DCFD] space-y-1.5">
+                          <p className="text-[11px] font-semibold text-[#1455B8]">
+                            Package Options for {cartItems.length}{' '}
+                            {cartItems.length === 1 ? 'Single' : 'Singles'}:
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {datingPackages
+                              .filter(
+                                (pkg) =>
+                                  canPackageCoverCount(pkg, cartItems.length) &&
+                                  (pkg.id === matchedCartPkg?.id ||
+                                    pkg.priceUsd > (matchedCartPkg?.priceUsd ?? 0))
+                              )
+                              .map((pkg) => {
+                                const selected = activeCartPkg.id === pkg.id;
+                                return (
+                                  <button
+                                    key={pkg.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setCartPackageOverrideId(
+                                        pkg.id === matchedCartPkg?.id ? null : pkg.id
+                                      )
+                                    }
+                                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                                      selected
+                                        ? 'bg-[#1877F2] border-[#1877F2] text-white'
+                                        : 'bg-white border-[#C5DCFD] text-[#1455B8] hover:bg-[#EAF3FF]'
+                                    }`}
+                                  >
+                                    {pkg.name} · ${pkg.priceUsd}
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activeCartPkg && (
+                    <button
+                      type="button"
+                      onClick={() => openCheckoutForPackage(activeCartPkg, true)}
+                      className="w-full min-h-[48px] rounded-xl bg-[#1877F2] hover:bg-[#1455B8] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Lock className="w-4 h-4" />
+                      Proceed to Checkout · ${activeCartPkg.priceUsd} USD
+                    </button>
+                  )}
+                  <p className="text-[11px] text-center text-[#64748B]">
+                    Pay securely with Debit/Credit Card, PayPal, or Paynow Zimbabwe.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Central Checkout Modal for Selected Dating Package / Cart */}
       {checkoutPkg && (
         <PaymentCheckoutModal
           isOpen={Boolean(checkoutPkg)}
           featureType="dating_package"
           targetId={checkoutPkg.id}
           planOrPackageId={checkoutPkg.id}
-          itemTitle={checkoutPkg.name}
+          itemTitle={
+            checkoutSelectedIds.length > 0
+              ? `${checkoutPkg.name} (${checkoutSelectedIds.length} ${checkoutSelectedIds.length === 1 ? 'single' : 'singles'})`
+              : checkoutPkg.name
+          }
           amountUsd={checkoutPkg.priceUsd}
           subtitle={checkoutPkg.description}
+          selectedProfileIds={checkoutSelectedIds}
+          selectedSummaryNames={checkoutSelectedNames}
           capabilities={paymentCapabilities}
           paymentInstructions={paymentInstructions}
           accent="emerald"
-          onClose={() => setCheckoutPkg(null)}
+          onClose={() => {
+            setCheckoutPkg(null);
+            setCheckoutSelectedIds([]);
+            setCheckoutSelectedNames([]);
+          }}
           onSuccess={(msg) => {
-            setNotice(msg);
+            const hadCartItems = checkoutSelectedIds.length > 0;
+            setNotice(
+              hadCartItems
+                ? `${msg} Your selected singles' WhatsApp chat buttons are unlocked below.`
+                : msg
+            );
             setShowPackages(false);
+            setShowCartModal(false);
+            if (hadCartItems) {
+              updateCartItems(() => []);
+              setCartPackageOverrideId(null);
+              setShowChosenList(true);
+            }
+            setCheckoutSelectedIds([]);
+            setCheckoutSelectedNames([]);
             loadDatingMe();
             loadProfilesFeed();
           }}

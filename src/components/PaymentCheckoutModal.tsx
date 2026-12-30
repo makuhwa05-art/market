@@ -17,6 +17,8 @@ interface PaymentCheckoutModalProps {
   itemTitle: string;
   amountUsd: number;
   subtitle?: string;
+  selectedProfileIds?: number[];
+  selectedSummaryNames?: string[];
   capabilities?: PaymentCapabilities;
   paymentInstructions: string;
   accent?: 'emerald' | 'burgundy';
@@ -34,6 +36,8 @@ export function PaymentCheckoutModal({
   itemTitle,
   amountUsd,
   subtitle,
+  selectedProfileIds,
+  selectedSummaryNames,
   capabilities,
   onClose,
   onSuccess,
@@ -78,6 +82,9 @@ export function PaymentCheckoutModal({
         gateway,
         channel,
         preferredFunding,
+        ...(selectedProfileIds && selectedProfileIds.length > 0
+          ? { selectedProfileIds }
+          : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -188,14 +195,27 @@ export function PaymentCheckoutModal({
         </div>
 
         <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
-          <div className="p-3.5 rounded-xl border bg-[#EAF3FF]/60 border-[#CFE2FF] flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-[#14213D] truncate">{itemTitle}</p>
-              {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
+          <div className="p-3.5 rounded-xl border bg-[#EAF3FF]/60 border-[#CFE2FF] space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#14213D] truncate">{itemTitle}</p>
+                {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
+              </div>
+              <span className="text-lg font-extrabold tabular-nums shrink-0 text-[#1455B8]">
+                ${amountUsd} USD
+              </span>
             </div>
-            <span className="text-lg font-extrabold tabular-nums shrink-0 text-[#1455B8]">
-              ${amountUsd} USD
-            </span>
+            {selectedSummaryNames && selectedSummaryNames.length > 0 && (
+              <div className="pt-2 border-t border-[#CFE2FF] text-xs text-[#14213D]">
+                <span className="font-semibold text-[#1455B8]">
+                  Selected ({selectedSummaryNames.length}):
+                </span>{' '}
+                {selectedSummaryNames.slice(0, 6).join(', ')}
+                {selectedSummaryNames.length > 6
+                  ? ` +${selectedSummaryNames.length - 6} more`
+                  : ''}
+              </div>
+            )}
           </div>
 
           {error && (

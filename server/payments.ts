@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
-import { and, eq, gte, notInArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
+  datingBlocks,
   datingPackages,
+  datingProfiles,
+  datingSelections,
   datingSubscriptions,
   houses,
   jobs,
@@ -15,6 +18,8 @@ import {
   walletTopups,
   walletTransactions,
 } from '../src/db/schema.ts';
+import { sanitizeSelectedProfileIds } from '../src/utils/datingCart.ts';
+import { normalizeDatingGender, oppositeGenderOf } from './datingAccess.ts';
 import { logAudit, notifyUser } from './repository.ts';
 import {
   deriveLegacyVerificationStatus,
@@ -576,6 +581,112 @@ export async function executePayPalRefund(params: {
 // ============================================================================
 // Central Idempotent Transaction Fulfillment & Refund Engine
 // ============================================================================
+async function recordCartSelectionsForSubscription(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  params: {
+    userId: number;
+    subscriptionId: number;
+    selectionLimit: number | null;
+    isUnlimited: boolean;
+    rawSelectedIds: unknown;
+  }
+): Promise<number> {
+  const requestedIds = sanitizeSelectedProfileIds(params.rawSelectedIds, 50);
+  if (requestedIds.length === 0) return 0;
+
+  const [buyerUser] = await tx
+    .select({ registeredGender: users.registeredGender })
+    .from(users)
+    .where(eq(users.id, params.userId))
+    .limit(1);
+  const [buyerProfile] = await tx
+    .select({ gender: datingProfiles.gender })
+    .from(datingProfiles)
+    .where(eq(datingProfiles.userId, params.userId))
+    .limit(1);
+
+  const buyerGender =
+    normalizeDatingGender(buyerUser?.registeredGender) ??
+    normalizeDatingGender(buyerProfile?.gender);
+  if (!buyerGender) return 0;
+  const targetGender = oppositeGenderOf(buyerGender);
+
+  const candidateRows = await tx
+    .select()
+    .from(datingProfiles)
+    .where(
+      and(
+        inArray(datingProfiles.id, requestedIds),
+        eq(datingProfiles.gender, targetGender),
+        gte(datingProfiles.age, 18),
+        eq(datingProfiles.approvalStatus, 'approved'),
+        eq(datingProfiles.isVisible, true),
+        eq(datingProfiles.isSuspended, false)
+      )
+    );
+
+  const blockRows = await tx
+    .select({
+      blockerUserId: datingBlocks.blockerUserId,
+      blockedProfileId: datingBlocks.blockedProfileId,
+    })
+    .from(datingBlocks)
+    .where(
+      or(
+        eq(datingBlocks.blockerUserId, params.userId),
+        eq(datingBlocks.blockedUserId, params.userId)
+      )
+    );
+  const blockedProfileIds = new Set(blockRows.map((b) => b.blockedProfileId));
+  const blockedByUserIds = new Set(blockRows.map((b) => b.blockerUserId));
+
+  const byId = new Map<number, typeof datingProfiles.$inferSelect>();
+  for (const row of candidateRows) {
+    if (row.userId === params.userId) continue;
+    if (blockedProfileIds.has(row.id) || blockedByUserIds.has(row.userId)) continue;
+    byId.set(row.id, row);
+  }
+
+  let usedCount = 0;
+  const maxAllowed =
+    params.isUnlimited || params.selectionLimit === null ? requestedIds.length : params.selectionLimit;
+
+  for (const pid of requestedIds) {
+    if (usedCount >= maxAllowed) break;
+    const target = byId.get(pid);
+    if (!target) continue;
+
+    const inserted = await tx
+      .insert(datingSelections)
+      .values({
+        userId: params.userId,
+        subscriptionId: params.subscriptionId,
+        targetProfileId: target.id,
+        targetUserId: target.userId,
+      })
+      .onConflictDoNothing()
+      .returning({ id: datingSelections.id });
+
+    if (inserted.length > 0) {
+      usedCount += 1;
+    }
+  }
+
+  if (usedCount > 0) {
+    const shouldExhaust =
+      !params.isUnlimited && params.selectionLimit !== null && usedCount >= params.selectionLimit;
+    await tx
+      .update(datingSubscriptions)
+      .set({
+        selectionsUsed: usedCount,
+        ...(shouldExhaust ? { status: 'exhausted' } : {}),
+      })
+      .where(eq(datingSubscriptions.id, params.subscriptionId));
+  }
+
+  return usedCount;
+}
+
 export async function fulfillPaidTransaction(params: {
   transactionId: number;
   gatewayReference?: string | null;
@@ -663,19 +774,44 @@ export async function fulfillPaidTransaction(params: {
           ? new Date(now.getTime() + 1000 * 60 * 60 * 24 * pkg.durationDays)
           : null;
 
-      await tx.insert(datingSubscriptions).values({
-        userId: existing.userId,
-        packageId: pkg.id,
-        packageName: pkg.name,
-        amountUsd: existing.amountUsd,
-        selectionLimit: pkg.isUnlimited ? null : pkg.maxSelections,
-        selectionsUsed: 0,
-        isUnlimited: pkg.isUnlimited,
-        status: 'active',
-        paymentTransactionId: existing.id,
-        startsAt: now,
-        expiresAt,
-      });
+      const [createdSub] = await tx
+        .insert(datingSubscriptions)
+        .values({
+          userId: existing.userId,
+          packageId: pkg.id,
+          packageName: pkg.name,
+          amountUsd: existing.amountUsd,
+          selectionLimit: pkg.isUnlimited ? null : pkg.maxSelections,
+          selectionsUsed: 0,
+          isUnlimited: pkg.isUnlimited,
+          status: 'active',
+          paymentTransactionId: existing.id,
+          startsAt: now,
+          expiresAt,
+        })
+        .returning();
+
+      if (createdSub) {
+        const metaObj = (existing.metadataJson ?? {}) as Record<string, unknown>;
+        const unlockedCount = await recordCartSelectionsForSubscription(tx, {
+          userId: existing.userId,
+          subscriptionId: createdSub.id,
+          selectionLimit: createdSub.selectionLimit,
+          isUnlimited: createdSub.isUnlimited,
+          rawSelectedIds: metaObj.selectedProfileIds,
+        });
+        if (unlockedCount > 0) {
+          await tx
+            .update(paymentTransactions)
+            .set({
+              metadataJson: {
+                ...metaObj,
+                unlockedSelectionsCount: unlockedCount,
+              },
+            })
+            .where(eq(paymentTransactions.id, existing.id));
+        }
+      }
     } else if (
       existing.featureType === 'sponsored_job' ||
       existing.featureType === 'sponsored_market' ||
@@ -1054,19 +1190,32 @@ export async function payWithUserWallet(params: {
           ? new Date(now.getTime() + 1000 * 60 * 60 * 24 * pkg.durationDays)
           : null;
 
-      await tx.insert(datingSubscriptions).values({
-        userId: params.userId,
-        packageId: pkg.id,
-        packageName: pkg.name,
-        amountUsd: cleanAmount,
-        selectionLimit: pkg.isUnlimited ? null : pkg.maxSelections,
-        selectionsUsed: 0,
-        isUnlimited: pkg.isUnlimited,
-        status: 'active',
-        paymentTransactionId: createdTx.id,
-        startsAt: now,
-        expiresAt,
-      });
+      const [createdSub] = await tx
+        .insert(datingSubscriptions)
+        .values({
+          userId: params.userId,
+          packageId: pkg.id,
+          packageName: pkg.name,
+          amountUsd: cleanAmount,
+          selectionLimit: pkg.isUnlimited ? null : pkg.maxSelections,
+          selectionsUsed: 0,
+          isUnlimited: pkg.isUnlimited,
+          status: 'active',
+          paymentTransactionId: createdTx.id,
+          startsAt: now,
+          expiresAt,
+        })
+        .returning();
+
+      if (createdSub) {
+        await recordCartSelectionsForSubscription(tx, {
+          userId: params.userId,
+          subscriptionId: createdSub.id,
+          selectionLimit: createdSub.selectionLimit,
+          isUnlimited: createdSub.isUnlimited,
+          rawSelectedIds: params.metadata?.selectedProfileIds,
+        });
+      }
     } else if (params.featureType === 'blue_verification') {
       if (!isUserAccountApproved(updatedUser)) {
         throw new Error('Your account must be approved by an administrator before purchasing a blue verified badge.');

@@ -169,7 +169,7 @@ async function runInitialSeed(): Promise<void> {
       },
       {
         key: 'dating_require_approval',
-        value: 'true',
+        value: 'false',
       },
       {
         key: 'dating_allow_hiv_disclosure',
@@ -676,6 +676,101 @@ async function runInitialSeed(): Promise<void> {
       ]);
     }
   }
+
+  // 8. Idempotent sync: ensure verified users and eligible Singles match current rules
+  // Never un-suspend or un-reject accounts, and never auto-grant is_blue_verified.
+  await db.execute(sql`
+    UPDATE users
+    SET
+      account_status = 'active',
+      account_approval_status = 'approved',
+      account_approved_at = COALESCE(account_approved_at, NOW()),
+      updated_at = NOW()
+    WHERE
+      (email_verified = true OR is_blue_verified = true)
+      AND COALESCE(account_status, 'pending') NOT IN ('suspended', 'rejected')
+      AND COALESCE(account_approval_status, 'pending') NOT IN ('suspended', 'rejected')
+      AND (
+        COALESCE(account_status, 'pending') = 'pending'
+        OR COALESCE(account_approval_status, 'pending') = 'pending'
+      )
+  `);
+
+  const [requireApprovalRow] = await db
+    .select({ value: platformSettings.value })
+    .from(platformSettings)
+    .where(eq(platformSettings.key, 'dating_require_approval'))
+    .limit(1);
+  if (requireApprovalRow?.value !== 'true') {
+    await db.execute(sql`
+      UPDATE dating_profiles dp
+      SET
+        approval_status = 'approved',
+        updated_at = NOW()
+      FROM users u
+      WHERE
+        dp.user_id = u.id
+        AND dp.approval_status = 'pending'
+        AND dp.is_suspended = false
+        AND (u.email_verified = true OR u.is_blue_verified = true)
+        AND COALESCE(u.account_status, 'pending') = 'active'
+        AND COALESCE(u.account_approval_status, 'pending') = 'approved'
+    `);
+  }
+
+  // Backfill profile-picture Social posts once for existing verified active users with avatars
+  // (never copies private 18+ Singles photos — strictly users.avatar).
+  const avatarUsers = await db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      avatar: users.avatar,
+      country: users.country,
+      province: users.province,
+      city: users.city,
+      emailVerified: users.emailVerified,
+      isBlueVerified: users.isBlueVerified,
+      accountStatus: users.accountStatus,
+      accountApprovalStatus: users.accountApprovalStatus,
+    })
+    .from(users)
+    .where(
+      and(
+        sql`${users.avatar} IS NOT NULL AND TRIM(${users.avatar}) <> ''`,
+        eq(users.accountStatus, 'active'),
+        eq(users.accountApprovalStatus, 'approved')
+      )
+    );
+
+  for (const u of avatarUsers) {
+    if (!u.avatar || (!u.emailVerified && !u.isBlueVerified)) continue;
+    const existingAvatarPost = await db
+      .select({ id: socialPosts.id })
+      .from(socialPosts)
+      .where(
+        and(
+          eq(socialPosts.userId, u.id),
+          sql`(${socialPosts.category} = 'profile_photo' OR ${socialPosts.content} ILIKE '%updated their profile picture.%')`
+        )
+      )
+      .limit(1);
+    if (existingAvatarPost.length === 0) {
+      await db.insert(socialPosts).values({
+        userId: u.id,
+        authorName: u.fullName,
+        authorAvatar: u.avatar,
+        country: u.country || 'Zimbabwe',
+        province: u.province || '',
+        location: u.city || 'Harare',
+        category: 'profile_photo',
+        content: `${u.fullName} updated their profile picture.`,
+        whatsapp: '',
+        imageUrl: u.avatar,
+        mediaJson: [{ type: 'image', url: u.avatar }],
+        isApproved: true,
+      });
+    }
+  }
 }
 
 let lastSponsorshipSweepMs = 0;
@@ -1065,9 +1160,12 @@ export async function upsertUserFromFirebase(params: {
   email: string;
   displayName?: string;
   photoUrl?: string | null;
+  emailVerified?: boolean;
 }) {
   try {
     const fallbackName = params.displayName?.trim() || params.email.split('@')[0] || 'Member';
+    const isVerified = Boolean(params.emailVerified);
+    const now = new Date();
     const [row] = await db
       .insert(users)
       .values({
@@ -1075,8 +1173,11 @@ export async function upsertUserFromFirebase(params: {
         email: params.email,
         fullName: fallbackName,
         avatar: params.photoUrl ?? null,
-        accountStatus: 'pending',
-        accountApprovalStatus: 'pending',
+        emailVerified: isVerified,
+        emailVerifiedAt: isVerified ? now : null,
+        accountStatus: isVerified ? 'active' : 'pending',
+        accountApprovalStatus: isVerified ? 'approved' : 'pending',
+        accountApprovedAt: isVerified ? now : null,
         verificationStatus: 'unverified',
         verificationBadgeStatus: 'not_verified',
         isBlueVerified: false,
@@ -1085,7 +1186,7 @@ export async function upsertUserFromFirebase(params: {
         target: users.uid,
         set: {
           email: params.email,
-          updatedAt: new Date(),
+          updatedAt: now,
         },
       })
       .returning();

@@ -232,7 +232,7 @@ export function VerificationStatusPanel({
                 {approvalStatus === 'approved' &&
                   'Your account has been approved. You can now use Blueyad normally.'}
                 {approvalStatus === 'pending' &&
-                  'Your account is awaiting administrator approval.'}
+                  'Verify your email address to start posting immediately. Administrator approval is only required for the optional Blue Verified Badge.'}
                 {approvalStatus === 'rejected' &&
                   `Your account registration was rejected.${user.accountStatusReason ? ` Reason: ${user.accountStatusReason}` : ''}`}
                 {approvalStatus === 'suspended' &&

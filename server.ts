@@ -62,7 +62,7 @@ import { registerMediaRoutes } from './server/mediaRoutes.ts';
 import { registerTranslationRoutes } from './server/translateService.ts';
 import { registerLocationRoutes } from './server/locationRoutes.ts';
 import { registerChatRoutes } from './server/chatRoutes.ts';
-import { registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
+import { externalizeImageUrl, registerImageOptimizationRoutes } from './server/imageOptimizer.ts';
 import { emitRealtimeEvent, registerRealtimeRoutes } from './server/realtimeBus.ts';
 import { registerWelcomeRoutes } from './server/welcomeRoutes.ts';
 import { injectOpenGraphHtml, registerSeoRoutes } from './server/seoRoutes.ts';
@@ -209,16 +209,41 @@ async function resolveUserSessionInternal(req: express.Request): Promise<Resolve
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const email = decoded.email || `${decoded.uid}@firebase.user`;
+    const isEmailVerified = Boolean(decoded.email_verified);
     const userRow = await upsertUserFromFirebase({
       uid: decoded.uid,
       email,
       displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
       photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
+      emailVerified: isEmailVerified,
     });
-    if (decoded.email_verified && !userRow.emailVerified) {
+    const currentApproval = resolveAccountApprovalStatus(userRow);
+    const canAutoApprove =
+      currentApproval !== 'suspended' &&
+      currentApproval !== 'rejected' &&
+      userRow.accountStatus !== 'suspended' &&
+      userRow.accountStatus !== 'rejected';
+    const needsPromote =
+      canAutoApprove &&
+      (currentApproval === 'pending' || userRow.accountStatus === 'pending');
+
+    // STRICT SEPARATION: never touch isBlueVerified or verificationBadgeStatus!
+    if (isEmailVerified && (!userRow.emailVerified || needsPromote)) {
+      const now = new Date();
       const [verifiedRow] = await db
         .update(users)
-        .set({ emailVerified: true, emailVerifiedAt: new Date(), updatedAt: new Date() })
+        .set({
+          emailVerified: true,
+          emailVerifiedAt: userRow.emailVerifiedAt ?? now,
+          ...(canAutoApprove
+            ? {
+                accountStatus: 'active',
+                accountApprovalStatus: 'approved',
+                accountApprovedAt: userRow.accountApprovedAt ?? now,
+              }
+            : {}),
+          updatedAt: now,
+        })
         .where(eq(users.id, userRow.id))
         .returning();
       if (verifiedRow) return { user: verifiedRow, impersonatedBy: null };
@@ -312,21 +337,35 @@ async function requireUserAuth(
       });
       return;
     }
-    if (!isUserAccountApproved(userRow)) {
+    if (!userRow.emailVerified && !userRow.isBlueVerified) {
       res.status(403).json({
-        error: 'Your account is awaiting administrator approval. You cannot access platform features until approved.',
-        code: 'ACCOUNT_PENDING_APPROVAL',
-      });
-      return;
-    }
-    if (!userRow.emailVerified) {
-      res.status(403).json({
-        error: 'Please verify your email address before using this feature. Check your inbox or click Resend Verification Email in your dashboard.',
+        error: 'Please verify your email address before posting or using this feature. Check your inbox or click Resend Verification Email in your dashboard.',
         code: 'EMAIL_NOT_VERIFIED',
       });
       return;
     }
-    req.currentUser = userRow;
+    let effectiveUser = userRow;
+    if (!isUserAccountApproved(userRow) && approvalStatus === 'pending') {
+      const now = new Date();
+      const [promoted] = await db
+        .update(users)
+        .set({
+          accountStatus: 'active',
+          accountApprovalStatus: 'approved',
+          accountApprovedAt: userRow.accountApprovedAt ?? now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(users.id, userRow.id),
+            sql`COALESCE(${users.accountStatus}, 'pending') NOT IN ('suspended', 'rejected')`,
+            sql`COALESCE(${users.accountApprovalStatus}, 'pending') NOT IN ('suspended', 'rejected')`
+          )
+        )
+        .returning();
+      if (promoted) effectiveUser = promoted;
+    }
+    req.currentUser = effectiveUser;
     req.impersonatedBy = session.impersonatedBy;
     next();
   } catch (err) {
@@ -895,7 +934,7 @@ async function startServer() {
         actorName: 'BLUEYAD Registration',
         previousAccountStatus: null,
         newAccountStatus: 'pending',
-        reason: 'New account registered; email verification sent and awaiting admin approval.',
+        reason: 'New account registered; awaiting email verification to unlock posting.',
       });
 
       await logAudit({
@@ -957,7 +996,7 @@ async function startServer() {
         emailVerificationStatus,
         message:
           emailVerificationStatus === 'delivered'
-            ? 'Account created! We sent a verification link and 6-digit code to your email address. Please verify your email and wait for administrator approval.'
+            ? 'Account created! We sent a verification link and 6-digit code to your email address. Verify your email to start posting right away.'
             : emailConfigured
               ? 'Account created, but we could not send the verification email right now. Please use Resend Verification Email from your dashboard.'
               : 'Account created! Outbound email delivery is not configured yet—ask an administrator to set SMTP or Resend credentials, then click Resend Verification Email.',
@@ -1175,11 +1214,37 @@ async function startServer() {
           );
 
         // STRICT SEPARATION: never touch isBlueVerified or verificationBadgeStatus!
+        // Email verification unlocks posting automatically for non-suspended, non-rejected accounts.
+        const [existingUser] = await tx
+          .select({
+            accountStatus: users.accountStatus,
+            accountApprovalStatus: users.accountApprovalStatus,
+            accountApprovedAt: users.accountApprovedAt,
+          })
+          .from(users)
+          .where(eq(users.id, consumed.userId))
+          .limit(1);
+        const existingApproval = existingUser
+          ? resolveAccountApprovalStatus(existingUser)
+          : 'pending';
+        const canAutoApprove =
+          existingApproval !== 'suspended' &&
+          existingApproval !== 'rejected' &&
+          existingUser?.accountStatus !== 'suspended' &&
+          existingUser?.accountStatus !== 'rejected';
+
         const [updatedUser] = await tx
           .update(users)
           .set({
             emailVerified: true,
             emailVerifiedAt: now,
+            ...(canAutoApprove
+              ? {
+                  accountStatus: 'active',
+                  accountApprovalStatus: 'approved',
+                  accountApprovedAt: existingUser?.accountApprovedAt ?? now,
+                }
+              : {}),
             updatedAt: now,
           })
           .where(eq(users.id, consumed.userId))
@@ -1204,13 +1269,13 @@ async function startServer() {
         action: 'email_verified',
         targetType: 'user',
         targetId: String(txResult.id),
-        summary: `${txResult.fullName} verified their email address (${txResult.email}). Blue badge unchanged.`,
+        summary: `${txResult.fullName} verified their email address (${txResult.email}) and unlocked posting. Blue badge unchanged.`,
       });
 
       res.json({
         ok: true,
         user: toPublicUser(txResult),
-        message: 'Your email address has been verified! (Official BLUEYAD verified badges are reviewed separately by administrators.)',
+        message: 'Your email address is verified and you can start posting right away! (The optional Blue Verified Badge is reviewed separately by administrators.)',
       });
     } catch (err) {
       console.error('Verify email error:', err);
@@ -1749,6 +1814,79 @@ async function startServer() {
           .where(eq(socialComments.userId, user.id)),
       ]);
 
+      // Auto-publish new/changed main profile picture as a Social post (never touches private Singles photos)
+      const avatarChanged = Boolean(avatar) && avatar !== user.avatar;
+      const canPublishAvatarPost =
+        avatarChanged &&
+        (updated.emailVerified || updated.isBlueVerified || isUserAccountApproved(updated)) &&
+        updated.accountStatus !== 'suspended' &&
+        updated.accountStatus !== 'rejected' &&
+        resolveAccountApprovalStatus(updated) !== 'suspended' &&
+        resolveAccountApprovalStatus(updated) !== 'rejected';
+
+      let profilePostCreated = false;
+      if (canPublishAvatarPost && avatar) {
+        try {
+          const [createdPost] = await db
+            .insert(socialPosts)
+            .values({
+              userId: updated.id,
+              authorName: fullName,
+              authorAvatar: avatar,
+              country: country || 'Zimbabwe',
+              province: province || '',
+              location: city || 'Harare',
+              category: 'profile_photo',
+              content: `${fullName} updated their profile picture.`,
+              whatsapp: '',
+              imageUrl: avatar,
+              mediaJson: [{ type: 'image', url: avatar }],
+              isApproved: true,
+            })
+            .returning();
+
+          if (createdPost) {
+            profilePostCreated = true;
+            const extImg = externalizeImageUrl(avatar);
+            emitRealtimeEvent({
+              type: 'post:created',
+              payload: {
+                item: {
+                  id: `social:${createdPost.id}`,
+                  itemType: 'social',
+                  targetId: createdPost.id,
+                  authorId: updated.id,
+                  authorName: fullName,
+                  authorAvatar: extImg,
+                  authorVerified: isUserBlueVerified(updated),
+                  country: createdPost.country,
+                  province: createdPost.province,
+                  location: createdPost.location,
+                  categoryLabel: 'Profile Picture',
+                  title: '',
+                  content: createdPost.content,
+                  whatsapp: null,
+                  whatsappUrl: null,
+                  images: extImg ? [extImg] : [],
+                  media: extImg ? [{ type: 'image', url: extImg }] : [],
+                  linkPreview: null,
+                  createdAt: createdPost.createdAt.toISOString(),
+                  isSponsored: false,
+                  likesCount: 0,
+                  commentsCount: 0,
+                  sharesCount: 0,
+                  viewsCount: 0,
+                  likedByMe: false,
+                  meta: {},
+                },
+              },
+            });
+          }
+        } catch (postErr) {
+          console.error('Failed to auto-publish profile picture post:', postErr);
+        }
+      }
+
       await logAudit({
         actorType: 'user',
         actorId: String(user.id),
@@ -1756,10 +1894,10 @@ async function startServer() {
         action: 'profile_updated',
         targetType: 'user',
         targetId: String(user.id),
-        summary: `${fullName} updated their profile (${city})`,
+        summary: `${fullName} updated their profile (${city})${profilePostCreated ? ' and shared profile picture on Social' : ''}`,
       });
 
-      res.json({ user: toPublicUser(updated) });
+      res.json({ user: toPublicUser(updated), profilePostCreated });
     } catch {
       res.status(500).json({ error: 'Failed to update profile.' });
     }

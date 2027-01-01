@@ -640,7 +640,7 @@ export function registerSocialRoutes(
           country: p.country,
           province: p.province,
           location: p.location || 'Zimbabwe',
-          categoryLabel: p.category || 'Community',
+          categoryLabel: p.category === 'profile_photo' ? 'Profile Picture' : p.category || 'Community',
           title: '',
           content: p.content,
           whatsapp: viewer && p.userId === viewer.id ? p.whatsapp || null : null,

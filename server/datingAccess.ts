@@ -70,17 +70,28 @@ export async function checkViewerSinglesAccess(
       httpStatus: 401,
     };
   }
-  if (!isUserAccountApproved(userRow)) {
-    const approval = resolveAccountApprovalStatus(userRow);
+  const approval = resolveAccountApprovalStatus(userRow);
+  if (approval === 'suspended' || userRow.accountStatus === 'suspended') {
     return {
       ok: false,
       reason: 'suspended_user',
-      error:
-        approval === 'pending'
-          ? 'Your account is awaiting administrator approval.'
-          : approval === 'rejected'
-            ? 'Your account registration was rejected.'
-            : 'Your account is currently suspended.',
+      error: 'Your account is currently suspended.',
+      httpStatus: 403,
+    };
+  }
+  if (approval === 'rejected' || userRow.accountStatus === 'rejected') {
+    return {
+      ok: false,
+      reason: 'suspended_user',
+      error: 'Your account registration was rejected.',
+      httpStatus: 403,
+    };
+  }
+  if (!isUserAccountApproved(userRow) && !userRow.emailVerified && !userRow.isBlueVerified) {
+    return {
+      ok: false,
+      reason: 'suspended_user',
+      error: 'Please verify your email address before accessing Singles.',
       httpStatus: 403,
     };
   }

@@ -699,8 +699,11 @@ export function AuthProfileModal({
             : 'Profile photo saved! You can request verification below or start right away.'
         );
       } else {
-        setSuccessMsg('Profile saved.');
-        onToast?.('Your profile and preferences have been saved.');
+        const savedMsg = data.profilePostCreated
+          ? 'Your profile has been saved and your new profile picture is now posted on Social!'
+          : 'Your profile and preferences have been saved.';
+        setSuccessMsg(data.profilePostCreated ? 'Profile saved & shared on Social!' : 'Profile saved.');
+        onToast?.(savedMsg);
         onAuthSuccess?.();
         if (options?.closeOnSuccess) {
           onClose();
@@ -2020,10 +2023,10 @@ export function AuthProfileModal({
                     <BadgeCheck className="w-4 h-4" aria-hidden="true" />
                     Your account is verified. Your blue badge is now active.
                   </div>
-                ) : user.accountApprovalStatus === 'pending' ? (
+                ) : user.accountApprovalStatus === 'pending' && !user.emailVerified ? (
                   <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 inline-flex items-center gap-1.5">
                     <Clock className="w-4 h-4" aria-hidden="true" />
-                    Your account is awaiting administrator approval.
+                    Verify your email to start posting immediately. Admin approval is only needed for the Blue Verified Badge.
                   </div>
                 ) : (
                   <div className="px-3 py-2 rounded-lg bg-[#F7F9FC] border border-[#E5EAF1] text-xs font-medium text-[#475569]">

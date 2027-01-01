@@ -85,7 +85,7 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
               </p>
               <h1 className="text-xl sm:text-2xl font-bold leading-tight">
                 {isPending
-                  ? 'Pending Administrator Approval'
+                  ? 'Verify Your Email to Start Posting'
                   : isRejected
                     ? 'Account Registration Rejected'
                     : 'Account Suspended'}
@@ -101,7 +101,8 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
             </p>
             {isPending && (
               <p className="text-sm text-[#334155] leading-relaxed">
-                Your account is awaiting administrator approval.
+                Verify your email address below to start posting on BLUEYAD immediately.
+                Administrator review is only required if you apply for the optional Blue Verified Badge.
               </p>
             )}
             {isRejected && (
@@ -126,7 +127,9 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div className="p-3.5 rounded-xl border border-[#E5EAF1] bg-white">
-              <p className="text-[#64748B] font-medium mb-1">Account Approval</p>
+              <p className="text-[#64748B] font-medium mb-1">
+                {isPending ? 'Posting Access' : 'Account Status'}
+              </p>
               <span
                 className={`inline-flex items-center gap-1.5 font-bold px-2.5 py-1 rounded-full ${
                   isPending
@@ -137,7 +140,9 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
                 }`}
               >
                 {isPending ? <Clock className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                {approvalStatus.charAt(0).toUpperCase() + approvalStatus.slice(1)}
+                {isPending
+                  ? 'Verify Email'
+                  : approvalStatus.charAt(0).toUpperCase() + approvalStatus.slice(1)}
               </span>
             </div>
 
@@ -154,10 +159,11 @@ export function AccountStatusGate({ onOpenSettings, onOpenAdmin }: AccountStatus
 
           {isPending && (
             <div className="text-xs text-[#64748B] leading-relaxed bg-[#EAF3FF] border border-[#BFDBFE] rounded-xl p-3.5">
-              <strong className="text-[#14213D]">What happens next?</strong> An administrator
-              will review your registration shortly. While pending, posting, messaging, dating,
-              commenting, marketplace listings, and paid verification are disabled. You can update
-              your contact details and password below or sign out at any time.
+              <strong className="text-[#14213D]">What happens next?</strong> Confirm your email
+              using the link or 6-digit code we sent you. As soon as your email is verified, your
+              account unlocks automatically for Social posts, Jobs, Houses, Market, and Singles —
+              no waiting for administrator approval. The Blue Verified Badge stays optional and is
+              reviewed separately.
             </div>
           )}
 

@@ -471,7 +471,7 @@ export function registerDatingAndPaymentRoutes(
         return;
       }
 
-      const requireApproval = (await getSetting('dating_require_approval', 'true')) === 'true';
+      const requireApproval = (await getSetting('dating_require_approval', 'false')) === 'true';
       const [existing] = await db
         .select()
         .from(datingProfiles)
@@ -1748,7 +1748,7 @@ export function registerDatingAndPaymentRoutes(
           .orderBy(desc(reports.createdAt))
           .limit(100),
         getSetting('dating_enabled', 'true'),
-        getSetting('dating_require_approval', 'true'),
+        getSetting('dating_require_approval', 'false'),
         getSetting('dating_allow_hiv_disclosure', 'true'),
       ]);
 

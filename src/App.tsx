@@ -1198,7 +1198,13 @@ function MainApp({
           ? 'approved'
           : 'pending');
 
-  if (userApprovalStatus !== 'approved') {
+  const isAlreadyVerifiedMember = Boolean(user.emailVerified || user.isBlueVerified);
+  const shouldGateAccount =
+    userApprovalStatus === 'suspended' ||
+    userApprovalStatus === 'rejected' ||
+    (userApprovalStatus === 'pending' && !isAlreadyVerifiedMember);
+
+  if (shouldGateAccount) {
     return (
       <>
         <AccountStatusGate

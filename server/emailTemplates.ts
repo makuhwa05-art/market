@@ -159,10 +159,10 @@ export function buildAccountRegisteredEmail(params: {
     '',
     `Thank you for creating your BLUEYAD account (${params.email}).`,
     '',
-    'Your account has been received and is currently awaiting administrator approval before full platform access is unlocked.',
-    'You will receive another confirmation email as soon as your account is approved.',
+    'Please verify your email address to start posting on BLUEYAD right away.',
+    'Administrator review is only required if you apply for the optional Blue Verified Badge.',
     '',
-    `Sign in to check your account status anytime: ${params.loginUrl}`,
+    `Sign in to verify your email and get started: ${params.loginUrl}`,
     '',
     '— BLUEYAD (CONNECT. DISCOVER. GROW.)',
   ].join('\n');
@@ -172,10 +172,10 @@ export function buildAccountRegisteredEmail(params: {
       Hi <strong>${escapeHtml(safeName)}</strong>,
     </p>
     <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#334155;">
-      Thank you for registering with BLUEYAD using <strong>${escapeHtml(params.email)}</strong>. We have confirmed your registration and placed your account in the review queue.
+      Thank you for registering with BLUEYAD using <strong>${escapeHtml(params.email)}</strong>. Verify your email address to unlock posting right away.
     </p>
     <div style="margin:18px 0;padding:14px 16px;background-color:#EAF3FF;border:1px solid #CFE2FF;border-radius:10px;font-size:13px;line-height:1.55;color:#1455B8;">
-      <strong>Account Status:</strong> Pending administrator approval. You will receive an email confirmation as soon as your account is approved.
+      <strong>Next Step:</strong> Verify your email to start posting immediately. Administrator approval is only needed if you choose to request the optional Blue Verified Badge.
     </div>`;
 
   const html = wrapEmailLayout({

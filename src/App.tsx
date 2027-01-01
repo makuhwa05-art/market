@@ -1339,9 +1339,6 @@ function MainApp({
             )}
             <span className="flex items-baseline gap-2">
               <span>{siteTitle}</span>
-              <span className="hidden xl:inline text-[10px] font-bold uppercase tracking-widest text-[#1877F2]">
-                {siteTagline}
-              </span>
             </span>
           </button>
 

@@ -1521,22 +1521,19 @@ export function SocialFeed({
               </div>
             </div>
 
-            {quotaStatus && (
-              <div className="p-2.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF1] space-y-1 text-[11px]">
-                <div className="flex items-center justify-between font-bold text-[#14213D]">
-                  <span>{quotaStatus.tier === 'verified' ? 'Verified Limits' : 'Standard Limits'}</span>
-                  <span className="text-[#1877F2] tabular-nums">
-                    {quotaStatus.remainingToday.socialPosts}/{quotaStatus.limits.socialPostsPerDay} posts
-                  </span>
+            {quotaStatus &&
+              (quotaStatus.remainingToday.socialPosts <= 0 ||
+                quotaStatus.remainingToday.videos <= 0) && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1 text-[11px] text-amber-900">
+                  <p className="font-bold">Daily limit reached</p>
+                  {quotaStatus.remainingToday.socialPosts <= 0 && (
+                    <p>You have reached your daily limit of {quotaStatus.limits.socialPostsPerDay} posts. Try again tomorrow.</p>
+                  )}
+                  {quotaStatus.remainingToday.videos <= 0 && (
+                    <p>You have reached your daily limit of {quotaStatus.limits.maxVideosPerDay} videos. Try again tomorrow.</p>
+                  )}
                 </div>
-                <div className="flex items-center justify-between text-[#64748B] tabular-nums">
-                  <span>Videos left today</span>
-                  <span>
-                    {quotaStatus.remainingToday.videos}/{quotaStatus.limits.maxVideosPerDay} ({quotaStatus.limits.maxVideoSizeMb} MB max)
-                  </span>
-                </div>
-              </div>
-            )}
+              )}
 
             <div className="p-3 rounded-xl bg-[#EAF3FF] border border-[#CFE2FF] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -1759,17 +1756,18 @@ export function SocialFeed({
               </div>
             )}
 
-            {quotaStatus && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] px-1">
-                <span>
-                  Today: <strong className="text-[#14213D]">{quotaStatus.remainingToday.socialPosts}</strong> posts left ·{' '}
-                  <strong className="text-[#14213D]">{quotaStatus.remainingToday.videos}</strong> videos left
-                </span>
-                <span>
-                  Max {maxPhotosPerPost} photos · {maxVideoSizeMb} MB video
-                </span>
-              </div>
-            )}
+            {quotaStatus &&
+              (quotaStatus.remainingToday.socialPosts <= 0 ||
+                quotaStatus.remainingToday.videos <= 0) && (
+                <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  {quotaStatus.remainingToday.socialPosts <= 0 &&
+                  quotaStatus.remainingToday.videos <= 0
+                    ? 'You have reached your daily post and video upload limits. Please try again tomorrow.'
+                    : quotaStatus.remainingToday.socialPosts <= 0
+                      ? 'You have reached your daily post limit. Please try again tomorrow.'
+                      : 'You have reached your daily video upload limit. Please try again tomorrow.'}
+                </p>
+              )}
 
             {composerError && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
